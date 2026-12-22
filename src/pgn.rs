@@ -42,15 +42,6 @@
 //! (the PGN standard defines no escape for it) and collapses control
 //! characters to spaces — applied uniformly to every header value.
 
-// Interim wiring note: the consumer of this module is the game flow in
-// `app.rs` (subtasks 10/11), which builds a [`PgnGame`] when a game ends
-// and calls [`write_game`] with `config::games_dir()`. Until that wiring
-// lands, the dead_code lint would flag every entry point (this is a
-// binary crate, so `pub` alone does not make them reachable from
-// outside), so the lint is silenced here — scoped to this module only.
-// `cargo test` exercises the whole API in the meantime.
-#![allow(dead_code)]
-
 use std::fmt;
 use std::fs;
 use std::io;

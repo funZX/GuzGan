@@ -14,8 +14,10 @@
 //!
 //! The registry is pure: byte constants and match arms in, [`Image`]s
 //! out — no context, no filesystem, no GPU work here. The unit tests pin
-//! every mapping to its file-name constant and rasterize all 32 SVGs
-//! headlessly (visible-pixel floors per file, the last-move arrow's
+//! every mapping to its file-name constant, re-derive every crop
+//! byte-for-byte from the user sheets in `data/` (a stale embed fails
+//! loudly), and rasterize all 32 SVGs headlessly (visible-pixel floors
+//! as fractions of the rasterization cell, the last-move arrow's
 //! intrinsic downward pose, and the board image's pattern/texture
 //! visibility), so a broken asset fails `cargo test` instead of
 //! shipping an invisible board.
@@ -403,20 +405,143 @@ mod tests {
         }
     }
 
+    /// Column letters of the pieces sheet, in sheet order: K, Q, R, B, N, P.
+    const PIECE_COLS: [&str; 6] = ["k", "q", "r", "b", "n", "p"];
+    /// Column letters of the promotion sheet — the USER-CONFIRMED order
+    /// Q, N, R, B, matching [`PROMO_ROLES`].
+    const PROMO_COLS: [&str; 4] = ["q", "n", "r", "b"];
+    /// Edge of one cell in the sheets' authoring grid.
+    const CELL: u32 = 256;
+
+    /// The 31 cell crops as `(sheet, registry file, x0, y0)` — the exact
+    /// slice table `tools/split_sheets.py` derives (mirrored here so the
+    /// test can re-derive every registry file from the sheets).
+    fn sheet_slices() -> Vec<(&'static str, String, u32, u32)> {
+        let mut slices = Vec::new();
+        for (ci, col) in PIECE_COLS.iter().enumerate() {
+            for (ri, row) in ["w", "b"].iter().enumerate() {
+                slices.push((
+                    "pieces.svg",
+                    format!("piece_{row}{col}.svg"),
+                    ci as u32 * CELL,
+                    ri as u32 * CELL,
+                ));
+            }
+        }
+        for (name, ci) in [("dot", 0), ("capture", 1), ("check", 2), ("lastmove", 3)] {
+            slices.push(("highlights.svg", format!("highlight_{name}.svg"), ci * CELL, 0));
+        }
+        for (name, ci) in [("flip", 0), ("takeback", 1), ("resign", 2), ("draw", 3)] {
+            slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, 0));
+        }
+        for (name, ci) in [("mate", 0), ("stalemate", 1), ("timeout", 2)] {
+            slices.push((
+                "result.svg",
+                format!("result_{name}.svg"),
+                ci * CELL,
+                CELL,
+            ));
+        }
+        for (ci, col) in PROMO_COLS.iter().enumerate() {
+            for (ri, row) in ["w", "b"].iter().enumerate() {
+                slices.push((
+                    "promotion.svg",
+                    format!("promo_{row}{col}.svg"),
+                    ci as u32 * CELL,
+                    ri as u32 * CELL,
+                ));
+            }
+        }
+        slices
+    }
+
+    /// Re-derives one registry file from its sheet exactly the way
+    /// `tools/split_sheets.py` does: the whole sheet document with only
+    /// the root `<svg>` tag rewritten to the cell's viewBox (an SVG clips
+    /// to its viewBox, so the other cells simply do not render).
+    fn crop_cell(sheet: &str, x0: u32, y0: u32) -> String {
+        let start = sheet.find("<svg").expect("the sheet lacks a root <svg> tag");
+        let end = start + sheet[start..].find('>').expect("unterminated root tag") + 1;
+        let root = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{x0} {y0} {CELL} {CELL}\" \
+             width=\"{CELL}\" height=\"{CELL}\">"
+        );
+        format!("{root}{}", &sheet[end..])
+    }
+
+    /// Byte-exact comparison with a stale-embed diagnostic: locates the
+    /// first difference instead of dumping two whole SVG documents.
+    fn assert_fresh_crop(file: &str, fresh: &[u8], embedded: &[u8]) {
+        if fresh == embedded {
+            return;
+        }
+        let at = fresh
+            .iter()
+            .zip(embedded)
+            .position(|(want, have)| want != have)
+            .unwrap_or_else(|| fresh.len().min(embedded.len()));
+        let context = |bytes: &[u8]| {
+            let lo = at.saturating_sub(24);
+            let hi = (at + 24).min(bytes.len());
+            String::from_utf8_lossy(&bytes[lo..hi]).into_owned()
+        };
+        panic!(
+            "{file} is stale against the user sheets: fresh crop is {} bytes, \
+             embedded is {} bytes, first difference at byte {at} \
+             (fresh …{fresh_context}…, embedded …{embedded_context}…); \
+             re-run tools/split_sheets.py",
+            fresh.len(),
+            embedded.len(),
+            fresh_context = context(fresh),
+            embedded_context = context(embedded),
+        );
+    }
+
+    #[test]
+    fn embedded_assets_are_fresh_crops_of_the_user_sheets() {
+        // Arrange — the five sheets, read once; the slice table; the
+        // embedded registry.
+        let mut sheets = std::collections::HashMap::new();
+        for name in ["pieces.svg", "highlights.svg", "icons.svg", "result.svg", "promotion.svg"] {
+            let path = format!("data/{name}");
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read the user sheet {path}: {error}"));
+            sheets.insert(name, text);
+        }
+        let registry = all_svgs();
+
+        // Act + Assert — every registry file is byte-for-byte the crop of
+        // its cell in the CURRENT data/ sheets (run the slicer again after
+        // any sheet change; a stale embed fails here, loudly).
+        for (sheet_name, file, x0, y0) in sheet_slices() {
+            let fresh = crop_cell(&sheets[sheet_name], x0, y0);
+            let (_, embedded) = registry
+                .iter()
+                .find(|(name, _)| *name == file)
+                .unwrap_or_else(|| panic!("{file} is not in the embedded registry"));
+            assert_fresh_crop(&file, fresh.as_bytes(), embedded);
+        }
+
+        // The board image is the verbatim sheet copy.
+        let fresh_board = std::fs::read("data/board.svg")
+            .expect("cannot read the user sheet data/board.svg");
+        assert_fresh_crop("board.svg", &fresh_board, BOARD);
+    }
+
     #[test]
     fn every_embedded_svg_rasterizes_to_visible_pixels() {
         // Arrange — the same resvg the installed svg loader uses.
         // Act + Assert — the regression guard for the whole pipeline: an
         // SVG whose geometry falls outside its viewBox rasterizes blank,
         // and this catches it headlessly before any window opens. The
-        // floors are per-file, tuned to the user-authored artwork (about
-        // half of each glyph's measured coverage, so minor rasterizer
-        // changes cannot flip the guard while a blank or clipped render
-        // still fails loudly).
+        // floors are fractions of the rasterization cell, at roughly a
+        // quarter of each asset class's measured coverage, so minor
+        // artwork tweaks cannot flip the guard while a blank, clipped or
+        // structurally broken render (a dropped badge or card frame)
+        // still fails loudly.
         for (file, bytes) in all_svgs() {
             let image = rasterize(bytes);
             let visible = visible_pixels(&image);
-            eprintln!("MEASURE {file} {visible}"); // TEMP: floor tuning
             let floor = visible_pixel_floor(file);
             assert!(
                 visible >= floor,
@@ -425,28 +550,44 @@ mod tests {
         }
     }
 
-    /// Measured visible-pixel floor of one embedded asset (see the test
-    /// above for how the values are tuned).
+    /// Pixel area of the 256x256 rasterization cell every guard measures
+    /// against; floors are fractions of it, not magic pixel counts.
+    const CELL_PIXELS: usize = 256 * 256;
+
+    /// `percent`% of one rasterization cell.
+    fn fraction_of_cell(percent: usize) -> usize {
+        CELL_PIXELS / 100 * percent
+    }
+
+    /// Visible-pixel floor of one embedded asset as a fraction of the
+    /// rasterization cell (see the test above for the tuning rule).
     fn visible_pixel_floor(file: &str) -> usize {
         match file {
-            "piece_wk.svg" | "piece_bk.svg" => 2_900,
-            "piece_wq.svg" | "piece_bq.svg" => 2_900,
-            "piece_wr.svg" | "piece_br.svg" => 3_200,
-            "piece_wb.svg" | "piece_bb.svg" => 2_800,
-            "piece_wn.svg" | "piece_bn.svg" => 2_600,
-            "piece_wp.svg" | "piece_bp.svg" => 2_200,
-            "highlight_dot.svg" => 4_500,
-            "highlight_capture.svg" => 1_700,
-            "highlight_check.svg" => 33_000,
-            "highlight_lastmove.svg" => 4_000,
-            "icon_flip.svg" => 28_000,
-            "icon_takeback.svg" => 28_000,
-            "icon_resign.svg" => 28_000,
-            "icon_draw.svg" => 28_000,
-            "result_mate.svg" | "result_stalemate.svg" | "result_timeout.svg" => 28_000,
-            "promo_wq.svg" | "promo_wn.svg" | "promo_wr.svg" | "promo_wb.svg" => 34_000,
-            "promo_bq.svg" | "promo_bn.svg" | "promo_br.svg" | "promo_bb.svg" => 34_000,
-            "board.svg" => 65_000,
+            // The silhouette pieces measure 19-24% of the cell.
+            "piece_wk.svg" | "piece_wq.svg" | "piece_wr.svg" | "piece_wb.svg"
+            | "piece_wn.svg" | "piece_wp.svg" | "piece_bk.svg" | "piece_bq.svg"
+            | "piece_br.svg" | "piece_bb.svg" | "piece_bn.svg" | "piece_bp.svg" => {
+                fraction_of_cell(4)
+            }
+            // The dot measures 11%, the capture brackets 12%, and the
+            // arrow 11% with the final thinner contour.
+            "highlight_dot.svg" | "highlight_capture.svg" | "highlight_lastmove.svg" => {
+                fraction_of_cell(2)
+            }
+            // The full-cell check glow rect measures 87%.
+            "highlight_check.svg" => fraction_of_cell(25),
+            // The ui-tile badges (icons and result symbols) measure 80%.
+            "icon_flip.svg" | "icon_takeback.svg" | "icon_resign.svg" | "icon_draw.svg"
+            | "result_mate.svg" | "result_stalemate.svg" | "result_timeout.svg" => {
+                fraction_of_cell(40)
+            }
+            // The piece-card badges measure 84%.
+            "promo_wq.svg" | "promo_wn.svg" | "promo_wr.svg" | "promo_wb.svg"
+            | "promo_bq.svg" | "promo_bn.svg" | "promo_br.svg" | "promo_bb.svg" => {
+                fraction_of_cell(40)
+            }
+            // The full-bleed, fully opaque board image.
+            "board.svg" => fraction_of_cell(95),
             other => panic!("no floor registered for {other}"),
         }
     }

@@ -23,12 +23,12 @@
 //! unknown time-control keys are skipped, so a future or hand-edited file
 //! degrades gracefully instead of failing startup.
 
-// Interim wiring note: the game-flow state machine in `app.rs` (subtask 11)
-// is the consumer of this module's public API. Until that wiring lands, the
-// dead_code lint would flag every entry point (this is a binary crate, so
-// `pub` alone does not make them reachable from outside), so the lint is
-// silenced here — scoped to this module only. `cargo test` exercises the
-// whole API in the meantime.
+// dead_code note: `RatingSet::set` is the test-facing seeding accessor —
+// the unit tests (and the app-layer boot test) store crafted triples
+// through it, while production rates exclusively via `apply_result`,
+// which composes `get_or_default` + the pure update. Binary crate: `pub`
+// alone does not make it reachable from outside, so the lint is silenced
+// here, scoped to this module only.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

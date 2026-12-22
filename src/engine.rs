@@ -22,12 +22,13 @@
 //! functions fed raw strings, so they are unit-tested without a process;
 //! [`UciEngine`] is the thin stateful shell around them.
 
-// Interim wiring note: the app layer (a later subtask) is the consumer of
-// this module's public API. Until that wiring lands, the dead_code lint
-// would flag every entry point (this is a binary crate, so `pub` alone
-// does not make them reachable from outside), so the lint is silenced
-// here — scoped to this module only. `cargo test` exercises the whole API
-// in the meantime (in-file unit tests + the mock-engine integration test).
+// dead_code note: the generic declaration introspection `find_option` and
+// `elo_option` are test-facing only — the production start flow uses the
+// composed lookups (`limit_strength_option` + `elo_bounds`), and the
+// mock-engine integration tests assert what the handshake collected
+// through these two. Binary crate: `pub` alone does not make them
+// reachable from outside, so the lint is silenced here, scoped to this
+// module only.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;

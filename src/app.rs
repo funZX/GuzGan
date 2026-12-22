@@ -761,7 +761,7 @@ pub struct Report {
 /// barriers wait inside), so the forwarder's poll slices cannot steal
 /// the barrier replies. When the player chose Black, the engine is
 /// asked for its opening move right away.
-fn start_session(
+pub fn start_session(
     engine: &Arc<Mutex<UciEngine>>,
     config_options: &[EngineOption],
     tc: TimeControl,

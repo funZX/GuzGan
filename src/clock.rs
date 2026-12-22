@@ -13,15 +13,6 @@
 //! [`Clock::tick`], which keeps this logic deterministic and testable
 //! without sleeping.
 
-// Interim wiring note: the consumers of this module are `rating.rs` /
-// `pgn.rs` (keying on [`TimeControl`]) and the game flow in `app.rs`
-// (subtask 11, ticking + flags). Until that wiring lands, the dead_code
-// lint would flag every entry point (this is a binary crate, so `pub`
-// alone does not make them reachable from outside), so the lint is
-// silenced here — scoped to this module only. `cargo test` exercises the
-// whole API in the meantime.
-#![allow(dead_code)]
-
 use std::time::Duration;
 
 use shakmaty::Color;

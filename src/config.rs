@@ -14,12 +14,13 @@
 //! independently unit-testable. File paths are injected parameters, never
 //! ambient; the only environment reads happen in the XDG path helpers.
 
-// Interim wiring note: the boot sequence in `main.rs` (subtask 10) is the
-// consumer of this module's public API. Until that wiring lands, the
-// dead_code lint would flag every entry point (this is a binary crate, so
-// `pub` alone does not make them reachable from outside), so the lint is
-// silenced here — scoped to this module only. `cargo test` exercises the
-// whole API in the meantime.
+// dead_code note: `default_config` — the in-memory shape of the shipped
+// default file — is test-facing only: the boot sequence writes the
+// DEFAULT_CONFIG_TOML const verbatim and parses that, so no non-test code
+// calls the function. The unit tests pin the const and the parsed shape
+// together through it; this is a binary crate, so `pub` alone does not
+// make it reachable from outside and the lint is silenced here, scoped to
+// this module only.
 #![allow(dead_code)]
 
 use std::env;

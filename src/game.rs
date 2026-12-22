@@ -20,14 +20,16 @@
 //! move together with the engine's reply and rebuilds the state by
 //! replaying the remaining UCI history from the starting position.
 
-// Interim wiring note: the consumers of this module are `pgn.rs` (SAN
-// history + move numbers + result/termination strings), `engine.rs`
-// (UCI move list) and `app.rs` / `board.rs` (move queries, outcome
-// polling, timeouts) in subtasks 07/09/10/11. Until that wiring lands,
-// the dead_code lint would flag every entry point (this is a binary
-// crate, so `pub` alone does not make them reachable from outside), so
-// the lint is silenced here — scoped to this module only. `cargo test`
-// exercises the whole API in the meantime.
+// dead_code note: the FEN-injection seam `chess_from_fen` (with its
+// `InvalidFen` error variant) and the history/picker queries
+// `move_numbers`, `uci_moves_line` and `promotion_roles` are test-facing
+// only — the outcome-detection tests inject arbitrary positions through
+// the FEN seam instead of scripting long games, and the accessors pin
+// exactly what the PGN numbering, the engine wire line and the promotion
+// picker read. Production drives the game through `apply_uci` /
+// `apply_move`, `move_from_to` / `is_promotion` and the two histories.
+// Binary crate: `pub` alone does not make them reachable from outside,
+// so the lint is silenced here, scoped to this module only.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
