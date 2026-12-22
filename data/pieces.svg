@@ -1,0 +1,182 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 512" width="1536" height="512">
+
+  <defs>
+    <!-- King (256x256) -->
+    <g id="w-king">
+      <!-- Cross -->
+      <path d="M128 24 V54 M114 38 H142" stroke="#231f1e" stroke-width="11" stroke-linecap="round"/>
+      <!-- Crown dome & lobes -->
+      <path d="M84 166 C66 132, 62 94, 88 82 C104 75, 118 86, 128 98 C138 86, 152 75, 168 82 C194 94, 190 132, 172 166 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M128 56 C116 56, 110 72, 114 96 L128 112 L142 96 C146 72, 140 56, 128 56 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Subtle right shading -->
+      <path d="M156 84 C178 94, 178 130, 162 164 L172 164 C188 130, 190 94, 168 82 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Collar & Base -->
+      <rect x="78" y="166" width="100" height="18" rx="9" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="66" y="186" width="124" height="24" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Queen (256x256) -->
+    <g id="w-queen">
+      <!-- Coronet body -->
+      <path d="M84 168 L62 96 L98 124 L128 74 L158 124 L194 96 L172 168 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Subtle right shading -->
+      <path d="M158 124 L186 102 L166 166 L172 166 L192 98 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Pearls / Tips -->
+      <circle cx="58" cy="88" r="12" fill="#f7f3eb" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="128" cy="64" r="13" fill="#f7f3eb" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="198" cy="88" r="12" fill="#f7f3eb" stroke="#231f1e" stroke-width="9"/>
+      <!-- Base -->
+      <rect x="78" y="168" width="100" height="18" rx="9" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="188" width="120" height="22" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Rook (256x256) -->
+    <g id="w-rook">
+      <!-- Tower shaft -->
+      <path d="M92 96 L84 170 H172 L164 96 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M152 98 L160 168 H170 L162 98 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Battlements -->
+      <path d="M78 58 H100 V74 H116 V58 H140 V74 H156 V58 H178 V96 H78 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Base -->
+      <rect x="74" y="170" width="108" height="18" rx="8" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="64" y="188" width="128" height="22" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Bishop (256x256) -->
+    <g id="w-bishop">
+      <!-- Top finial -->
+      <circle cx="128" cy="48" r="12" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <!-- Mitre body -->
+      <path d="M128 60 C94 84, 82 128, 92 168 H164 C174 128, 162 84, 128 60 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M128 64 C154 88, 162 128, 154 166 H162 C172 128, 160 86, 128 64 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Mitre slit -->
+      <path d="M138 94 L118 122" stroke="#231f1e" stroke-width="10" stroke-linecap="round"/>
+      <!-- Base -->
+      <rect x="80" y="168" width="96" height="18" rx="9" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="188" width="120" height="22" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Knight (256x256) -->
+    <g id="w-knight">
+      <!-- Head & Neck -->
+      <path d="M86 174 C86 144, 104 126, 120 114 C104 114, 86 116, 74 108 C66 102, 68 88, 82 80 L110 64 L118 46 L136 60 C166 72, 182 104, 174 148 L170 174 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M136 64 C160 76, 172 106, 164 148 L160 172 H168 L172 148 C180 104, 164 74, 136 64 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Eye & Nostril -->
+      <circle cx="106" cy="84" r="5" fill="#231f1e"/>
+      <!-- Base -->
+      <rect x="76" y="174" width="104" height="16" rx="8" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="190" width="120" height="20" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Pawn (256x256) -->
+    <g id="w-pawn">
+      <!-- Body stem -->
+      <path d="M106 112 C100 136, 92 156, 86 172 H170 C164 156, 156 136, 150 112 Z" fill="#f7f3eb" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M144 114 C150 136, 156 154, 162 170 H168 C162 154, 154 136, 148 114 Z" fill="#e5decb" opacity="0.55"/>
+      <!-- Collar -->
+      <rect x="94" y="102" width="68" height="14" rx="7" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <!-- Head -->
+      <circle cx="128" cy="76" r="28" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <!-- Base -->
+      <rect x="72" y="172" width="112" height="18" rx="9" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+      <rect x="64" y="190" width="128" height="20" rx="10" fill="#f7f3eb" stroke="#231f1e" stroke-width="10"/>
+    </g>
+  </defs>
+
+
+  <defs>
+    <!-- King (256x256) -->
+    <g id="b-king">
+      <!-- Cross -->
+      <path d="M128 24 V54 M114 38 H142" stroke="#231f1e" stroke-width="11" stroke-linecap="round"/>
+      <!-- Crown dome & lobes -->
+      <path d="M84 166 C66 132, 62 94, 88 82 C104 75, 118 86, 128 98 C138 86, 152 75, 168 82 C194 94, 190 132, 172 166 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M128 56 C116 56, 110 72, 114 96 L128 112 L142 96 C146 72, 140 56, 128 56 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Subtle right shading -->
+      <path d="M156 84 C178 94, 178 130, 162 164 L172 164 C188 130, 190 94, 168 82 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Collar & Base -->
+      <rect x="78" y="166" width="100" height="18" rx="9" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="66" y="186" width="124" height="24" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Queen (256x256) -->
+    <g id="b-queen">
+      <!-- Coronet body -->
+      <path d="M84 168 L62 96 L98 124 L128 74 L158 124 L194 96 L172 168 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Subtle right shading -->
+      <path d="M158 124 L186 102 L166 166 L172 166 L192 98 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Pearls / Tips -->
+      <circle cx="58" cy="88" r="12" fill="#403531" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="128" cy="64" r="13" fill="#403531" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="198" cy="88" r="12" fill="#403531" stroke="#231f1e" stroke-width="9"/>
+      <!-- Base -->
+      <rect x="78" y="168" width="100" height="18" rx="9" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="188" width="120" height="22" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Rook (256x256) -->
+    <g id="b-rook">
+      <!-- Tower shaft -->
+      <path d="M92 96 L84 170 H172 L164 96 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M152 98 L160 168 H170 L162 98 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Battlements -->
+      <path d="M78 58 H100 V74 H116 V58 H140 V74 H156 V58 H178 V96 H78 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <!-- Base -->
+      <rect x="74" y="170" width="108" height="18" rx="8" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="64" y="188" width="128" height="22" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Bishop (256x256) -->
+    <g id="b-bishop">
+      <!-- Top finial -->
+      <circle cx="128" cy="48" r="12" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <!-- Mitre body -->
+      <path d="M128 60 C94 84, 82 128, 92 168 H164 C174 128, 162 84, 128 60 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M128 64 C154 88, 162 128, 154 166 H162 C172 128, 160 86, 128 64 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Mitre slit -->
+      <path d="M138 94 L118 122" stroke="#231f1e" stroke-width="10" stroke-linecap="round"/>
+      <!-- Base -->
+      <rect x="80" y="168" width="96" height="18" rx="9" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="188" width="120" height="22" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Knight (256x256) -->
+    <g id="b-knight">
+      <!-- Head & Neck -->
+      <path d="M86 174 C86 144, 104 126, 120 114 C104 114, 86 116, 74 108 C66 102, 68 88, 82 80 L110 64 L118 46 L136 60 C166 72, 182 104, 174 148 L170 174 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M136 64 C160 76, 172 106, 164 148 L160 172 H168 L172 148 C180 104, 164 74, 136 64 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Eye & Nostril -->
+      <circle cx="106" cy="84" r="5" fill="#231f1e"/>
+      <!-- Base -->
+      <rect x="76" y="174" width="104" height="16" rx="8" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="68" y="190" width="120" height="20" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+
+    <!-- Pawn (256x256) -->
+    <g id="b-pawn">
+      <!-- Body stem -->
+      <path d="M106 112 C100 136, 92 156, 86 172 H170 C164 156, 156 136, 150 112 Z" fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M144 114 C150 136, 156 154, 162 170 H168 C162 154, 154 136, 148 114 Z" fill="#2f2623" opacity="0.55"/>
+      <!-- Collar -->
+      <rect x="94" y="102" width="68" height="14" rx="7" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <!-- Head -->
+      <circle cx="128" cy="76" r="28" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <!-- Base -->
+      <rect x="72" y="172" width="112" height="18" rx="9" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+      <rect x="64" y="190" width="128" height="20" rx="10" fill="#403531" stroke="#231f1e" stroke-width="10"/>
+    </g>
+  </defs>
+
+  <use href="#w-king" x="0" y="0"/>
+  <use href="#b-king" x="0" y="256"/>
+  <use href="#w-queen" x="256" y="0"/>
+  <use href="#b-queen" x="256" y="256"/>
+  <use href="#w-rook" x="512" y="0"/>
+  <use href="#b-rook" x="512" y="256"/>
+  <use href="#w-bishop" x="768" y="0"/>
+  <use href="#b-bishop" x="768" y="256"/>
+  <use href="#w-knight" x="1024" y="0"/>
+  <use href="#b-knight" x="1024" y="256"/>
+  <use href="#w-pawn" x="1280" y="0"/>
+  <use href="#b-pawn" x="1280" y="256"/>
+</svg>
