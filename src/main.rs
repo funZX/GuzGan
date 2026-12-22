@@ -31,6 +31,11 @@ const WINDOW_INNER_SIZE: [f32; 2] = [1000.0, 700.0];
 const WINDOW_MIN_SIZE: [f32; 2] = [640.0, 480.0];
 
 fn main() -> eframe::Result {
+    // Framework diagnostics on demand: `RUST_LOG=eframe=debug,winit=debug`
+    // traces the window lifecycle (incl. the close flow) to stderr.
+    // Without RUST_LOG this is a no-op — GuzGan itself logs nothing.
+    init_diag_logging();
+
     // Boot before the window: paths, config, ratings and the engine
     // handshake need no GUI, and doing them here keeps the app-creator
     // closure infallible. Nothing in this sequence may panic — every
@@ -46,6 +51,47 @@ fn main() -> eframe::Result {
     eframe::run_native("guzgan", native_options, Box::new(move |cc| {
         Ok(build_app(boot, cc))
     }))
+}
+
+/// Minimal stderr logger for the [`log`] facade, installed only when
+/// `RUST_LOG` is present in the environment. GuzGan emits nothing
+/// itself; this exists so `RUST_LOG=eframe=debug,winit=debug` can
+/// trace the framework's window lifecycle on exotic setups.
+static DIAG_LOGGER: DiagLogger = DiagLogger;
+
+struct DiagLogger;
+
+impl log::Log for DiagLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("[{:5}] {}", record.level(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Rough `RUST_LOG` parsing: any `debug`/`trace` token enables that
+/// level globally, anything else enables `info`. Per-module filters are
+/// not honored — framework logs are the only producers anyway.
+fn init_diag_logging() {
+    let Ok(spec) = std::env::var("RUST_LOG") else {
+        return;
+    };
+    let level = if spec.contains("trace") {
+        log::LevelFilter::Trace
+    } else if spec.contains("debug") {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    if log::set_logger(&DIAG_LOGGER).is_ok() {
+        log::set_max_level(level);
+    }
 }
 
 /// Run the pre-window boot sequence; failures become [`Boot::Failed`] so
