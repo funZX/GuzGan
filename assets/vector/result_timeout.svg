@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="512 256 256 256" width="256" height="256">
+  <defs>
+    <g id="ui-tile">
+      <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
+      <rect x="24" y="22" width="208" height="204" rx="28" fill="#f6f2ea"/>
+    </g>
+  </defs>
+
+  <!-- ROW 1: MATCH-OUTCOME BADGES -->
+  <!-- Col 0 (x: 0, y: 256): Checkmate Crown -->
+  <g transform="translate(0, 256)">
+    <use href="#ui-tile"/>
+    <path d="M 74 166 L 62 102 L 102 128 L 128 84 L 154 128 L 194 102 L 182 166 Z"
+          fill="#d4a644" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+    <rect x="74" y="166" width="108" height="20" rx="8" fill="#d4a644" stroke="#231f1e" stroke-width="10"/>
+    <circle cx="60" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+    <circle cx="128" cy="74" r="12" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+    <circle cx="196" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+  </g>
+
+  <!-- Col 1 (x: 256, y: 256): Stalemate / Draw Scales -->
+  <g transform="translate(256, 256)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Pillar & Base -->
+      <line x1="128" y1="66" x2="128" y2="178" stroke-width="12"/>
+      <rect x="92" y="176" width="72" height="16" rx="8" fill="#403531"/>
+      <!-- Crossbeam -->
+      <line x1="72" y1="92" x2="184" y2="92" stroke-width="12"/>
+      <circle cx="128" cy="92" r="9" fill="#403531"/>
+      <!-- Left & Right Pans -->
+      <polyline points="76,94 58,136 94,136 76,94" fill="none" stroke-width="6"/>
+      <path d="M 54 136 A 22 18 0 0 0 98 136 Z" fill="#403531"/>
+      <polyline points="180,94 162,136 198,136 180,94" fill="none" stroke-width="6"/>
+      <path d="M 158 136 A 22 18 0 0 0 202 136 Z" fill="#403531"/>
+    </g>
+  </g>
+
+  <!-- Col 2 (x: 512, y: 256): Timeout Clock -->
+  <g transform="translate(512, 256)">
+    <use href="#ui-tile"/>
+    <!-- Top Button -->
+    <rect x="114" y="54" width="28" height="16" rx="5" fill="#403531" stroke="#231f1e" stroke-width="8"/>
+    <line x1="168" y1="74" x2="178" y2="64" stroke="#231f1e" stroke-width="12" stroke-linecap="round"/>
+    <!-- Outer Red Bezel -->
+    <circle cx="128" cy="134" r="62" fill="#d64527" stroke="#231f1e" stroke-width="10"/>
+    <!-- Inner Dial -->
+    <circle cx="128" cy="134" r="44" fill="#f6f2ea" stroke="#231f1e" stroke-width="8"/>
+    <!-- Expired Red Sector -->
+    <path d="M 128 134 L 128 90 A 44 44 0 0 1 162 162 Z" fill="#d64527" opacity="0.85"/>
+    <!-- Clock Hands -->
+    <polyline points="128,104 128,134 150,152" fill="none" stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="134" r="6" fill="#231f1e"/>
+  </g>
+</svg>

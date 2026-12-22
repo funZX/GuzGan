@@ -1,0 +1,112 @@
+//! GuzGan — minimal rated chess training application (UCI engine + egui).
+//!
+//! Binary bootstrap: resolve the XDG config/games paths, load or create
+//! the default config, then spawn and handshake the engine — every
+//! failure along the way becomes data for a simple error UI
+//! ([`ErrorApp`]) shown inside a normal window, never a panic. The GUI's
+//! SVG image loaders are installed inside eframe's app-creator closure
+//! (they need the egui context), exactly once at boot; every visual asset
+//! is compile-time-embedded, so the executable stays self-contained. On
+//! a fully successful boot the closure hands over to the real
+//! application state machine, [`GuiApp`](app::GuiApp).
+
+mod app;
+mod board;
+mod clock;
+mod config;
+mod engine;
+mod game;
+mod pieces;
+mod pgn;
+mod rating;
+
+use eframe::egui;
+
+use app::{boot_load, engine_display_name, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
+use engine::UciEngine;
+
+/// Initial window size: fits an 8x8 board plus a clock/info side panel.
+const WINDOW_INNER_SIZE: [f32; 2] = [1000.0, 700.0];
+/// Smallest usable window: the board stays readable, the side panel wraps.
+const WINDOW_MIN_SIZE: [f32; 2] = [640.0, 480.0];
+
+fn main() -> eframe::Result {
+    // Boot before the window: paths, config, ratings and the engine
+    // handshake need no GUI, and doing them here keeps the app-creator
+    // closure infallible. Nothing in this sequence may panic — every
+    // Result becomes the error UI's message instead.
+    let boot = prepare_boot();
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(WINDOW_INNER_SIZE)
+            .with_min_inner_size(WINDOW_MIN_SIZE)
+            .with_title("GuzGan"),
+        ..Default::default()
+    };
+    eframe::run_native("guzgan", native_options, Box::new(move |cc| {
+        Ok(build_app(boot, cc))
+    }))
+}
+
+/// Run the pre-window boot sequence; failures become [`Boot::Failed`] so
+/// the window still opens and shows what went wrong.
+fn prepare_boot() -> Boot {
+    let paths: BootPaths = match resolve_boot_paths() {
+        Ok(paths) => paths,
+        Err(error) => return Boot::Failed(error.to_string()),
+    };
+    let data = match boot_load(&paths) {
+        Ok(data) => data,
+        Err(error) => return Boot::Failed(error.to_string()),
+    };
+    let engine = match UciEngine::spawn(&data.config.engine_command) {
+        Ok(engine) => engine,
+        Err(error) => return Boot::Failed(error.to_string()),
+    };
+    Boot::Ready(Box::new(ReadyBoot {
+        config: data.config,
+        ratings: data.ratings,
+        engine_name: engine_display_name(engine.engine_name()),
+        engine,
+        paths,
+    }))
+}
+
+/// Pick the app the window runs: the real state machine on a fully
+/// successful boot, otherwise the error UI carrying the message.
+fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
+    match boot {
+        Boot::Ready(ready) => Box::new(GuiApp::new(*ready, cc)),
+        Boot::Failed(message) => Box::new(ErrorApp::new(message)),
+    }
+}
+
+/// The simple fatal-error UI: one window, one message, one hint. Shown
+/// when the boot sequence failed — GuzGan never panics its way out of a
+/// startup problem.
+struct ErrorApp {
+    message: String,
+}
+
+impl ErrorApp {
+    fn new(message: String) -> Self {
+        Self { message }
+    }
+}
+
+impl eframe::App for ErrorApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.heading("GuzGan could not start");
+            ui.separator();
+            ui.label(egui::RichText::new(self.message.as_str()).color(egui::Color32::RED));
+            ui.separator();
+            ui.label(
+                "Fix the problem and start GuzGan again. The configuration \
+                 lives in ~/.config/guzgan/config.toml — set engine_command \
+                 to a UCI engine (e.g. \"stockfish\") and make sure it \
+                 declares UCI_LimitStrength + UCI_Elo for rated play.",
+            );
+        });
+    }
+}

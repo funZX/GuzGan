@@ -1,0 +1,1246 @@
+//! Chess game state backed by shakmaty.
+//!
+//! [`GameState`] always starts from the standard starting position and
+//! advances through validated moves, keeping three parallel histories in
+//! lock-step: SAN (PGN movetext), UCI (the engine `position startpos
+//! moves ...` line) and move numbers (PGN numbering).
+//!
+//! Outcome detection covers every way a GuzGan game can end:
+//! board-decided results (checkmate, stalemate, insufficient material,
+//! threefold repetition, 50-move rule) come from [`GameState::outcome`]
+//! and the pure [`position_outcome`] helper; externally decided results
+//! (timeout, resignation, agreed draws, abandonment) are modelled by
+//! [`GameOutcome`].
+//! All detection helpers are pure functions over a [`Chess`] position, so
+//! tests inject arbitrary positions via [`chess_from_fen`] instead of
+//! scripting long games.
+//!
+//! Takebacks (user decision 7) are unlimited and allowed only on the
+//! player's turn: [`GameState::take_back`] drops the player's last
+//! move together with the engine's reply and rebuilds the state by
+//! replaying the remaining UCI history from the starting position.
+
+// Interim wiring note: the consumers of this module are `pgn.rs` (SAN
+// history + move numbers + result/termination strings), `engine.rs`
+// (UCI move list) and `app.rs` / `board.rs` (move queries, outcome
+// polling, timeouts) in subtasks 07/09/10/11. Until that wiring lands,
+// the dead_code lint would flag every entry point (this is a binary
+// crate, so `pub` alone does not make them reachable from outside), so
+// the lint is silenced here — scoped to this module only. `cargo test`
+// exercises the whole API in the meantime.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::fmt;
+
+use shakmaty::fen::{Epd, Fen};
+use shakmaty::san::SanPlus;
+use shakmaty::uci::UciMove;
+use shakmaty::{
+    CastlingMode, Chess, Color, EnPassantMode, File, Move, MoveList, Position, Role, Square,
+};
+
+/// Failures reported at this module's input boundaries.
+///
+/// Hand-rolled instead of pulling in `thiserror` to keep the dependency
+/// tree minimal; each variant carries the offending input so messages are
+/// actionable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameError {
+    /// The string is not syntactically valid UCI, e.g. `e2e9`.
+    InvalidUci(String),
+    /// The move is well-formed but illegal in the current position, e.g.
+    /// `e2e5` from the startpos.
+    IllegalMove(String),
+    /// The FEN string does not describe a legal chess position.
+    InvalidFen(String),
+}
+
+impl fmt::Display for GameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GameError::InvalidUci(uci) => write!(f, "invalid UCI move syntax: `{uci}`"),
+            GameError::IllegalMove(m) => write!(f, "illegal move in the current position: `{m}`"),
+            GameError::InvalidFen(fen) => write!(f, "invalid FEN position: `{fen}`"),
+        }
+    }
+}
+
+impl std::error::Error for GameError {}
+
+/// Why a takeback was refused.
+///
+/// Takebacks are unlimited but only allowed on the player's turn (user
+/// decision 7); a refusal never mutates the game state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakebackError {
+    /// It is `turn`'s turn, not the player's — the engine is to move or
+    /// still thinking about its reply.
+    NotPlayerTurn {
+        /// The side that is actually to move.
+        turn: Color,
+    },
+    /// There is no player ply to undo: the history is empty (the player
+    /// is White), or the engine made the only move so far and the player
+    /// (Black) has not replied yet.
+    NothingToUndo,
+}
+
+impl fmt::Display for TakebackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TakebackError::NotPlayerTurn { turn } => {
+                write!(f, "cannot take back while it is {turn}'s turn")
+            }
+            TakebackError::NothingToUndo => {
+                write!(f, "cannot take back: no player move to undo yet")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TakebackError {}
+
+/// Why a side won; drives the PGN `Termination` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinReason {
+    /// Checkmate on the board.
+    Mate,
+    /// The opponent's clock fell while this side could still mate.
+    Timeout,
+    /// The opponent resigned.
+    Resignation,
+}
+
+/// Why the game was drawn; drives the PGN `Termination` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawReason {
+    /// No legal moves while not in check.
+    Stalemate,
+    /// Neither side can force mate with the remaining material.
+    InsufficientMaterial,
+    /// The same position occurred for the third time (automatic, like
+    /// lichess).
+    ThreefoldRepetition,
+    /// 100 halfmoves without a pawn move or a capture.
+    FiftyMoveRule,
+    /// A flag fell, but the opponent has no mating material.
+    TimeoutInsufficientMaterial,
+    /// The engine accepted the player's draw offer (user decision 8:
+    /// the engine judges by its own evaluation and accepts iff it is
+    /// within 30cp and no mate is forced). PGN `Termination "agreed"`.
+    Agreed,
+}
+
+/// How a GuzGan game ended, with the derived PGN metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameOutcome {
+    /// `winner` won the game for `reason`.
+    Win {
+        winner: Color,
+        reason: WinReason,
+    },
+    /// The game was drawn for `reason`.
+    Draw {
+        reason: DrawReason,
+    },
+    /// The application was closed mid-game; not a rated result (`Result *`).
+    Abandoned,
+}
+
+impl GameOutcome {
+    /// Outcome when `loser`'s clock falls.
+    ///
+    /// The flagged player normally loses on time, but the game is drawn
+    /// when the opponent has insufficient mating material (K, K+B, K+N
+    /// approximation, as on lichess).
+    pub fn timeout(pos: &Chess, loser: Color) -> GameOutcome {
+        let winner = !loser;
+        if has_insufficient_mating_material(pos, winner) {
+            GameOutcome::Draw {
+                reason: DrawReason::TimeoutInsufficientMaterial,
+            }
+        } else {
+            GameOutcome::Win {
+                winner,
+                reason: WinReason::Timeout,
+            }
+        }
+    }
+
+    /// Outcome when `loser` resigns.
+    pub fn resignation(loser: Color) -> GameOutcome {
+        GameOutcome::Win {
+            winner: !loser,
+            reason: WinReason::Resignation,
+        }
+    }
+
+    /// The PGN `Result` header value.
+    pub fn result_str(&self) -> &'static str {
+        match self {
+            GameOutcome::Win {
+                winner: Color::White,
+                ..
+            } => "1-0",
+            GameOutcome::Win {
+                winner: Color::Black,
+                ..
+            } => "0-1",
+            GameOutcome::Draw { .. } => "1/2-1/2",
+            GameOutcome::Abandoned => "*",
+        }
+    }
+
+    /// The PGN `Termination` header value.
+    pub fn termination_str(&self) -> &'static str {
+        match self {
+            GameOutcome::Win {
+                reason: WinReason::Mate,
+                ..
+            }
+            | GameOutcome::Draw {
+                reason: DrawReason::Stalemate
+                | DrawReason::InsufficientMaterial
+                | DrawReason::ThreefoldRepetition
+                | DrawReason::FiftyMoveRule,
+            } => "normal",
+            GameOutcome::Draw {
+                reason: DrawReason::Agreed,
+            } => "agreed",
+            GameOutcome::Win {
+                reason: WinReason::Timeout,
+                ..
+            }
+            | GameOutcome::Draw {
+                reason: DrawReason::TimeoutInsufficientMaterial,
+            } => "time forfeit",
+            GameOutcome::Win {
+                reason: WinReason::Resignation,
+                ..
+            } => "resignation",
+            GameOutcome::Abandoned => "abandoned",
+        }
+    }
+
+    /// The side that won, if any.
+    pub fn winner(&self) -> Option<Color> {
+        match self {
+            GameOutcome::Win { winner, .. } => Some(*winner),
+            GameOutcome::Draw { .. } | GameOutcome::Abandoned => None,
+        }
+    }
+}
+
+/// Whether `color` cannot possibly mate the opponent with its current
+/// material (shakmaty's lichess-style K, K+B, K+N approximation).
+///
+/// Used by the flag rule: a timeout is only a loss if the opponent could
+/// still mate.
+pub fn has_insufficient_mating_material(pos: &Chess, color: Color) -> bool {
+    pos.has_insufficient_material(color)
+}
+
+/// Detect the automatic outcome of a position, if the game is over by the
+/// rules of chess.
+///
+/// Pure: `occurrences` is how many times this exact position (piece
+/// placement, side to move, castling rights, legal en-passant square) has
+/// occurred in the game, including the current one — pass `1` for
+/// positions built outside a game. Threefold repetition is an automatic
+/// draw from the third occurrence, and the 50-move rule from a halfmove
+/// clock of 100, both like lichess.
+pub fn position_outcome(pos: &Chess, occurrences: u32) -> Option<GameOutcome> {
+    if pos.is_checkmate() {
+        Some(GameOutcome::Win {
+            winner: !pos.turn(),
+            reason: WinReason::Mate,
+        })
+    } else if pos.is_stalemate() {
+        Some(GameOutcome::Draw {
+            reason: DrawReason::Stalemate,
+        })
+    } else if pos.is_insufficient_material() {
+        Some(GameOutcome::Draw {
+            reason: DrawReason::InsufficientMaterial,
+        })
+    } else if occurrences >= 3 {
+        Some(GameOutcome::Draw {
+            reason: DrawReason::ThreefoldRepetition,
+        })
+    } else if pos.halfmoves() >= 100 {
+        Some(GameOutcome::Draw {
+            reason: DrawReason::FiftyMoveRule,
+        })
+    } else {
+        None
+    }
+}
+
+/// Parse a UCI move string and validate it against `pos`.
+///
+/// Boundary validation for untrusted input (engine `bestmove` lines,
+/// tests): syntax errors and illegal moves are distinguished.
+pub fn parse_legal_uci(pos: &Chess, uci: &str) -> Result<Move, GameError> {
+    let parsed = UciMove::from_ascii(uci.as_bytes())
+        .map_err(|_| GameError::InvalidUci(uci.to_owned()))?;
+    parsed
+        .to_move(pos)
+        .map_err(|_| GameError::IllegalMove(uci.to_owned()))
+}
+
+/// Build a [`Chess`] position from a FEN string, rejecting anything that
+/// is not a legal position.
+pub fn chess_from_fen(fen: &str) -> Result<Chess, GameError> {
+    fen.parse::<Fen>()
+        .map_err(|_| GameError::InvalidFen(fen.to_owned()))?
+        .into_position(CastlingMode::Standard)
+        .map_err(|_| GameError::InvalidFen(fen.to_owned()))
+}
+
+/// Repetition key of a position: piece placement, side to move, castling
+/// rights and legal en-passant square — the FEN without its counters, as
+/// the FIDE repetition rule requires.
+fn repetition_key(pos: &Chess) -> String {
+    Epd::from_position(pos, EnPassantMode::Legal).to_string()
+}
+
+/// The square the moving piece lands on.
+///
+/// Special-cased for castling: shakmaty's `Move::to()` reports the rook
+/// square for `Move::Castle`, but the UI works in king-from → king-to
+/// terms (e.g. e1 → g1 for white kingside castling).
+fn landing_square(m: Move) -> Square {
+    match m {
+        Move::Castle { king, rook } => {
+            let file = if rook > king { File::G } else { File::C };
+            Square::from_coords(file, king.rank())
+        }
+        _ => m.to(),
+    }
+}
+
+/// How many plies a takeback keeps in the history, if it is allowed at
+/// all.
+///
+/// Pure validation of the takeback preconditions: the request must
+/// arrive on the player's own turn, and the history must hold the
+/// player's ply plus the opponent's reply to remove. From the startpos
+/// the ply count on the player's turn is even for White and odd for
+/// Black, so fewer than two plies means no player ply exists yet — the
+/// empty history, or the lone opening ply the engine made as White
+/// while the player is Black.
+fn takeback_kept_plies(
+    player_color: Color,
+    turn: Color,
+    plies: usize,
+) -> Result<usize, TakebackError> {
+    if turn != player_color {
+        return Err(TakebackError::NotPlayerTurn { turn });
+    }
+    if plies < 2 {
+        return Err(TakebackError::NothingToUndo);
+    }
+    Ok(plies - 2)
+}
+
+/// Rebuild a [`GameState`] by replaying a validated UCI history from the
+/// standard starting position.
+///
+/// Infallible by construction for any prefix of a stored history: every
+/// stored move was syntax- and legality-checked when it was played, so
+/// replaying the same sequence from the same startpos passes through
+/// the same positions. Replaying (instead of un-playing) recomputes the
+/// position, halfmove clock, repetition counts, SAN history and move
+/// numbers exactly as if the dropped plies had never happened.
+fn replay_from_startpos(uci_history: &[String]) -> GameState {
+    let mut game = GameState::new();
+    for uci in uci_history {
+        game.apply_uci(uci)
+            .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e}"));
+    }
+    game
+}
+
+/// A game in progress: the current position plus the parallel histories
+/// consumed by the engine bridge (UCI) and the PGN writer (SAN + move
+/// numbers).
+///
+/// Games always start from the standard starting position; positions for
+/// analysis or tests are built with [`chess_from_fen`] and passed to the
+/// pure helpers instead.
+#[derive(Debug)]
+pub struct GameState {
+    position: Chess,
+    san_history: Vec<String>,
+    uci_history: Vec<String>,
+    move_numbers: Vec<u32>,
+    repetition_counts: HashMap<String, u32>,
+}
+
+impl Default for GameState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GameState {
+    /// A fresh game from the standard starting position.
+    pub fn new() -> Self {
+        let position = Chess::default();
+        // The starting position counts as the first occurrence for
+        // threefold repetition.
+        let mut repetition_counts = HashMap::new();
+        repetition_counts.insert(repetition_key(&position), 1);
+        Self {
+            position,
+            san_history: Vec::new(),
+            uci_history: Vec::new(),
+            move_numbers: Vec::new(),
+            repetition_counts,
+        }
+    }
+
+    /// The current position (for board rendering and engine turns).
+    pub fn position(&self) -> &Chess {
+        &self.position
+    }
+
+    /// The side to move.
+    pub fn turn(&self) -> Color {
+        self.position.turn()
+    }
+
+    /// All legal moves in the current position.
+    pub fn legal_moves(&self) -> MoveList {
+        self.position.legal_moves()
+    }
+
+    /// SAN of every played move, with check/mate suffixes — the PGN
+    /// movetext source, e.g. `["e4", "e5", "Nf3"]`.
+    pub fn san_history(&self) -> &[String] {
+        &self.san_history
+    }
+
+    /// UCI of every played move, e.g. `["e2e4", "e7e5", "g1f3"]`.
+    pub fn uci_history(&self) -> &[String] {
+        &self.uci_history
+    }
+
+    /// The fullmove number each move was played under — parallel to the
+    /// histories, the PGN numbering source, e.g. `[1, 1, 2]`.
+    pub fn move_numbers(&self) -> &[u32] {
+        &self.move_numbers
+    }
+
+    /// The UCI move list as sent to the engine in
+    /// `position startpos moves ...` (empty before the first move).
+    pub fn uci_moves_line(&self) -> String {
+        self.uci_history.join(" ")
+    }
+
+    /// All legal moves that start on `from` — square selection and
+    /// legal-move highlights for the UI.
+    pub fn moves_from(&self, from: Square) -> Vec<Move> {
+        self.legal_moves()
+            .into_iter()
+            .filter(|m| m.from() == Some(from))
+            .collect()
+    }
+
+    /// The unique legal non-promotion move from `from` to `to`, if any.
+    /// Castling is matched by the king's landing square (e.g. e1 → g1).
+    pub fn move_from_to(&self, from: Square, to: Square) -> Option<Move> {
+        self.legal_moves().into_iter().find(|m| {
+            m.from() == Some(from) && landing_square(*m) == to && !m.is_promotion()
+        })
+    }
+
+    /// Whether a legal move from `from` to `to` requires a promotion
+    /// choice — drives the promotion picker.
+    pub fn is_promotion(&self, from: Square, to: Square) -> bool {
+        self.legal_moves()
+            .into_iter()
+            .any(|m| m.from() == Some(from) && landing_square(m) == to && m.is_promotion())
+    }
+
+    /// The promotion roles available for the legal move `from` to `to`
+    /// (queen, rook, bishop, knight) — empty when it is not a promotion.
+    pub fn promotion_roles(&self, from: Square, to: Square) -> Vec<Role> {
+        self.legal_moves()
+            .into_iter()
+            .filter(|m| m.from() == Some(from) && landing_square(*m) == to && m.is_promotion())
+            .filter_map(|m| m.promotion())
+            .collect()
+    }
+
+    /// Apply a move given in UCI notation, validating syntax and legality
+    /// (engine `bestmove` lines and tests feed untrusted strings through
+    /// here).
+    pub fn apply_uci(&mut self, uci: &str) -> Result<(), GameError> {
+        let m = parse_legal_uci(&self.position, uci)?;
+        self.play_legal(m);
+        Ok(())
+    }
+
+    /// Apply an already constructed [`Move`], rejecting anything not
+    /// legal in the current position (the UI feeds board clicks through
+    /// here).
+    pub fn apply_move(&mut self, m: Move) -> Result<(), GameError> {
+        if !self.position.is_legal(m) {
+            return Err(GameError::IllegalMove(m.to_string()));
+        }
+        self.play_legal(m);
+        Ok(())
+    }
+
+    /// The automatic outcome of the current position, if the game is over
+    /// by the rules of chess.
+    pub fn outcome(&self) -> Option<GameOutcome> {
+        let occurrences = self
+            .repetition_counts
+            .get(&repetition_key(&self.position))
+            .copied()
+            // The current position was counted when it was entered; this
+            // default is purely defensive.
+            .unwrap_or(1);
+        position_outcome(&self.position, occurrences)
+    }
+
+    /// Take back the player's last move together with the engine's
+    /// reply (user decision 7: unlimited, player's turn only).
+    ///
+    /// Allowed only while `player_color` is to move — i.e. once the
+    /// engine has replied. On success the last two plies are dropped
+    /// and the state is rebuilt by replaying the remaining UCI history
+    /// from the startpos, so the position, halfmove clock, repetition
+    /// counts, SAN history and move numbers all look as if the undone
+    /// plies had never been played. The caller re-syncs the engine with
+    /// [`GameState::uci_moves_line`].
+    ///
+    /// A refusal never mutates the state:
+    /// - [`TakebackError::NotPlayerTurn`] — the engine is to move or
+    ///   still thinking, including the single-ply moment right after
+    ///   the player's move;
+    /// - [`TakebackError::NothingToUndo`] — nothing played yet, or only
+    ///   the engine's opening ply while the player is Black.
+    pub fn take_back(&mut self, player_color: Color) -> Result<(), TakebackError> {
+        let kept = takeback_kept_plies(player_color, self.position.turn(), self.uci_history.len())?;
+        // Build the replacement state before touching `self`: the swap
+        // happens only once the replay is complete, so no failure can
+        // leave a partially unwound game behind.
+        let rebuilt = replay_from_startpos(&self.uci_history[..kept]);
+        *self = rebuilt;
+        Ok(())
+    }
+
+    /// Apply a move already validated as legal, advancing the position
+    /// and every parallel history in lock-step.
+    fn play_legal(&mut self, m: Move) {
+        let number = self.position.fullmoves().get();
+        // Renders SAN with its check/mate suffix and advances the
+        // position in one call; legality is guaranteed by construction.
+        let san = SanPlus::from_move_and_play_unchecked(&mut self.position, m);
+        let uci = UciMove::from_standard(m).to_string();
+
+        *self
+            .repetition_counts
+            .entry(repetition_key(&self.position))
+            .or_insert(0) += 1;
+        self.san_history.push(san.to_string());
+        self.uci_history.push(uci);
+        self.move_numbers.push(number);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Classic K+Q vs K corner stalemate (black to move, no legal moves,
+    /// not in check).
+    const STALEMATE_FEN: &str = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1";
+    const KQ_VS_K_FEN: &str = "k7/8/8/8/8/8/8/KQ6 w - - 0 1";
+    const KR_VS_K_FEN: &str = "k7/8/8/8/8/8/8/K6R w - - 0 1";
+    const KN_VS_K_FEN: &str = "k7/8/8/8/8/8/8/KN6 w - - 0 1";
+    const KB_VS_K_FEN: &str = "k7/8/8/8/8/8/8/KB6 w - - 0 1";
+    const KK_FEN: &str = "k7/8/8/8/8/8/8/K7 w - - 0 1";
+    /// Quiet position whose FEN carries a halfmove clock of 100 (the
+    /// 50-move-rule trigger) / 99 (one short of it).
+    const KR_VS_K_FEN_100: &str = "k7/8/8/8/8/8/8/K6R w - - 100 60";
+    const KR_VS_K_FEN_99: &str = "k7/8/8/8/8/8/8/K6R w - - 99 60";
+
+    /// Applies every UCI move, panicking on the first rejection — the
+    /// scripted games in these tests are legal by construction.
+    fn play_uci(game: &mut GameState, moves: &[&str]) {
+        for uci in moves {
+            game.apply_uci(uci)
+                .unwrap_or_else(|e| panic!("scripted move `{uci}` rejected: {e}"));
+        }
+    }
+
+    #[test]
+    fn new_game_starts_from_startpos_with_twenty_legal_moves() {
+        // Arrange + Act
+        let game = GameState::new();
+
+        // Assert
+        assert_eq!(game.position(), &Chess::default());
+        assert_eq!(game.turn(), Color::White);
+        assert_eq!(game.legal_moves().len(), 20);
+        assert!(game.san_history().is_empty());
+        assert!(game.uci_history().is_empty());
+        assert!(game.move_numbers().is_empty());
+        assert_eq!(game.uci_moves_line(), "");
+        assert_eq!(game.outcome(), None);
+    }
+
+    #[test]
+    fn moves_from_lists_only_the_moves_of_one_square() {
+        // Arrange
+        let game = GameState::new();
+
+        // Act
+        let e2_moves = game.moves_from(Square::E2);
+        let e1_moves = game.moves_from(Square::E1);
+        let b1_moves = game.moves_from(Square::B1);
+
+        // Assert
+        assert_eq!(e2_moves.len(), 2);
+        assert!(e2_moves.iter().all(|m| m.role() == Role::Pawn));
+        assert!(e1_moves.is_empty());
+        assert_eq!(b1_moves.len(), 2);
+    }
+
+    #[test]
+    fn fools_mate_is_a_black_win_by_mate() {
+        // Arrange
+        let mut game = GameState::new();
+        let script = ["f2f3", "e7e5", "g2g4", "d8h4"];
+
+        // Act
+        play_uci(&mut game, &script);
+
+        // Assert
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["f3", "e5", "g4", "Qh4#"]);
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, script);
+        assert_eq!(game.move_numbers().to_vec(), [1, 1, 2, 2]);
+        assert!(game.position().is_check());
+
+        let outcome = game.outcome().expect("fool's mate ends the game");
+        assert_eq!(
+            outcome,
+            GameOutcome::Win {
+                winner: Color::Black,
+                reason: WinReason::Mate,
+            }
+        );
+        assert_eq!(outcome.result_str(), "0-1");
+        assert_eq!(outcome.termination_str(), "normal");
+        assert_eq!(outcome.winner(), Some(Color::Black));
+    }
+
+    #[test]
+    fn illegal_and_malformed_uci_moves_are_rejected_without_state_change() {
+        // Arrange
+        let mut game = GameState::new();
+
+        // Act + Assert: `e2e5` parses as UCI but is illegal; `e2e9`, `e2`
+        // and the empty string are malformed; none may touch the state.
+        assert_eq!(
+            game.apply_uci("e2e5"),
+            Err(GameError::IllegalMove("e2e5".into()))
+        );
+        assert_eq!(
+            game.apply_uci("e2e9"),
+            Err(GameError::InvalidUci("e2e9".into()))
+        );
+        assert_eq!(
+            game.apply_uci("e2"),
+            Err(GameError::InvalidUci("e2".into()))
+        );
+        assert_eq!(
+            game.apply_uci(""),
+            Err(GameError::InvalidUci(String::new()))
+        );
+
+        let bad_pawn_move = Move::Normal {
+            role: Role::Pawn,
+            from: Square::E2,
+            to: Square::E5,
+            capture: None,
+            promotion: None,
+        };
+        assert_eq!(
+            game.apply_move(bad_pawn_move),
+            Err(GameError::IllegalMove("e2-e5".into()))
+        );
+
+        assert_eq!(game.position(), &Chess::default());
+        assert!(game.san_history().is_empty());
+        assert_eq!(game.legal_moves().len(), 20);
+    }
+
+    #[test]
+    fn histories_stay_consistent_after_a_known_sequence() {
+        // Arrange
+        let mut game = GameState::new();
+
+        // Act
+        play_uci(&mut game, &["e2e4", "e7e5", "g1f3"]);
+
+        // Assert
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4", "e5", "Nf3"]);
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4", "e7e5", "g1f3"]);
+        assert_eq!(game.move_numbers().to_vec(), [1, 1, 2]);
+        assert_eq!(game.uci_moves_line(), "e2e4 e7e5 g1f3");
+        assert_eq!(game.turn(), Color::Black);
+        assert_eq!(game.outcome(), None);
+    }
+
+    #[test]
+    fn move_from_to_and_apply_move_roundtrip_a_normal_move() {
+        // Arrange
+        let mut game = GameState::new();
+
+        // Act: the UI path — find the move, then apply it.
+        let e2e4 = game
+            .move_from_to(Square::E2, Square::E4)
+            .expect("e2e4 is legal in the startpos");
+        game.apply_move(e2e4).expect("pre-validated move applies");
+
+        // Assert
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4"]);
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4"]);
+    }
+
+    #[test]
+    fn stalemate_is_detected_from_an_injected_fen() {
+        // Arrange
+        let pos = chess_from_fen(STALEMATE_FEN).expect("stalemate FEN is valid");
+
+        // Act
+        let outcome = position_outcome(&pos, 1);
+
+        // Assert
+        assert!(pos.is_stalemate());
+        assert!(!pos.is_checkmate());
+        assert_eq!(
+            outcome,
+            Some(GameOutcome::Draw {
+                reason: DrawReason::Stalemate,
+            })
+        );
+        assert_eq!(outcome.expect("stalemate is an outcome").result_str(), "1/2-1/2");
+        assert_eq!(
+            outcome.expect("stalemate is an outcome").termination_str(),
+            "normal"
+        );
+    }
+
+    #[test]
+    fn insufficient_material_is_detected_from_injected_fens() {
+        // Arrange + Act + Assert: bare kings, a single knight or a single
+        // bishop cannot mate — a queen can.
+        for fen in [KK_FEN, KN_VS_K_FEN, KB_VS_K_FEN] {
+            let pos = chess_from_fen(fen).expect("material FEN is valid");
+            assert_eq!(
+                position_outcome(&pos, 1),
+                Some(GameOutcome::Draw {
+                    reason: DrawReason::InsufficientMaterial,
+                }),
+                "expected an insufficient-material draw for `{fen}`"
+            );
+        }
+
+        let pos = chess_from_fen(KQ_VS_K_FEN).expect("material FEN is valid");
+        assert_eq!(position_outcome(&pos, 1), None);
+    }
+
+    #[test]
+    fn has_insufficient_mating_material_approximates_per_side() {
+        // Arrange
+        let kq_vs_k = chess_from_fen(KQ_VS_K_FEN).expect("material FEN is valid");
+        let kn_vs_k = chess_from_fen(KN_VS_K_FEN).expect("material FEN is valid");
+        let kk = chess_from_fen(KK_FEN).expect("material FEN is valid");
+
+        // Act + Assert
+        assert!(!has_insufficient_mating_material(&kq_vs_k, Color::White));
+        assert!(has_insufficient_mating_material(&kq_vs_k, Color::Black));
+        assert!(has_insufficient_mating_material(&kn_vs_k, Color::White));
+        assert!(has_insufficient_mating_material(&kn_vs_k, Color::Black));
+        assert!(has_insufficient_mating_material(&kk, Color::White));
+        assert!(has_insufficient_mating_material(&kk, Color::Black));
+    }
+
+    #[test]
+    fn threefold_repetition_auto_draws_on_the_third_occurrence() {
+        // Arrange
+        let mut game = GameState::new();
+        let shuffle = ["b1c3", "b8c6", "c3b1", "c6b8"];
+
+        // Act: one full shuffle returns to the startpos (second
+        // occurrence); the second shuffle reaches the third.
+        play_uci(&mut game, &shuffle);
+        assert_eq!(game.outcome(), None, "two occurrences must not draw yet");
+
+        for uci in &shuffle[..3] {
+            game.apply_uci(uci).expect("third-cycle shuffle is legal");
+            assert_eq!(
+                game.outcome(),
+                None,
+                "no intermediate position may be a third occurrence"
+            );
+        }
+        game.apply_uci("c6b8").expect("closing shuffle is legal");
+
+        // Assert
+        let outcome = game.outcome().expect("third occurrence auto-draws");
+        assert_eq!(
+            outcome,
+            GameOutcome::Draw {
+                reason: DrawReason::ThreefoldRepetition,
+            }
+        );
+        assert_eq!(outcome.result_str(), "1/2-1/2");
+        assert_eq!(outcome.termination_str(), "normal");
+    }
+
+    #[test]
+    fn threefold_repetition_pure_helper_draws_on_injected_occurrences() {
+        // Arrange: any position that has already occurred three times.
+        let pos = Chess::default();
+
+        // Act + Assert
+        assert_eq!(position_outcome(&pos, 2), None);
+        assert_eq!(
+            position_outcome(&pos, 3),
+            Some(GameOutcome::Draw {
+                reason: DrawReason::ThreefoldRepetition,
+            })
+        );
+    }
+
+    #[test]
+    fn fifty_move_rule_triggers_at_exactly_one_hundred_halfmoves() {
+        // Arrange + Act + Assert: 100 halfmoves draw, 99 does not.
+        let pos_100 = chess_from_fen(KR_VS_K_FEN_100).expect("FEN with clock 100 is valid");
+        assert_eq!(
+            position_outcome(&pos_100, 1),
+            Some(GameOutcome::Draw {
+                reason: DrawReason::FiftyMoveRule,
+            })
+        );
+
+        let pos_99 = chess_from_fen(KR_VS_K_FEN_99).expect("FEN with clock 99 is valid");
+        assert_eq!(position_outcome(&pos_99, 1), None);
+    }
+
+    #[test]
+    fn timeout_wins_only_when_the_opponent_can_still_mate() {
+        // Arrange: the rook side can mate; the knight side cannot.
+        let rook_pos = chess_from_fen(KR_VS_K_FEN).expect("material FEN is valid");
+        let knight_pos = chess_from_fen(KN_VS_K_FEN).expect("material FEN is valid");
+
+        // Act
+        let rook_case = GameOutcome::timeout(&rook_pos, Color::Black);
+        let knight_case = GameOutcome::timeout(&knight_pos, Color::Black);
+        let flagged_winner_case = GameOutcome::timeout(&rook_pos, Color::White);
+
+        // Assert
+        assert_eq!(
+            rook_case,
+            GameOutcome::Win {
+                winner: Color::White,
+                reason: WinReason::Timeout,
+            }
+        );
+        assert_eq!(rook_case.result_str(), "1-0");
+        assert_eq!(rook_case.termination_str(), "time forfeit");
+
+        assert_eq!(
+            knight_case,
+            GameOutcome::Draw {
+                reason: DrawReason::TimeoutInsufficientMaterial,
+            }
+        );
+        assert_eq!(knight_case.result_str(), "1/2-1/2");
+        assert_eq!(knight_case.termination_str(), "time forfeit");
+
+        // The flagger's opponent (a bare king) cannot mate either, so the
+        // flagged rook side also only draws.
+        assert_eq!(
+            flagged_winner_case,
+            GameOutcome::Draw {
+                reason: DrawReason::TimeoutInsufficientMaterial,
+            }
+        );
+    }
+
+    #[test]
+    fn resignation_maps_to_the_opponent_win() {
+        // Arrange + Act + Assert: black resigning hands white the game
+        // and vice versa, with the resignation termination tag.
+        let white_wins = GameOutcome::resignation(Color::Black);
+        assert_eq!(
+            white_wins,
+            GameOutcome::Win {
+                winner: Color::White,
+                reason: WinReason::Resignation,
+            }
+        );
+        assert_eq!(white_wins.result_str(), "1-0");
+        assert_eq!(white_wins.termination_str(), "resignation");
+
+        let black_wins = GameOutcome::resignation(Color::White);
+        assert_eq!(
+            black_wins,
+            GameOutcome::Win {
+                winner: Color::Black,
+                reason: WinReason::Resignation,
+            }
+        );
+        assert_eq!(black_wins.result_str(), "0-1");
+    }
+
+    #[test]
+    fn abandoned_game_has_unknown_result_and_abandoned_termination() {
+        // Arrange + Act
+        let outcome = GameOutcome::Abandoned;
+
+        // Assert
+        assert_eq!(outcome.result_str(), "*");
+        assert_eq!(outcome.termination_str(), "abandoned");
+        assert_eq!(outcome.winner(), None);
+    }
+
+    #[test]
+    fn an_agreed_draw_reports_the_agreed_termination() {
+        // Arrange + Act — the accepted draw offer (user decision 8,
+        // wired by the game-flow subtask).
+        let outcome = GameOutcome::Draw {
+            reason: DrawReason::Agreed,
+        };
+
+        // Assert
+        assert_eq!(outcome.result_str(), "1/2-1/2");
+        assert_eq!(outcome.termination_str(), "agreed");
+        assert_eq!(outcome.winner(), None);
+    }
+
+    #[test]
+    fn promotion_is_detected_and_offers_all_four_roles() {
+        // Arrange: a scripted run that shepherds the white d-pawn to c7,
+        // where its only moves are the promotions c7xb8 / c7xd8.
+        let mut game = GameState::new();
+        play_uci(
+            &mut game,
+            &[
+                "d2d4", "d7d5", "e2e4", "d5e4", "d4d5", "e7e5", "d5d6", "h7h6", "d6c7", "h6h5",
+            ],
+        );
+
+        // Act
+        let to_b8 = game.promotion_roles(Square::C7, Square::B8);
+        let to_d8 = game.promotion_roles(Square::C7, Square::D8);
+        let is_promotion = game.is_promotion(Square::C7, Square::B8);
+        let normal_move = game.move_from_to(Square::C7, Square::B8);
+
+        // Assert
+        assert!(is_promotion);
+        assert_eq!(to_b8.len(), 4);
+        assert!(to_b8.contains(&Role::Queen));
+        assert!(to_b8.contains(&Role::Rook));
+        assert!(to_b8.contains(&Role::Bishop));
+        assert!(to_b8.contains(&Role::Knight));
+        assert_eq!(to_d8.len(), 4);
+        // Every c7 → b8 move is a promotion, so the non-promotion query
+        // must come back empty (the picker decides the role instead).
+        assert_eq!(normal_move, None);
+
+        // Act: complete the promotion through the UCI path.
+        game.apply_uci("c7b8q").expect("promotion move is legal");
+
+        // Assert: SAN renders the capture promotion, UCI keeps the
+        // lowercase promotion letter.
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san.last().copied(), Some("cxb8=Q"));
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci.last().copied(), Some("c7b8q"));
+    }
+
+    #[test]
+    fn castling_is_queried_by_king_landing_square_and_recorded_as_san() {
+        // Arrange: an Italian-style opening clears f1/g1 so that white
+        // may castle kingside.
+        let mut game = GameState::new();
+        play_uci(
+            &mut game,
+            &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"],
+        );
+
+        // Act: the UI finds the castle move with a plain e1 → g1 query,
+        // even though shakmaty's `Move::to()` would report the rook
+        // square for castling.
+        let castle = game
+            .move_from_to(Square::E1, Square::G1)
+            .expect("kingside castling is legal here");
+
+        // Assert
+        assert!(castle.is_castle());
+        assert_eq!(castle.from(), Some(Square::E1));
+        assert!(game.moves_from(Square::E1).contains(&castle));
+
+        // Act: apply it through the UCI path.
+        game.apply_uci("e1g1").expect("castling UCI is legal");
+
+        // Assert: SAN spells it O-O; UCI stays king-from → king-to.
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san.last().copied(), Some("O-O"));
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci.last().copied(), Some("e1g1"));
+    }
+
+    #[test]
+    fn chess_from_fen_validates_its_input() {
+        // Act + Assert: garbage and kingless boards are rejected; the
+        // startpos FEN round-trips to the default position.
+        assert_eq!(
+            chess_from_fen("not a fen"),
+            Err(GameError::InvalidFen("not a fen".into()))
+        );
+        assert_eq!(
+            chess_from_fen("8/8/8/8/8/8/8/8 w - - 0 1"),
+            Err(GameError::InvalidFen("8/8/8/8/8/8/8/8 w - - 0 1".into()))
+        );
+
+        let pos =
+            chess_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+                .expect("startpos FEN is valid");
+        assert_eq!(pos, Chess::default());
+    }
+
+    #[test]
+    fn take_back_undoes_a_full_move_pair_to_the_startpos() {
+        // Arrange: the player (White) played f3, the engine replied e5.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["f2f3", "e7e5"]);
+        assert_eq!(game.turn(), Color::White);
+
+        // Act
+        game.take_back(Color::White).expect("White is on turn");
+
+        // Assert: the rebuilt game is the pristine startpos, histories
+        // empty and repetition tracking reset to the single initial
+        // occurrence.
+        assert_eq!(game.position(), &Chess::default());
+        assert_eq!(game.turn(), Color::White);
+        assert!(game.san_history().is_empty());
+        assert!(game.uci_history().is_empty());
+        assert!(game.move_numbers().is_empty());
+        assert_eq!(game.uci_moves_line(), "");
+        assert_eq!(game.outcome(), None);
+        let fresh = GameState::new();
+        assert_eq!(game.repetition_counts, fresh.repetition_counts);
+    }
+
+    #[test]
+    fn take_back_as_black_keeps_only_the_engine_opening() {
+        // Arrange: the engine (White) opened, the player (Black)
+        // replied, the engine answered — Black to move.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4", "e7e5", "g1f3"]);
+        assert_eq!(game.turn(), Color::Black);
+
+        // Act
+        game.take_back(Color::Black).expect("Black is on turn");
+
+        // Assert: the player's e5 and the engine's Nf3 are gone; the
+        // engine's opening ply stays, Black to move.
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4"]);
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4"]);
+        assert_eq!(game.move_numbers().to_vec(), [1]);
+        assert_eq!(game.turn(), Color::Black);
+        assert_eq!(game.uci_moves_line(), "e2e4");
+        assert_eq!(game.outcome(), None);
+    }
+
+    #[test]
+    fn take_back_is_refused_while_the_engine_is_to_move() {
+        // Arrange: the player (White) moved but the engine (Black) has
+        // not replied — the single-ply moment mid-game.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4"]);
+        let position = game.position().clone();
+        let repetitions = game.repetition_counts.clone();
+
+        // Act
+        let error = game.take_back(Color::White).expect_err("engine to move");
+
+        // Assert: typed refusal, nothing popped or replayed.
+        assert_eq!(error, TakebackError::NotPlayerTurn { turn: Color::Black });
+        assert_eq!(game.position(), &position);
+        assert_eq!(game.repetition_counts, repetitions);
+        assert_eq!(game.uci_moves_line(), "e2e4");
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4"]);
+    }
+
+    #[test]
+    fn take_back_is_refused_while_the_engine_thinks_as_white() {
+        // Arrange: the engine (White) is to move at game start; the
+        // player is Black.
+        let mut game = GameState::new();
+
+        // Act
+        let error = game.take_back(Color::Black).expect_err("engine to move");
+
+        // Assert
+        assert_eq!(error, TakebackError::NotPlayerTurn { turn: Color::White });
+        assert_eq!(game.position(), &Chess::default());
+        assert!(game.uci_history().is_empty());
+    }
+
+    #[test]
+    fn take_back_on_an_empty_history_has_nothing_to_undo() {
+        // Arrange: a fresh game, the player White to move.
+        let mut game = GameState::new();
+
+        // Act
+        let error = game.take_back(Color::White).expect_err("nothing played yet");
+
+        // Assert
+        assert_eq!(error, TakebackError::NothingToUndo);
+        assert_eq!(game.position(), &Chess::default());
+        assert!(game.san_history().is_empty());
+        assert!(game.uci_history().is_empty());
+        assert!(game.move_numbers().is_empty());
+        assert_eq!(game.uci_moves_line(), "");
+    }
+
+    #[test]
+    fn take_back_after_only_the_engine_opening_has_nothing_to_undo() {
+        // Arrange: the engine (White) made the only move so far; the
+        // player (Black) is on turn with no ply of their own to undo.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4"]);
+        let position = game.position().clone();
+        let repetitions = game.repetition_counts.clone();
+
+        // Act
+        let error = game.take_back(Color::Black).expect_err("no player ply yet");
+
+        // Assert: typed refusal, the engine's opening stays on the
+        // board and in the histories.
+        assert_eq!(error, TakebackError::NothingToUndo);
+        assert_eq!(game.position(), &position);
+        assert_eq!(game.repetition_counts, repetitions);
+        assert_eq!(game.uci_moves_line(), "e2e4");
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4"]);
+        assert_eq!(game.turn(), Color::Black);
+    }
+
+    #[test]
+    fn take_back_clears_a_threefold_repetition_no_longer_reached() {
+        // Arrange: two full knight-shuffle cycles return the startpos
+        // for the third time — an automatic threefold draw.
+        let mut game = GameState::new();
+        let cycle = ["b1c3", "b8c6", "c3b1", "c6b8"];
+        play_uci(&mut game, &cycle);
+        play_uci(&mut game, &cycle);
+        assert_eq!(
+            game.outcome(),
+            Some(GameOutcome::Draw {
+                reason: DrawReason::ThreefoldRepetition,
+            })
+        );
+
+        // Act: the player (White) takes back the last pair.
+        game.take_back(Color::White).expect("White is on turn");
+
+        // Assert: the replayed history reaches the startpos and the
+        // current position only twice, so the threefold is gone.
+        assert_eq!(game.outcome(), None);
+        assert_eq!(
+            game.repetition_counts.get(&repetition_key(&Chess::default())),
+            Some(&2),
+            "the startpos must be a second occurrence again, not a third"
+        );
+        let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["b1c3", "b8c6", "c3b1", "c6b8", "b1c3", "b8c6"]);
+        assert_eq!(game.turn(), Color::White);
+    }
+
+    #[test]
+    fn take_back_leaves_state_identical_to_a_fresh_replay_of_the_rest() {
+        // Arrange: pawn opening moves (halfmove clock resets) followed
+        // by knight shuffles (clock growth); the last pair — the
+        // player's d4 and the engine's d5 — will be undone.
+        let mut game = GameState::new();
+        play_uci(
+            &mut game,
+            &["e2e4", "e7e5", "b1c3", "b8c6", "c3b1", "c6b8", "d2d4", "d7d5"],
+        );
+        assert_eq!(game.turn(), Color::White);
+
+        // Act
+        game.take_back(Color::White).expect("White is on turn");
+
+        // Assert: every tracked quantity equals a freshly constructed
+        // game replaying only the remaining six moves.
+        let mut fresh = GameState::new();
+        play_uci(&mut fresh, &["e2e4", "e7e5", "b1c3", "b8c6", "c3b1", "c6b8"]);
+
+        assert_eq!(game.uci_history, fresh.uci_history);
+        assert_eq!(game.san_history, fresh.san_history);
+        assert_eq!(game.move_numbers, fresh.move_numbers);
+        assert_eq!(game.position(), fresh.position());
+        assert_eq!(game.position().halfmoves(), fresh.position().halfmoves());
+        assert_eq!(game.repetition_counts, fresh.repetition_counts);
+
+        // The halfmove clock was truly rebuilt: the dropped pawn pair
+        // had reset it, the kept knight shuffles grow it back to 4.
+        assert_eq!(game.position().halfmoves(), 4);
+        let san: Vec<&str> = game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4", "e5", "Nc3", "Nc6", "Nb1", "Nb8"]);
+    }
+
+    #[test]
+    fn take_back_is_unlimited_and_walks_back_to_the_startpos() {
+        // Arrange: a six-ply game, the player as White.
+        let mut game = GameState::new();
+        play_uci(
+            &mut game,
+            &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"],
+        );
+
+        // Act + Assert: three successive takebacks strip the game to
+        // the startpos, each landing on the player's turn again.
+        game.take_back(Color::White).expect("first pair");
+        assert_eq!(game.uci_moves_line(), "e2e4 e7e5 g1f3 b8c6");
+        assert_eq!(game.turn(), Color::White);
+
+        game.take_back(Color::White).expect("second pair");
+        assert_eq!(game.uci_moves_line(), "e2e4 e7e5");
+        assert_eq!(game.turn(), Color::White);
+
+        game.take_back(Color::White).expect("third pair");
+        assert_eq!(game.uci_moves_line(), "");
+        assert_eq!(game.position(), &Chess::default());
+
+        // A takeback past the game start is refused.
+        assert_eq!(
+            game.take_back(Color::White),
+            Err(TakebackError::NothingToUndo)
+        );
+    }
+}

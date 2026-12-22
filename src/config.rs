@@ -1,0 +1,559 @@
+//! TOML configuration: load, validate, and create the default file.
+//!
+//! The config lives at `~/.config/guzgan/config.toml` (XDG semantics:
+//! `$XDG_CONFIG_HOME` overrides, `$HOME/.config` is the fallback). On the
+//! very first run GuzGan writes a documented default file; on every start
+//! the file is parsed and validated at this boundary so the rest of the app
+//! can rely on a sound [`Config`]. Every failure is reported as a
+//! [`ConfigError`] value for the startup error UI to surface — never a
+//! panic.
+//!
+//! Design: parsing + validation ([`parse_config`], [`Config::validate`]) are
+//! pure string-in/result-out functions, separated from disk I/O
+//! ([`load_config`], [`create_default_config`]) so both halves are
+//! independently unit-testable. File paths are injected parameters, never
+//! ambient; the only environment reads happen in the XDG path helpers.
+
+// Interim wiring note: the boot sequence in `main.rs` (subtask 10) is the
+// consumer of this module's public API. Until that wiring lands, the
+// dead_code lint would flag every entry point (this is a binary crate, so
+// `pub` alone does not make them reachable from outside), so the lint is
+// silenced here — scoped to this module only. `cargo test` exercises the
+// whole API in the meantime.
+#![allow(dead_code)]
+
+use std::env;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Directory name GuzGan uses inside the XDG config root.
+const APP_DIR: &str = "guzgan";
+/// File name of the configuration inside the config directory.
+const CONFIG_FILE: &str = "config.toml";
+/// Subdirectory of the config dir that receives one PGN file per game.
+const GAMES_DIR: &str = "games";
+
+/// The default config file, written verbatim on first run. The comments are
+/// part of the file: they document every option for the user, which is the
+/// only documentation surface the UI offers (engine options are not editable
+/// from the UI by design).
+const DEFAULT_CONFIG_TOML: &str = r#"# GuzGan configuration
+engine_command = "stockfish"   # engine executable path or name found on PATH
+player_name = "Player"         # used in PGN headers
+
+# Engine parameters sent via `setoption` before each game start (NOT editable from the UI)
+[[engine_option]]
+name = "Hash"
+value = "256"
+
+[[engine_option]]
+name = "Threads"
+value = "1"
+"#;
+
+/// One `[[engine_option]]` entry: a `setoption name <name> value <value>`
+/// command applied to the engine before every game starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineOption {
+    /// UCI option name, e.g. `"Hash"`; must be non-empty for the resulting
+    /// `setoption` command to be well-formed.
+    pub name: String,
+    /// Value for the option, e.g. `"256"`. Deliberately kept a string: the
+    /// meaning of values is engine-specific, so no type or range is assumed.
+    /// Empty values are allowed (some string options legitimately accept
+    /// them), which is why only the name is validated.
+    pub value: String,
+}
+
+/// Parsed contents of `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    /// Engine executable: a path or a bare name resolved via `$PATH`.
+    /// Required; an empty command could never spawn an engine, so
+    /// validation rejects it at the load boundary.
+    pub engine_command: String,
+    /// Player display name used in PGN headers. Optional; defaults to
+    /// `"Player"`.
+    #[serde(default = "default_player_name")]
+    pub player_name: String,
+    /// `[[engine_option]]` entries applied via `setoption` before each game.
+    /// Optional; defaults to empty. The TOML key is singular
+    /// `engine_option`, hence the rename.
+    #[serde(rename = "engine_option", default)]
+    pub engine_options: Vec<EngineOption>,
+}
+
+/// Serde default for the optional `player_name` field.
+fn default_player_name() -> String {
+    "Player".to_owned()
+}
+
+/// Everything that can go wrong while resolving paths, reading, parsing, or
+/// validating the configuration. Hand-rolled (no thiserror) to keep the
+/// dependency tree minimal; messages are human-readable because they end up
+/// in the startup error UI.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// Reading or writing the config file failed (missing file, permissions).
+    Io(io::Error),
+    /// The file is not valid TOML or does not match the expected schema; the
+    /// string carries the parser's message, including line/column details.
+    Parse(String),
+    /// The file parsed, but a value failed semantic validation (e.g. an
+    /// empty `engine_command`).
+    Invalid(String),
+    /// Neither `$XDG_CONFIG_HOME` nor `$HOME` is set, so no config directory
+    /// can be resolved at all.
+    MissingHomeDir,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "could not read or write the config file: {error}"),
+            Self::Parse(message) => write!(f, "invalid config file: {message}"),
+            Self::Invalid(message) => write!(f, "invalid configuration: {message}"),
+            Self::MissingHomeDir => write!(
+                f,
+                "cannot determine the config directory: \
+                 neither $XDG_CONFIG_HOME nor $HOME is set"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for ConfigError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl Config {
+    /// Semantic validation run at the load boundary. Structural problems are
+    /// already rejected by the parser; this catches values that would only
+    /// break later — an empty `engine_command` could never spawn a process,
+    /// an empty option name could never form a `setoption` line. Returns a
+    /// descriptive error instead of panicking.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.engine_command.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "engine_command must not be empty — set it to the path or name of a \
+                 UCI engine, e.g. \"stockfish\""
+                    .to_owned(),
+            ));
+        }
+        for option in &self.engine_options {
+            if option.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "engine_option with value {value:?} has an empty name; a \
+                     setoption command needs a non-empty option name",
+                    value = option.value
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The in-memory default: exactly what `parse_config(DEFAULT_CONFIG_TOML)`
+/// yields. A unit test keeps this function and the file constant in sync.
+pub fn default_config() -> Config {
+    Config {
+        engine_command: "stockfish".to_owned(),
+        player_name: default_player_name(),
+        engine_options: vec![
+            EngineOption {
+                name: "Hash".to_owned(),
+                value: "256".to_owned(),
+            },
+            EngineOption {
+                name: "Threads".to_owned(),
+                value: "1".to_owned(),
+            },
+        ],
+    }
+}
+
+/// Pure: parse config text and validate it. No file I/O, so tests feed
+/// strings directly. Bad TOML or a missing required field becomes `Parse`;
+/// content that parses but makes no sense becomes `Invalid`.
+pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
+    let config: Config =
+        toml::from_str(text).map_err(|error| ConfigError::Parse(error.to_string()))?;
+    config.validate()?;
+    Ok(config)
+}
+
+/// Pure: where GuzGan keeps its configuration, per the XDG base-directory
+/// spec — `$XDG_CONFIG_HOME` when set to a non-empty value, otherwise
+/// `$HOME/.config` — plus the `guzgan` subdirectory.
+pub fn config_dir() -> Result<PathBuf, ConfigError> {
+    resolve_xdg_base()
+        .map(|base| base.join(APP_DIR))
+        .ok_or(ConfigError::MissingHomeDir)
+}
+
+/// Pure helper: the XDG config root according to the environment.
+fn resolve_xdg_base() -> Option<PathBuf> {
+    if let Some(xdg) = non_empty_var("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(xdg));
+    }
+    non_empty_var("HOME").map(|home| PathBuf::from(home).join(".config"))
+}
+
+/// Env read that treats an empty value as unset (per the XDG spec's default
+/// rules) and never fails on non-UTF-8 values (`var_os`, not `var`).
+fn non_empty_var(key: &str) -> Option<OsString> {
+    env::var_os(key).filter(|value| !value.is_empty())
+}
+
+/// Where each finished game is auto-saved as PGN: `config_dir()/games`.
+/// Pure path computation; the PGN writer creates the directory on first save.
+pub fn games_dir() -> Result<PathBuf, ConfigError> {
+    Ok(config_dir()?.join(GAMES_DIR))
+}
+
+/// Full path of the config file: `config_dir()/config.toml`.
+pub fn config_path() -> Result<PathBuf, ConfigError> {
+    Ok(config_dir()?.join(CONFIG_FILE))
+}
+
+/// Read and parse the config file at `path`. The path is injected so tests
+/// can point at a temp directory instead of the real config dir. A missing
+/// or unreadable file yields an `Io` error, which the caller may want to
+/// distinguish from invalid content (see [`load_or_create_config`]).
+pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
+    let text = fs::read_to_string(path)?;
+    parse_config(&text)
+}
+
+/// Write the documented default config to `path`, creating parent
+/// directories as needed (first-run behavior). Idempotent-safe: an existing
+/// file is left untouched, so a user's edited configuration is never
+/// clobbered by a re-run.
+pub fn create_default_config(path: &Path) -> Result<(), ConfigError> {
+    if path.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, DEFAULT_CONFIG_TOML)?;
+    Ok(())
+}
+
+/// Startup entry point for the boot sequence: load the config at `path`, or
+/// — on the very first run — write the documented default file and load
+/// that. An existing but invalid file stays an error (surfaced in the GUI)
+/// rather than being silently replaced with defaults.
+pub fn load_or_create_config(path: &Path) -> Result<Config, ConfigError> {
+    if !path.is_file() {
+        create_default_config(path)?;
+    }
+    load_config(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    // ---- pure parsing / validation (no I/O) ----
+
+    #[test]
+    fn parse_config_reads_the_default_file_shape() {
+        // Arrange – the shipped default content, comments included.
+        // Act
+        let config = parse_config(DEFAULT_CONFIG_TOML).expect("default must parse");
+        // Assert
+        assert_eq!(config, default_config());
+        assert_eq!(config.engine_command, "stockfish");
+        assert_eq!(config.player_name, "Player");
+        assert_eq!(
+            config.engine_options,
+            vec![
+                EngineOption {
+                    name: "Hash".to_owned(),
+                    value: "256".to_owned()
+                },
+                EngineOption {
+                    name: "Threads".to_owned(),
+                    value: "1".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_config_rejects_a_missing_engine_command() {
+        // Arrange – valid TOML, but the required field is absent.
+        let text = "player_name = \"Ana\"\n";
+        // Act
+        let error = parse_config(text).unwrap_err();
+        // Assert – surfaced as a parse error that names the missing field.
+        assert!(matches!(error, ConfigError::Parse(_)));
+        assert!(error.to_string().contains("engine_command"));
+    }
+
+    #[test]
+    fn parse_config_rejects_an_empty_engine_command() {
+        // Arrange – parses fine as TOML; fails semantic validation.
+        let text = "engine_command = \"\"\n";
+        // Act
+        let error = parse_config(text).unwrap_err();
+        // Assert
+        assert!(matches!(error, ConfigError::Invalid(_)));
+        assert!(error.to_string().contains("engine_command"));
+    }
+
+    #[test]
+    fn parse_config_rejects_a_whitespace_only_engine_command() {
+        // Arrange – only spaces: still empty for validation purposes.
+        let text = "engine_command = \"   \"\n";
+        // Act + Assert
+        assert!(matches!(parse_config(text), Err(ConfigError::Invalid(_))));
+    }
+
+    #[test]
+    fn missing_player_name_defaults_to_player() {
+        // Arrange
+        let text = "engine_command = \"stockfish\"\n";
+        // Act
+        let config = parse_config(text).expect("player_name is optional");
+        // Assert
+        assert_eq!(config.player_name, "Player");
+    }
+
+    #[test]
+    fn missing_engine_option_list_defaults_to_empty() {
+        // Arrange
+        let text = "engine_command = \"stockfish\"\nplayer_name = \"Ana\"\n";
+        // Act
+        let config = parse_config(text).expect("engine_option is optional");
+        // Assert
+        assert!(config.engine_options.is_empty());
+    }
+
+    #[test]
+    fn parse_config_rejects_an_engine_option_with_an_empty_name() {
+        // Arrange – the option list parses, but one name is empty.
+        let text = "engine_command = \"stockfish\"\n\n[[engine_option]]\nname = \"\"\nvalue = \"7\"\n";
+        // Act
+        let error = parse_config(text).unwrap_err();
+        // Assert
+        assert!(matches!(error, ConfigError::Invalid(_)));
+        assert!(error.to_string().contains("engine_option"));
+    }
+
+    #[test]
+    fn engine_options_round_trip_through_toml() {
+        // Arrange – arbitrary options, not just the defaults.
+        let config = Config {
+            engine_command: "myengine".to_owned(),
+            player_name: "Ana".to_owned(),
+            engine_options: vec![
+                EngineOption {
+                    name: "Hash".to_owned(),
+                    value: "128".to_owned(),
+                },
+                EngineOption {
+                    name: "OwnBook".to_owned(),
+                    value: "false".to_owned(),
+                },
+                EngineOption {
+                    name: "UCI_Chess960".to_owned(),
+                    value: "true".to_owned(),
+                },
+            ],
+        };
+        // Act – serialize with the serde derives, then parse back.
+        let text = toml::to_string(&config).expect("config serializes");
+        let reparsed = parse_config(&text).expect("serialized config parses");
+        // Assert – the [[engine_option]] rename is symmetric and lossless.
+        assert!(text.contains("[[engine_option]]"));
+        assert_eq!(reparsed, config);
+    }
+
+    // ---- file I/O (paths injected; unique temp dirs, cleaned up on drop) ----
+
+    /// Unique temp directory per test, removed on drop even when an
+    /// assertion panics — tests stay independent and leave nothing behind.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let pid = std::process::id();
+            let path = env::temp_dir().join(format!("guzgan-config-{tag}-{pid}"));
+            // Create eagerly: tests seed files straight into the directory.
+            fs::create_dir_all(&path).expect("unique test directory is created");
+            Self(path)
+        }
+
+        /// Path of the config file inside this test directory.
+        fn config_file(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn create_default_config_writes_the_documented_content() {
+        // Arrange
+        let dir = TempDir::new("create-default");
+        let path = dir.config_file();
+        // Act
+        create_default_config(&path).expect("default config is written");
+        // Assert – byte-for-byte the documented default, comments included.
+        let written = fs::read_to_string(&path).expect("file exists");
+        assert_eq!(written, DEFAULT_CONFIG_TOML);
+    }
+
+    #[test]
+    fn create_default_config_never_clobbers_an_existing_file() {
+        // Arrange – a user-edited config already sits at the path.
+        let dir = TempDir::new("no-clobber");
+        let path = dir.config_file();
+        fs::write(&path, "engine_command = \"myengine\"\n").expect("seed file");
+        // Act
+        create_default_config(&path).expect("existing file is left alone");
+        // Assert – the user's configuration is intact.
+        let content = fs::read_to_string(&path).expect("file exists");
+        assert_eq!(content, "engine_command = \"myengine\"\n");
+    }
+
+    #[test]
+    fn load_config_parses_a_written_file() {
+        // Arrange
+        let dir = TempDir::new("load");
+        let path = dir.config_file();
+        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed file");
+        // Act
+        let config = load_config(&path).expect("valid file loads");
+        // Assert
+        assert_eq!(config, default_config());
+    }
+
+    #[test]
+    fn load_or_create_config_bootstraps_on_first_run() {
+        // Arrange – the path does not exist yet.
+        let dir = TempDir::new("bootstrap");
+        let path = dir.config_file();
+        assert!(!path.is_file());
+        // Act – first run: the default file is created and returned…
+        let first = load_or_create_config(&path).expect("first run bootstraps");
+        // Assert
+        assert_eq!(first, default_config());
+        assert!(path.is_file());
+        // …and a second run loads that same file from disk.
+        let second = load_or_create_config(&path).expect("second run loads");
+        assert_eq!(second, default_config());
+    }
+
+    #[test]
+    fn load_config_reports_a_missing_file_as_io() {
+        // Arrange
+        let dir = TempDir::new("missing");
+        let path = dir.config_file();
+        // Act
+        let error = load_config(&path).unwrap_err();
+        // Assert – a missing file is an Io (NotFound) error, not a panic.
+        match error {
+            ConfigError::Io(io_error) => assert_eq!(io_error.kind(), ErrorKind::NotFound),
+            other => panic!("expected Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_config_reports_broken_toml_as_parse() {
+        // Arrange – not valid TOML syntax.
+        let dir = TempDir::new("broken");
+        let path = dir.config_file();
+        fs::write(&path, "not valid toml [").expect("seed file");
+        // Act
+        let error = load_config(&path).unwrap_err();
+        // Assert
+        assert!(matches!(error, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn load_config_validates_content_from_disk() {
+        // Arrange – valid TOML, but an empty engine command.
+        let dir = TempDir::new("invalid");
+        let path = dir.config_file();
+        fs::write(&path, "engine_command = \"\"\n").expect("seed file");
+        // Act
+        let error = load_config(&path).unwrap_err();
+        // Assert – boundary validation reaches the full load path.
+        assert!(matches!(error, ConfigError::Invalid(_)));
+    }
+
+    // ---- XDG path resolution (the only env-mutating test; see note) ----
+
+    #[test]
+    fn config_dir_and_games_dir_follow_xdg_environment() {
+        // The environment is process-global and Rust runs tests in parallel,
+        // so this is the single env-mutating test of the module: all env
+        // scenarios run serially in here and the ambient values are restored
+        // at the end. Other tests inject paths instead of reading the env.
+        // Arrange – capture the ambient environment for restoration.
+        let saved_xdg = env::var_os("XDG_CONFIG_HOME");
+        let saved_home = env::var_os("HOME");
+
+        // Act + Assert – fallback: $HOME/.config when XDG is unset.
+        unsafe { env::remove_var("XDG_CONFIG_HOME") };
+        unsafe { env::set_var("HOME", "/home/guzgan-user") };
+        let expected = PathBuf::from("/home/guzgan-user/.config/guzgan");
+        assert_eq!(config_dir().unwrap(), expected);
+        assert_eq!(games_dir().unwrap(), expected.join("games"));
+        assert_eq!(config_path().unwrap(), expected.join("config.toml"));
+
+        // $XDG_CONFIG_HOME takes precedence when set to a non-empty value.
+        unsafe { env::set_var("XDG_CONFIG_HOME", "/custom/xdg") };
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/custom/xdg/guzgan"));
+        assert_eq!(
+            games_dir().unwrap(),
+            PathBuf::from("/custom/xdg/guzgan/games")
+        );
+
+        // An empty $XDG_CONFIG_HOME counts as unset (XDG spec).
+        unsafe { env::set_var("XDG_CONFIG_HOME", "") };
+        assert_eq!(config_dir().unwrap(), expected);
+
+        // With neither variable usable, resolution fails with a descriptive
+        // error instead of a panic or a bogus path.
+        unsafe { env::remove_var("XDG_CONFIG_HOME") };
+        unsafe { env::remove_var("HOME") };
+        assert!(matches!(config_dir(), Err(ConfigError::MissingHomeDir)));
+
+        // Restore the ambient environment.
+        restore_env("XDG_CONFIG_HOME", &saved_xdg);
+        restore_env("HOME", &saved_home);
+    }
+
+    /// Puts back exactly what was captured before a test mutated the env.
+    fn restore_env(key: &str, saved: &Option<OsString>) {
+        match saved {
+            Some(value) => unsafe { env::set_var(key, value) },
+            None => unsafe { env::remove_var(key) },
+        }
+    }
+}

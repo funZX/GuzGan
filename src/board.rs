@@ -1,0 +1,1092 @@
+//! Chess board widget: board.svg background, SVG pieces and overlays,
+//! click-click move entry, promotion picker.
+//!
+//! [`show`] is the whole public surface: it renders one frame of the board
+//! from the current [`GameState`](crate::game::GameState) plus the current
+//! [`Orientation`] (the app layer owns the toggle) and reports what the
+//! player completed as a [`BoardAction`]. The app stays free of board
+//! geometry, hit-testing and promotion bookkeeping.
+//!
+//! * Rendering follows the official painter + allocate pattern with the
+//!   egui 0.38 `Image::paint_at` extension for the SVG set: the square
+//!   layout area is allocated; the user-authored `board.svg` image is
+//!   painted full-bleed as the background (the White/natural view as-is,
+//!   a1 dark bottom-left; the Black view renders the SAME image
+//!   180-degrees rotated — square-color parity keeps both orientations
+//!   correct, and the rotation only turns the painted mesh: the
+//!   square<->rect geometry and the click mapping read the allocated
+//!   rect and never see it); highlights are painted under the pieces,
+//!   every piece is overlaid on its square rect, and the last-move arrow
+//!   lands on top. Each `paint_at` rasterizes its SVG at the exact pixel
+//!   size of the rect, so the whole board stays crisp at any window size
+//!   and re-rasterizes when the window resizes.
+//! * Interaction is click-click, driven by the pure [`click_outcome`]
+//!   transition: the first click selects a piece of the player's color
+//!   (only on their turn); a second click plays the legal move, reselects
+//!   another own piece, or clears. Selection and legal targets are
+//!   highlighted with the overlay SVGs. The state persists in egui's
+//!   widget data — the immediate-mode home for stateful widgets — so
+//!   `show` needs no state parameter; a ply stamp discards state left over
+//!   from earlier positions (a move by either side, or a brand-new game).
+//! * Overlays: the legal-move dot on empty targets, capture brackets on
+//!   occupied ones, the check glow on the checked king, and the tapered
+//!   last-move arrow rotated to aim from the move's origin at its
+//!   destination in the current view.
+//! * Promotion: a click onto a promotion target opens a badge row under
+//!   the board (the registry's `promo` SVGs) instead of moving; the picked
+//!   role completes the move through the same legality check. Plain moves
+//!   skip the picker.
+//!
+//! All decisions run through pure helpers over plain geometry and game
+//! data — they carry the unit tests; `show` and its paint siblings are a
+//! thin egui shell over them (test-coverage.md: framework glue stays
+//! untested).
+
+use eframe::egui::{Color32, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use shakmaty::{Color, File, Move, Position, Rank, Role, Square};
+
+use crate::game::GameState;
+use crate::pieces;
+
+/// Upper bound for one board square in px. The target range is ~72-96 px;
+/// the board shrinks below that only when the window is smaller than the
+/// app minimum — it always fits the available space instead of clipping.
+const MAX_SQUARE_PX: f32 = 96.0;
+/// Selection tint, drawn under the pieces on the selected square.
+const SELECTED_TINT: Color32 = Color32::from_rgba_unmultiplied_const(155, 199, 0, 110);
+/// Edge of one promotion badge in the picker row, in px.
+const PROMO_BADGE_PX: f32 = 64.0;
+/// Vertical space held under the board while the promotion picker is open
+/// (one badge row plus a margin), so it is never squeezed out of the panel.
+const PICKER_RESERVE_PX: f32 = PROMO_BADGE_PX + 16.0;
+
+/// What the player completed on the board during one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardAction {
+    /// The player finished a move — click-click, or a promotion through
+    /// the badge picker. The app applies it to the game and the clocks.
+    MovePlayed(Move),
+    /// The frame ended without a completed move.
+    None,
+}
+
+/// Board orientation: which color sits at the bottom of the screen. The
+/// app layer owns the toggle state (the Flip Board button); the board only
+/// ever receives the current value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Orientation {
+    /// White at the bottom: a1 dark, bottom-left; files left to right.
+    White,
+    /// Black at the bottom: the same square grid in reversed coordinates
+    /// (both axes flipped; every square keeps its own color).
+    Black,
+}
+
+impl Orientation {
+    /// The orientation that puts `color` at the bottom — the default view
+    /// for a player of that color.
+    pub fn for_player(color: Color) -> Orientation {
+        match color {
+            Color::White => Orientation::White,
+            Color::Black => Orientation::Black,
+        }
+    }
+
+    /// The other way around — the Flip Board toggle's next value.
+    pub fn flipped(self) -> Orientation {
+        match self {
+            Orientation::White => Orientation::Black,
+            Orientation::Black => Orientation::White,
+        }
+    }
+
+    /// Screen cell of `square`: `(row, col)`, both in 0..8, row 0 at the
+    /// top, column 0 at the left.
+    fn row_col(self, square: Square) -> (u32, u32) {
+        let file = square.file().to_u32();
+        let rank = square.rank().to_u32();
+        match self {
+            // Files left to right, rank 8 at the top down to rank 1.
+            Orientation::White => (7 - rank, file),
+            // Both axes flipped: the reversed-coordinate view.
+            Orientation::Black => (rank, 7 - file),
+        }
+    }
+
+    /// Inverse of [`Self::row_col`]; `row` and `col` must be in 0..8.
+    fn square_from_row_col(self, row: u32, col: u32) -> Square {
+        match self {
+            Orientation::White => Square::from_coords(File::new(col), Rank::new(7 - row)),
+            Orientation::Black => Square::from_coords(File::new(7 - col), Rank::new(row)),
+        }
+    }
+}
+
+/// Renders the board for one frame and reports the player's completed
+/// move, if any.
+///
+/// Immediate-mode glue: reads the persisted interaction state, paints the
+/// board image, the overlays and the SVG pieces, resolves the click of
+/// this frame through the pure [`click_outcome`] transition, renders the
+/// promotion picker when one is pending, and persists the resulting state.
+pub fn show(
+    ui: &mut Ui,
+    game: &GameState,
+    player_color: Color,
+    orientation: Orientation,
+) -> BoardAction {
+    let mut state = load_interaction(ui, game);
+    let mut action = BoardAction::None;
+
+    if let Some(clicked) = paint_board(ui, game, orientation, state) {
+        match click_outcome(state, clicked, game, player_color) {
+            ClickOutcome::Selection(next) => state = next,
+            ClickOutcome::PromotionPending { from, to } => {
+                state = InteractionState::AwaitingPromotion { from, to };
+            }
+            ClickOutcome::Move(m) => {
+                state = InteractionState::Idle;
+                action = BoardAction::MovePlayed(m);
+            }
+        }
+    }
+
+    if let InteractionState::AwaitingPromotion { from, to } = state
+        && let Some(m) = promotion_picker(ui, game, player_color, from, to)
+    {
+        state = InteractionState::Idle;
+        action = BoardAction::MovePlayed(m);
+    }
+
+    store_interaction(ui, game, state);
+    action
+}
+
+/// Screen rect of `square` when the board covers `board`.
+fn square_rect(square: Square, board: Rect, orientation: Orientation) -> Rect {
+    let (row, col) = orientation.row_col(square);
+    let side = board.width() / 8.0;
+    let min = board.min + Vec2::new(col as f32 * side, row as f32 * side);
+    Rect::from_min_size(min, Vec2::splat(side))
+}
+
+/// The square under a click position; `None` outside the board rect.
+fn square_at(pos: Pos2, board: Rect, orientation: Orientation) -> Option<Square> {
+    if !board.contains(pos) {
+        return None;
+    }
+    let rel = pos - board.min;
+    let side = board.width() / 8.0;
+    // Clicks on the right/bottom edge resolve to the last column/row.
+    let col = ((rel.x / side) as u32).min(7);
+    let row = ((rel.y / side) as u32).min(7);
+    Some(orientation.square_from_row_col(row, col))
+}
+
+/// Square edge in px for the shorter side of the available board area.
+fn square_edge(shortest_side: f32) -> f32 {
+    (shortest_side / 8.0).min(MAX_SQUARE_PX)
+}
+
+/// Click-click interaction state of the board widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InteractionState {
+    /// Nothing selected.
+    Idle,
+    /// The player's piece on `from` is selected; its legal targets are
+    /// highlighted.
+    PieceSelected {
+        from: Square,
+    },
+    /// A promotion `from` -> `to` is awaiting the role choice.
+    AwaitingPromotion {
+        from: Square,
+        to: Square,
+    },
+}
+
+/// The square whose piece (or pending promotion) the player selected.
+fn selected_square(state: InteractionState) -> Option<Square> {
+    match state {
+        InteractionState::Idle => None,
+        InteractionState::PieceSelected { from }
+        | InteractionState::AwaitingPromotion { from, .. } => Some(from),
+    }
+}
+
+/// [`InteractionState`] stamped with the game ply it was recorded at, so
+/// state left over from another position (a move by either side, or a
+/// brand-new game) is never mistaken for current.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Interaction {
+    ply: usize,
+    state: InteractionState,
+}
+
+/// The interaction state valid at the current ply; stored state from any
+/// other ply is discarded.
+fn refresh_interaction(stored: Option<Interaction>, ply: usize) -> InteractionState {
+    match stored {
+        Some(interaction) if interaction.ply == ply => interaction.state,
+        _ => InteractionState::Idle,
+    }
+}
+
+/// Storage key of the interaction state in egui's widget data. `Id::unique`
+/// hashes its source deterministically, so the key is stable across frames.
+fn interaction_id() -> Id {
+    Id::unique("guzgan-board-interaction")
+}
+
+/// The interaction state carried over from the previous frame.
+fn load_interaction(ui: &Ui, game: &GameState) -> InteractionState {
+    let stored = ui.ctx().data(|data| data.get_temp::<Interaction>(interaction_id()));
+    refresh_interaction(stored, game.uci_history().len())
+}
+
+/// Persists the interaction state for the next frame.
+fn store_interaction(ui: &Ui, game: &GameState, state: InteractionState) {
+    let interaction = Interaction {
+        ply: game.uci_history().len(),
+        state,
+    };
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(interaction_id(), interaction));
+}
+
+/// Effect of one board click on the interaction state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickOutcome {
+    /// The click only changed the selection (possibly to nothing).
+    Selection(InteractionState),
+    /// The click reached a promotion; the badge picker must open before
+    /// the move is committed.
+    PromotionPending {
+        from: Square,
+        to: Square,
+    },
+    /// The click completed a legal move.
+    Move(Move),
+}
+
+/// Pure click-click transition: what a click on `clicked` does given the
+/// current interaction state, the game and the player's color.
+///
+/// The rules, in order: a click while the promotion picker is open cancels
+/// it and behaves like a fresh click; only the player interacts, and only
+/// on their own turn; the first click selects one of their pieces; a
+/// second click plays the legal move to that square (castling by the
+/// king's landing square, promotions via the picker), reselects another
+/// own piece — including the selected one — or clears the selection when
+/// the square is no legal target.
+fn click_outcome(
+    state: InteractionState,
+    clicked: Square,
+    game: &GameState,
+    player_color: Color,
+) -> ClickOutcome {
+    // A pending promotion is cancelled by any board click; the click is
+    // then evaluated with nothing selected.
+    let selected = match state {
+        InteractionState::PieceSelected { from } => Some(from),
+        InteractionState::Idle | InteractionState::AwaitingPromotion { .. } => None,
+    };
+
+    // Only the player moves, and only on their own turn.
+    if game.turn() != player_color {
+        return ClickOutcome::Selection(InteractionState::Idle);
+    }
+
+    let owns_clicked = game.position().board().color_at(clicked) == Some(player_color);
+
+    match selected {
+        // First click: select the player's piece, ignore everything else.
+        None if owns_clicked => {
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: clicked })
+        }
+        None => ClickOutcome::Selection(InteractionState::Idle),
+
+        // Second click on the selected piece keeps it selected.
+        Some(from) if clicked == from => {
+            ClickOutcome::Selection(InteractionState::PieceSelected { from })
+        }
+
+        // Second click on another own piece reselects.
+        Some(_) if owns_clicked => {
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: clicked })
+        }
+
+        // Second click on a target square: the plain move, the promotion
+        // picker, or nothing — illegal targets clear the selection.
+        Some(from) => match game.move_from_to(from, clicked) {
+            Some(m) => ClickOutcome::Move(m),
+            None if game.is_promotion(from, clicked) => {
+                ClickOutcome::PromotionPending { from, to: clicked }
+            }
+            None => ClickOutcome::Selection(InteractionState::Idle),
+        },
+    }
+}
+
+/// One legal destination of the selected piece, in UI terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    square: Square,
+    /// The move captures — covers en passant, where the destination square
+    /// itself is empty.
+    capture: bool,
+}
+
+/// Where a move lands in UI terms: castling counts as the king's
+/// destination square (e.g. e1 -> g1), matching the king-landing queries
+/// of `game.rs` (`move_from_to`, `is_promotion`), which keep their own
+/// private translation of this rule.
+fn landing_square(m: Move) -> Square {
+    match m {
+        Move::Castle { king, rook } => {
+            let file = if rook > king { File::G } else { File::C };
+            Square::from_coords(file, king.rank())
+        }
+        _ => m.to(),
+    }
+}
+
+/// The legal destinations of the piece on `from`: what the highlight
+/// overlay paints for a selection.
+fn legal_targets(game: &GameState, from: Square) -> Vec<Target> {
+    game.moves_from(from)
+        .into_iter()
+        .map(|m| Target {
+            square: landing_square(m),
+            capture: m.is_capture(),
+        })
+        .collect()
+}
+
+/// The legal promotion move `from` -> `to` with the chosen role — the
+/// picker's completion step.
+///
+/// `None` when the pair is not a promotion in the current position;
+/// pending state is always validated against the same frame's game, so
+/// this is purely defensive.
+fn promotion_move(game: &GameState, from: Square, to: Square, role: Role) -> Option<Move> {
+    game.moves_from(from)
+        .into_iter()
+        .find(|m| m.is_promotion() && m.to() == to && m.promotion() == Some(role))
+}
+
+/// Human name of a promotion choice, for the badge alt texts.
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::King => "King",
+        Role::Queen => "Queen",
+        Role::Rook => "Rook",
+        Role::Bishop => "Bishop",
+        Role::Knight => "Knight",
+        Role::Pawn => "Pawn",
+    }
+}
+
+/// From/to squares parsed from the first four characters of a UCI move
+/// string (a promotion suffix never affects them). `None` for anything
+/// shorter or with invalid coordinates.
+fn uci_squares(uci: &str) -> Option<(Square, Square)> {
+    let bytes = uci.as_bytes();
+    let from = Square::from_ascii(bytes.get(..2)?).ok()?;
+    let to = Square::from_ascii(bytes.get(2..4)?).ok()?;
+    Some((from, to))
+}
+
+/// The from/to squares of the most recent move, from the UCI history
+/// tail — the input of the last-move arrow overlay.
+fn last_move_squares(game: &GameState) -> Option<(Square, Square)> {
+    uci_squares(game.uci_history().last()?)
+}
+
+/// The square of the checked king — the side to move when the position is
+/// in check; `None` when nobody is.
+fn checked_king(game: &GameState) -> Option<Square> {
+    let position = game.position();
+    if position.is_check() {
+        position.board().king_of(position.turn())
+    } else {
+        None
+    }
+}
+
+/// Rotation (radians) that aims the authored arrow glyph — it points
+/// straight down, a pose pinned empirically by the rasterization test in
+/// `pieces.rs` — from `from` toward `to` on screen. egui rotates
+/// clockwise for positive angles, so deriving the angle from the
+/// screen-space direction keeps both orientations correct.
+fn arrow_angle(from: Pos2, to: Pos2) -> f32 {
+    let direction = to - from;
+    (-direction.x).atan2(direction.y)
+}
+
+// ---------------------------------------------------------------------------
+// Painting (thin egui shell over the helpers above)
+// ---------------------------------------------------------------------------
+
+/// Paints the board into a freshly allocated square rect and resolves
+/// the click of this frame, if any, to a square.
+fn paint_board(
+    ui: &mut Ui,
+    game: &GameState,
+    orientation: Orientation,
+    state: InteractionState,
+) -> Option<Square> {
+    // Hold the picker row's space under the board while it is open.
+    let picker_reserve = if matches!(state, InteractionState::AwaitingPromotion { .. }) {
+        PICKER_RESERVE_PX
+    } else {
+        0.0
+    };
+    let available = ui.available_size();
+    let shortest = available.x.min((available.y - picker_reserve).max(0.0));
+    let side = square_edge(shortest);
+    let (board, response) = ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::click());
+
+    let painter = ui.painter_at(board);
+    paint_board_background(ui, board, orientation);
+    paint_highlights(ui, &painter, board, game, orientation, state);
+    paint_pieces(ui, board, game, orientation);
+    paint_last_move(ui, board, game, orientation);
+
+    if !response.clicked() {
+        return None;
+    }
+    response
+        .interact_pointer_pos()
+        .and_then(|pos| square_at(pos, board, orientation))
+}
+
+/// The board background: the user's `board.svg` image, stretched
+/// full-bleed over the square grid. The White (natural) view renders it
+/// as-is (a1 dark bottom-left); the Black view renders the SAME image
+/// 180-degrees rotated about its center — the checkerboard parity keeps
+/// every square's own color correct in both views. egui's
+/// `Image::rotate(angle, origin)` only turns the painted texture mesh
+/// (verified against the vendored egui 0.38.1 sources: the rotation
+/// transforms the mesh vertices; the click mapping resolves through the
+/// allocated board rect and never sees it).
+fn paint_board_background(ui: &Ui, board: Rect, orientation: Orientation) {
+    let background = match orientation {
+        Orientation::White => pieces::board(),
+        // 180 degrees about the image center (origin in normalized UV
+        // space): a square rotated onto itself, both axes flipped.
+        Orientation::Black => {
+            pieces::board().rotate(std::f32::consts::PI, Vec2::splat(0.5))
+        }
+    };
+    background.paint_at(ui, board);
+}
+
+/// Selection tint, check glow and legal-target overlays — everything that
+/// belongs UNDER the pieces. The dot/capture/decision comes from the pure
+/// [`legal_targets`] data.
+fn paint_highlights(
+    ui: &Ui,
+    painter: &Painter,
+    board: Rect,
+    game: &GameState,
+    orientation: Orientation,
+    state: InteractionState,
+) {
+    if let Some(king) = checked_king(game) {
+        pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
+    }
+
+    let Some(from) = selected_square(state) else {
+        return;
+    };
+    painter.rect_filled(square_rect(from, board, orientation), 0.0, SELECTED_TINT);
+
+    for target in legal_targets(game, from) {
+        let rect = square_rect(target.square, board, orientation);
+        if target.capture {
+            pieces::highlight_capture().paint_at(ui, rect);
+        } else {
+            pieces::highlight_dot().paint_at(ui, rect);
+        }
+    }
+}
+
+/// Overlays every piece of the position with its registry SVG, scaled to
+/// its square (resvg rasterizes at the rect's pixel size — crisp at any
+/// window size).
+fn paint_pieces(ui: &Ui, board: Rect, game: &GameState, orientation: Orientation) {
+    for square in Square::ALL {
+        if let Some(piece) = game.position().board().piece_at(square) {
+            pieces::piece(piece.color, piece.role)
+                .paint_at(ui, square_rect(square, board, orientation));
+        }
+    }
+}
+
+/// The tapered last-move arrow over the destination square, rotated to
+/// aim from the move's origin at its destination in the current view.
+fn paint_last_move(ui: &Ui, board: Rect, game: &GameState, orientation: Orientation) {
+    let Some((from, to)) = last_move_squares(game) else {
+        return;
+    };
+    let from_center = square_rect(from, board, orientation).center();
+    let to_center = square_rect(to, board, orientation).center();
+    pieces::highlight_lastmove()
+        .rotate(arrow_angle(from_center, to_center), Vec2::splat(0.5))
+        .paint_at(ui, square_rect(to, board, orientation));
+}
+
+/// Renders the promotion role picker row under the board — the registry's
+/// promo badges; returns the completed move when a badge is clicked,
+/// `None` while the choice is still open.
+fn promotion_picker(
+    ui: &mut Ui,
+    game: &GameState,
+    player_color: Color,
+    from: Square,
+    to: Square,
+) -> Option<Move> {
+    let mut played = None;
+    ui.horizontal(|ui| {
+        ui.label("Promote to:");
+        for role in pieces::PROMO_ROLES {
+            let badge = pieces::promo(player_color, role)
+                .fit_to_exact_size(Vec2::splat(PROMO_BADGE_PX))
+                .sense(Sense::click())
+                .alt_text(role_name(role));
+            if ui.add(badge).clicked() {
+                played = promotion_move(game, from, to, role);
+            }
+        }
+    });
+    played
+}
+
+// ---------------------------------------------------------------------------
+// Tests — pure geometry and transitions, no GUI rendering
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{pos2, vec2};
+
+    /// Italian-style opening that clears f1/g1 so White may castle kingside
+    /// (the same script the game.rs castling test uses).
+    const CASTLING_SCRIPT: &[&str] = &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"];
+    /// Shepherds the white d-pawn to c7, where its only moves are the
+    /// promotion captures c7xb8 / c7xc8 / c7xd8 (the game.rs promotion
+    /// script).
+    const PROMOTION_SCRIPT: &[&str] = &[
+        "d2d4", "d7d5", "e2e4", "d5e4", "d4d5", "e7e5", "d5d6", "h7h6", "d6c7", "h6h5",
+    ];
+    /// After 1. e4 a6 2. e5 d5 the white e5 pawn may take d6 en passant.
+    const EN_PASSANT_SCRIPT: &[&str] = &["e2e4", "a7a6", "e4e5", "d7d5"];
+    /// Fool's mate: after 1. f3 e5 2. g4 Qh4# White is in check on e1.
+    const FOOLS_MATE_SCRIPT: &[&str] = &["f2f3", "e7e5", "g2g4", "d8h4"];
+
+    /// A game driven through the given UCI script; panics on an illegal
+    /// step, which the scripts here are not by construction.
+    fn game_with(moves: &[&str]) -> GameState {
+        let mut game = GameState::new();
+        for uci in moves {
+            game.apply_uci(uci)
+                .unwrap_or_else(|e| panic!("scripted move `{uci}` rejected: {e}"));
+        }
+        game
+    }
+
+    /// A board area with a non-trivial origin and an 80px square edge, so
+    /// any mapping error moves probes off their squares.
+    fn board_rect() -> Rect {
+        Rect::from_min_size(pos2(13.0, 27.0), vec2(640.0, 640.0))
+    }
+
+    #[test]
+    fn square_rect_round_trips_clicks_on_every_square_in_both_views() {
+        // Arrange
+        let board = board_rect();
+        let side = board.width() / 8.0;
+
+        for orientation in [Orientation::White, Orientation::Black] {
+            let mut claimed = [[false; 8]; 8];
+
+            // Act + Assert: every square maps to a rect of one full cell
+            // that stays inside the board, and clicks at interior points
+            // (the cell edges are shared boundaries) resolve back to the
+            // same square.
+            for square in Square::ALL {
+                let rect = square_rect(square, board, orientation);
+                assert!(
+                    board.contains_rect(rect),
+                    "{square:?} rect escapes the board in {orientation:?}",
+                );
+                assert_eq!(rect.width(), side, "{square:?} edge length");
+                let inset = Vec2::splat(side * 0.25);
+                for probe in [rect.min + inset, rect.center(), rect.max - inset] {
+                    assert_eq!(
+                        square_at(probe, board, orientation),
+                        Some(square),
+                        "{square:?} probe {probe:?} in {orientation:?}",
+                    );
+                }
+                let cell = rect.center() - board.min;
+                let (col, row) = ((cell.x / side) as usize, (cell.y / side) as usize);
+                assert!(
+                    !claimed[row][col],
+                    "two squares claim the cell ({row}, {col}) in {orientation:?}",
+                );
+                claimed[row][col] = true;
+            }
+
+            // All 64 cells claimed exactly once: the view tiles the board.
+            assert!(
+                claimed.iter().flatten().all(|claimed| *claimed),
+                "{orientation:?} does not tile the board",
+            );
+        }
+    }
+
+    #[test]
+    fn white_view_keeps_rank_one_at_the_bottom_and_files_left_to_right() {
+        // Arrange: an 8px-square board; probes land at cell centers.
+        let board = Rect::from_min_size(Pos2::ZERO, vec2(8.0, 8.0));
+
+        // Act + Assert: a1 bottom-left, h1 bottom-right, a8 top-left,
+        // h8 top-right — the documented White-at-bottom layout.
+        assert_eq!(
+            square_at(pos2(0.5, 7.5), board, Orientation::White),
+            Some(Square::A1),
+        );
+        assert_eq!(
+            square_at(pos2(7.5, 7.5), board, Orientation::White),
+            Some(Square::H1),
+        );
+        assert_eq!(
+            square_at(pos2(0.5, 0.5), board, Orientation::White),
+            Some(Square::A8),
+        );
+        assert_eq!(
+            square_at(pos2(7.5, 0.5), board, Orientation::White),
+            Some(Square::H8),
+        );
+    }
+
+    #[test]
+    fn black_view_flips_both_axes_of_the_grid() {
+        // Arrange
+        let board = Rect::from_min_size(Pos2::ZERO, vec2(8.0, 8.0));
+
+        // Act + Assert: h8 bottom-left, a8 bottom-right, h1 top-left, a1
+        // top-right — both axes reversed, the same square grid.
+        assert_eq!(
+            square_at(pos2(0.5, 7.5), board, Orientation::Black),
+            Some(Square::H8),
+        );
+        assert_eq!(
+            square_at(pos2(7.5, 7.5), board, Orientation::Black),
+            Some(Square::A8),
+        );
+        assert_eq!(
+            square_at(pos2(0.5, 0.5), board, Orientation::Black),
+            Some(Square::H1),
+        );
+        assert_eq!(
+            square_at(pos2(7.5, 0.5), board, Orientation::Black),
+            Some(Square::A1),
+        );
+    }
+
+    #[test]
+    fn black_view_maps_squares_to_the_reversed_cells() {
+        // Arrange
+        let board = Rect::from_min_size(Pos2::ZERO, vec2(8.0, 8.0));
+
+        // Act + Assert: a1 occupies the top-right cell in the black view
+        // and the bottom-left cell in the white view; h8 the opposite.
+        assert_eq!(
+            square_rect(Square::A1, board, Orientation::Black).min,
+            pos2(7.0, 0.0),
+        );
+        assert_eq!(
+            square_rect(Square::H8, board, Orientation::Black).min,
+            pos2(0.0, 7.0),
+        );
+        assert_eq!(
+            square_rect(Square::A1, board, Orientation::White).min,
+            pos2(0.0, 7.0),
+        );
+        assert_eq!(
+            square_rect(Square::H8, board, Orientation::White).min,
+            pos2(7.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn clicks_outside_the_board_resolve_to_no_square() {
+        // Arrange
+        let board = Rect::from_min_size(pos2(100.0, 100.0), vec2(400.0, 400.0));
+
+        // Act + Assert: probes beyond every edge and corner resolve to
+        // nothing; the edges themselves belong to the board.
+        for probe in [
+            pos2(99.0, 300.0),
+            pos2(300.0, 99.0),
+            pos2(500.1, 300.0),
+            pos2(300.0, 500.5),
+            pos2(99.0, 99.0),
+        ] {
+            assert_eq!(
+                square_at(probe, board, Orientation::White),
+                None,
+                "probe {probe:?} is outside the board",
+            );
+        }
+        assert!(square_at(pos2(100.0, 100.0), board, Orientation::White).is_some());
+        assert!(square_at(pos2(500.0, 500.0), board, Orientation::White).is_some());
+    }
+
+    #[test]
+    fn square_edge_caps_at_the_maximum_and_shrinks_with_the_space() {
+        // Act + Assert: a generous area gives the comfortable 96px cap;
+        // tighter areas scale the board down instead of overflowing it.
+        assert_eq!(square_edge(800.0), MAX_SQUARE_PX);
+        assert_eq!(square_edge(640.0), 80.0);
+        assert_eq!(square_edge(300.0), 37.5);
+        assert_eq!(square_edge(0.0), 0.0);
+    }
+
+    #[test]
+    fn orientation_defaults_to_the_player_color_and_flips_back_and_forth() {
+        // Act + Assert — the app's default view, and the toggle.
+        assert_eq!(Orientation::for_player(Color::White), Orientation::White);
+        assert_eq!(Orientation::for_player(Color::Black), Orientation::Black);
+        assert_eq!(Orientation::White.flipped(), Orientation::Black);
+        assert_eq!(Orientation::Black.flipped(), Orientation::White);
+        assert_eq!(Orientation::White.flipped().flipped(), Orientation::White);
+    }
+
+    #[test]
+    fn arrow_angle_aims_the_down_glyph_at_every_direction() {
+        // Arrange — the eight screen directions around a fixed origin.
+        let origin = pos2(40.0, 40.0);
+        let directions = [
+            vec2(0.0, 8.0),     // down: the authored base pose
+            vec2(8.0, 0.0),     // right
+            vec2(0.0, -8.0),   // up
+            vec2(-8.0, 0.0),   // left
+            vec2(8.0, 8.0),    // down-right
+            vec2(-8.0, 8.0),   // down-left
+            vec2(8.0, -8.0),   // up-right
+            vec2(-8.0, -8.0),  // up-left
+        ];
+
+        // Act + Assert — rotating the glyph's tip by the produced angle
+        // must land exactly on the move's direction (egui rotates with
+        // [cos, -sin; sin, cos], so R(angle) * (0, 1) = (-sin, cos)).
+        for direction in directions {
+            let angle = arrow_angle(origin, origin + direction);
+            let aimed = Vec2::new(-angle.sin(), angle.cos());
+            let expected = direction / direction.length();
+            assert!(
+                (aimed - expected).length() < 1e-5,
+                "direction {direction:?} must aim the glyph at {expected:?}, \
+                 got {aimed:?} from angle {angle}",
+            );
+        }
+    }
+
+    #[test]
+    fn uci_squares_parse_move_coordinates_and_reject_the_rest() {
+        // Act + Assert — plain and promotion moves carry from/to in their
+        // first four characters; shorter or malformed strings yield None.
+        assert_eq!(uci_squares("e2e4"), Some((Square::E2, Square::E4)));
+        assert_eq!(uci_squares("c7b8q"), Some((Square::C7, Square::B8)));
+        assert_eq!(uci_squares("e2"), None);
+        assert_eq!(uci_squares(""), None);
+        assert_eq!(uci_squares("x9y8"), None);
+    }
+
+    #[test]
+    fn last_move_squares_reads_the_uci_history_tail() {
+        // Arrange + Act + Assert — no moves yet, then after e2e4 the tail
+        // is the played move, promotion suffix included.
+        assert_eq!(last_move_squares(&GameState::new()), None);
+        let game = game_with(&["e2e4", "e7e5"]);
+        assert_eq!(last_move_squares(&game), Some((Square::E7, Square::E5)));
+        let mut promoted = game_with(PROMOTION_SCRIPT);
+        promoted.apply_uci("c7b8q").expect("the scripted promotion");
+        assert_eq!(last_move_squares(&promoted), Some((Square::C7, Square::B8)));
+    }
+
+    #[test]
+    fn checked_king_is_the_side_to_move_in_check() {
+        // Arrange — the startpos (nobody in check) and fool's mate.
+        let start = GameState::new();
+        let mated = game_with(FOOLS_MATE_SCRIPT);
+
+        // Act + Assert — the glow targets the checked side's king.
+        assert_eq!(checked_king(&start), None);
+        assert_eq!(checked_king(&mated), Some(Square::E1));
+        assert_eq!(mated.turn(), Color::White);
+    }
+
+    #[test]
+    fn first_click_selects_own_pieces_only_and_only_on_the_player_turn() {
+        // Arrange: the startpos, White to move.
+        let game = GameState::new();
+
+        // Act + Assert: own pieces select; empty squares and opponent
+        // pieces do not.
+        assert_eq!(
+            click_outcome(InteractionState::Idle, Square::E2, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: Square::E2 }),
+        );
+        assert_eq!(
+            click_outcome(InteractionState::Idle, Square::E4, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+        assert_eq!(
+            click_outcome(InteractionState::Idle, Square::E7, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+
+        // The Black player sees the mirror image — on their own turn.
+        let black_to_move = game_with(&["e2e4"]);
+        assert_eq!(
+            click_outcome(
+                InteractionState::Idle,
+                Square::E7,
+                &black_to_move,
+                Color::Black
+            ),
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: Square::E7 }),
+        );
+        assert_eq!(
+            click_outcome(
+                InteractionState::Idle,
+                Square::E2,
+                &black_to_move,
+                Color::Black
+            ),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+        // Still White's turn in the startpos: the Black player cannot
+        // select anything yet.
+        assert_eq!(
+            click_outcome(InteractionState::Idle, Square::E7, &game, Color::Black),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+
+        // A White player on Black's turn: nothing selects, and a stale
+        // selection can never produce a move.
+        assert_eq!(
+            click_outcome(InteractionState::Idle, Square::E7, &black_to_move, Color::White),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+        assert_eq!(
+            click_outcome(
+                InteractionState::PieceSelected { from: Square::E7 },
+                Square::E5,
+                &black_to_move,
+                Color::White,
+            ),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+    }
+
+    #[test]
+    fn second_click_on_a_legal_target_plays_the_move() {
+        // Arrange
+        let game = GameState::new();
+        let selected = InteractionState::PieceSelected { from: Square::E2 };
+
+        // Act
+        let outcome = click_outcome(selected, Square::E4, &game, Color::White);
+
+        // Assert: the plain move is played directly — no promotion detour.
+        match outcome {
+            ClickOutcome::Move(m) => {
+                assert_eq!(m.from(), Some(Square::E2));
+                assert_eq!(m.to(), Square::E4);
+                assert!(!m.is_promotion());
+            }
+            other => panic!("expected a played move, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn second_click_on_own_pieces_reselects_instead_of_moving() {
+        // Arrange: the b1 knight is selected; d2 holds an own pawn and b1
+        // the selected knight itself.
+        let game = GameState::new();
+        let selected = InteractionState::PieceSelected { from: Square::B1 };
+
+        // Act + Assert
+        assert_eq!(
+            click_outcome(selected, Square::D2, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: Square::D2 }),
+        );
+        assert_eq!(
+            click_outcome(selected, Square::B1, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: Square::B1 }),
+        );
+    }
+
+    #[test]
+    fn an_illegal_second_click_clears_the_selection_without_playing() {
+        // Arrange: the e2 pawn is selected in the startpos.
+        let game = GameState::new();
+        let selected = InteractionState::PieceSelected { from: Square::E2 };
+
+        // Act + Assert: e5 is unreachable for the pawn, and e7 holds an
+        // opponent piece but is no legal target — both clear the
+        // selection, neither plays anything.
+        for clicked in [Square::E5, Square::E7] {
+            assert_eq!(
+                click_outcome(selected, clicked, &game, Color::White),
+                ClickOutcome::Selection(InteractionState::Idle),
+                "click on {clicked:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn castling_is_played_by_clicking_the_king_landing_square() {
+        // Arrange
+        let game = game_with(CASTLING_SCRIPT);
+        let selected = InteractionState::PieceSelected { from: Square::E1 };
+
+        // Act
+        let outcome = click_outcome(selected, Square::G1, &game, Color::White);
+
+        // Assert: the plain e1 -> g1 query resolves to the kingside
+        // castle, even though the rook stands on h1.
+        match outcome {
+            ClickOutcome::Move(m) => {
+                assert!(m.is_castle());
+                assert_eq!(m.from(), Some(Square::E1));
+            }
+            other => panic!("expected the castling move, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_promotion_click_opens_the_picker_instead_of_moving() {
+        // Arrange: the white c7 pawn whose only moves are the promotion
+        // captures to b8 / c8 / d8.
+        let game = game_with(PROMOTION_SCRIPT);
+        let selected = InteractionState::PieceSelected { from: Square::C7 };
+
+        // Act + Assert: promotion targets open the badge picker; nothing
+        // is committed before a role is chosen.
+        for to in [Square::B8, Square::D8] {
+            assert_eq!(
+                click_outcome(selected, to, &game, Color::White),
+                ClickOutcome::PromotionPending { from: Square::C7, to },
+                "promotion click to {to:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn every_picked_role_completes_the_pending_promotion() {
+        // Arrange
+        let game = game_with(PROMOTION_SCRIPT);
+
+        // Act + Assert: each picker role resolves to the legal promotion
+        // move with that role, and it applies cleanly to the game.
+        for role in [Role::Queen, Role::Rook, Role::Bishop, Role::Knight] {
+            let m = promotion_move(&game, Square::C7, Square::B8, role)
+                .unwrap_or_else(|| panic!("promotion to {role:?} must resolve"));
+            assert_eq!(m.from(), Some(Square::C7));
+            assert_eq!(m.to(), Square::B8);
+            assert_eq!(m.promotion(), Some(role));
+            let mut applied = game_with(PROMOTION_SCRIPT);
+            assert!(
+                applied.apply_move(m).is_ok(),
+                "promotion {role:?} must be legal",
+            );
+        }
+
+        // A role lookup on a plain (non-promotion) pair finds nothing.
+        assert_eq!(
+            promotion_move(&GameState::new(), Square::E2, Square::E4, Role::Queen),
+            None,
+        );
+    }
+
+    #[test]
+    fn a_board_click_cancels_a_pending_promotion() {
+        // Arrange
+        let game = game_with(PROMOTION_SCRIPT);
+        let pending = InteractionState::AwaitingPromotion {
+            from: Square::C7,
+            to: Square::B8,
+        };
+
+        // Act + Assert: an empty square clears, an own piece reselects —
+        // the pending promotion is gone either way.
+        assert_eq!(
+            click_outcome(pending, Square::D4, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::Idle),
+        );
+        assert_eq!(
+            click_outcome(pending, Square::A1, &game, Color::White),
+            ClickOutcome::Selection(InteractionState::PieceSelected { from: Square::A1 }),
+        );
+    }
+
+    #[test]
+    fn legal_targets_count_castling_at_the_king_landing_square() {
+        // Arrange
+        let game = game_with(CASTLING_SCRIPT);
+
+        // Act
+        let targets = legal_targets(&game, Square::E1);
+
+        // Assert: the kingside castle highlights g1, never the rook's h1,
+        // and castling captures nothing.
+        let squares: Vec<Square> = targets.iter().map(|t| t.square).collect();
+        assert!(squares.contains(&Square::G1));
+        assert!(!squares.contains(&Square::H1));
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.square == Square::G1 && !t.capture),
+        );
+    }
+
+    #[test]
+    fn legal_targets_mark_en_passant_as_a_capture() {
+        // Arrange: the white e5 pawn may take d6 en passant — an empty
+        // square, since the captured pawn stands on d5.
+        let game = game_with(EN_PASSANT_SCRIPT);
+
+        // Act
+        let targets = legal_targets(&game, Square::E5);
+
+        // Assert: d6 is flagged as a capture although the square itself
+        // is empty, so the overlay paints the capture brackets.
+        assert!(game.position().board().color_at(Square::D6).is_none());
+        assert!(targets.contains(&Target {
+            square: Square::D6,
+            capture: true,
+        }));
+    }
+
+    #[test]
+    fn interaction_state_from_another_ply_is_discarded() {
+        // Arrange
+        let state = InteractionState::PieceSelected { from: Square::E2 };
+        let stored = Some(Interaction { ply: 4, state });
+
+        // Act + Assert: the state survives only at the ply it was recorded
+        // at — any other ply (a move by either side, a new game) resets.
+        assert_eq!(refresh_interaction(stored, 4), state);
+        assert_eq!(refresh_interaction(stored, 3), InteractionState::Idle);
+        assert_eq!(refresh_interaction(stored, 5), InteractionState::Idle);
+        assert_eq!(refresh_interaction(None, 4), InteractionState::Idle);
+    }
+}

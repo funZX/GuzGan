@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1280 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Soft Vertical Gradients -->
+    <linearGradient id="grad-w" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7f4ee"/>
+      <stop offset="65%" stop-color="#ebe5da"/>
+      <stop offset="100%" stop-color="#d5cbb9"/>
+    </linearGradient>
+    <linearGradient id="grad-b" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#615650"/>
+      <stop offset="65%" stop-color="#4e443f"/>
+      <stop offset="100%" stop-color="#3c332f"/>
+    </linearGradient>
+
+    <!-- Base Plinths -->
+    <rect id="plinth-std" x="68" y="182" width="120" height="22" rx="9" stroke-width="10"/>
+    <rect id="plinth-wide" x="64" y="182" width="128" height="22" rx="9" stroke-width="10"/>
+
+    <!-- ==================== PIECE SILHOUETTES ==================== -->
+
+    <!-- King (256x256) -->
+    <g id="geo-king">
+      <path d="M128 28 V60 M112 44 H144" stroke-width="11" stroke-linecap="round" fill="none"/>
+      <path d="M84 182 C62 150, 62 114, 88 106 C104 101, 114 110, 118 118 C116 90, 120 68, 128 68 C136 68, 140 90, 138 118 C142 110, 152 101, 168 106 C194 114, 194 150, 172 182 Z" stroke-width="10" stroke-linejoin="round"/>
+      <use href="#plinth-std"/>
+    </g>
+
+    <!-- Queen (256x256) -->
+    <g id="geo-queen">
+      <path d="M84 182 C76 154, 68 128, 62 110 C78 118, 92 128, 102 134 C112 116, 120 96, 128 84 C136 96, 144 116, 154 134 C164 128, 178 118, 194 110 C188 128, 180 154, 172 182 Z" stroke-width="10" stroke-linejoin="round"/>
+      <circle cx="58" cy="100" r="11" stroke-width="9"/>
+      <circle cx="128" cy="74" r="12" stroke-width="9"/>
+      <circle cx="198" cy="100" r="11" stroke-width="9"/>
+      <use href="#plinth-std"/>
+    </g>
+
+    <!-- Rook (256x256) -->
+    <g id="geo-rook">
+      <path d="M76 66 H100 V84 H116 V66 H140 V84 H156 V66 H180 V98 C180 112, 164 116, 162 130 C160 150, 168 168, 176 182 H80 C88 168, 96 150, 94 130 C92 116, 76 112, 76 98 Z" stroke-width="10" stroke-linejoin="round"/>
+      <use href="#plinth-wide"/>
+    </g>
+
+    <!-- Bishop (256x256) - Top peak at y=52 -->
+    <g id="geo-bishop">
+      <path d="M128 52 C142 52, 144 68, 138 76 C168 98, 176 144, 166 182 H90 C80 144, 92 94, 124 74 C118 66, 118 52, 128 52 Z" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M136 96 C126 108, 120 120, 118 132" stroke-width="10" stroke-linecap="round" fill="none"/>
+      <use href="#plinth-std"/>
+    </g>
+
+    <!-- Knight (256x256) - Top peak at y=56 (4px shorter than Bishop) -->
+    <g id="geo-knight">
+      <path d="M84 182 C88 140, 128 134, 130 115 L78 121 L72 96 L134 70 L142 56 L184 102 L170 182 Z" stroke-width="10" stroke-linejoin="round"/>
+      <use href="#plinth-std"/>
+    </g>
+
+    <!-- Pawn (256x256) -->
+    <g id="geo-pawn">
+      <path d="M108 122 C102 146, 88 164, 80 182 H176 C168 164, 154 146, 148 122 Z" stroke-width="10" stroke-linejoin="round"/>
+      <rect x="96" y="110" width="64" height="14" rx="7" stroke-width="10"/>
+      <circle cx="128" cy="84" r="27" stroke-width="10"/>
+      <use href="#plinth-wide"/>
+    </g>
+
+    <!-- ==================== COLORIZED SETS ==================== -->
+    <g id="w-king" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-king"/></g>
+    <g id="w-queen" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-queen"/></g>
+    <g id="w-rook" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-rook"/></g>
+    <g id="w-bishop" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-bishop"/></g>
+    <g id="w-knight" fill="url(#grad-w)" stroke="#26201d">
+      <use href="#geo-knight"/>
+      <!-- Subtle Top Highlight -->
+      <path d="M82 100 L138 77 L142 67" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
+    </g>
+    <g id="w-pawn" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-pawn"/></g>
+
+    <g id="b-king" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-king"/></g>
+    <g id="b-queen" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-queen"/></g>
+    <g id="b-rook" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-rook"/></g>
+    <g id="b-bishop" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-bishop"/></g>
+    <g id="b-knight" fill="url(#grad-b)" stroke="#1e1917">
+      <use href="#geo-knight"/>
+      <!-- Subtle Rim Highlight -->
+      <path d="M82 100 L138 77 L142 67" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    <g id="b-pawn" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-pawn"/></g>
+  </defs>
+
+  <!-- Row 1: White Pieces -->
+  <use href="#w-king" x="0" y="0"/>
+  <use href="#w-queen" x="256" y="0"/>
+  <use href="#w-rook" x="512" y="0"/>
+  <use href="#w-bishop" x="768" y="0"/>
+  <use href="#w-knight" x="1024" y="0"/>
+  <use href="#w-pawn" x="1280" y="0"/>
+
+  <!-- Row 2: Black Pieces -->
+  <use href="#b-king" x="0" y="256"/>
+  <use href="#b-queen" x="256" y="256"/>
+  <use href="#b-rook" x="512" y="256"/>
+  <use href="#b-bishop" x="768" y="256"/>
+  <use href="#b-knight" x="1024" y="256"/>
+  <use href="#b-pawn" x="1280" y="256"/>
+</svg>
