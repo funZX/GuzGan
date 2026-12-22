@@ -6,7 +6,24 @@ description = "GuzGan: a minimal chess training app for rated games against a UC
 
 [dependencies]
 # GUI toolkit (re-exports egui 0.38).
-eframe = "=0.38.1"
+# X11-only backend (no `wayland`): winit otherwise prefers the Wayland
+# backend when WAYLAND_DISPLAY is set (e.g. WSLg) and crashes with
+# `NoWaylandLib` when libwayland-client is absent. X11 runs fine under
+# VcXsrv/X410/WSLg's X server.
+# - `winit/default` (eframe internal passthrough) is not referenceable from
+#   a dependency features list; transitive deps enable what winit needs.
+# - `accesskit` is dropped: accesskit_winit's defaults force-enable
+#   `winit/wayland`, which would reintroduce the crash. (Accessibility
+#   tooling is traded away for the X11-only guarantee.)
+eframe = { version = "=0.38.1", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "web_screen_reader",
+    "wgpu",
+    "x11",
+] }
 
 # SVG loading for the compile-time-embedded `assets/vector/*.svg` set
 # (resvg backend re-rasterizes at display size — crisp at any window size).

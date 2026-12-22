@@ -29,15 +29,30 @@ via `setoption` before every game.
 
 ## Building and running
 
-Requires Rust (edition 2024; tested with 1.98.1) and Linux with X11 or Wayland.
-There is no engine bundled — point the config at one (Stockfish or the mock
-engine below).
+Requires Rust (edition 2024; tested with 1.98.1) and Linux with X11. The build is
+**X11-only** (eframe compiled without the `wayland` feature) so it runs under
+VcXsrv/X410/WSLg's X server without libwayland — see the `eframe` entry in
+`Cargo.toml` for the exact feature list and rationale. There is no engine
+bundled — point the config at one (Stockfish or the mock engine below).
 
 ```bash
 cargo build --release
 # pick/adjust the config first (see below), then:
 cargo run --release
 ```
+
+**WSL2 + VcXsrv note**: winit's X11 backend dlopen's a few client libraries at
+runtime. If your distro lacks them you'll see
+`XNotSupported(LibraryOpenError ... libXcursor.so.1 ...)`. On a Gentoo WSL2
+image, install them once:
+
+```bash
+sudo emerge -av x11-libs/libxcursor x11-libs/libXi x11-libs/libXinerama x11-libs/libxkbcommon
+```
+
+and make sure `DISPLAY` points at your VcXsrv instance (e.g.
+`export DISPLAY=$(grep nameserver /etc/resolv.conf | cut -d' ' -f2):0`,
+with "Disable access control" enabled in VcXsrv).
 
 On the first run GuzGan creates `~/.config/guzgan/config.toml` with documented
 defaults, then spawns and handshakes the configured engine *before* the window
