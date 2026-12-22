@@ -12,12 +12,16 @@
     <circle cx="128" cy="128" r="46" fill="#5d683b" fill-opacity="0.72" stroke="#231f1e" stroke-opacity="0.25" stroke-width="3"/>
   </g>
 
-  <!-- Col 1 (x: 256): Valid Capture Four-Corner Brackets -->
-  <g transform="translate(256, 0)" fill="none" stroke="#5d683b" stroke-opacity="0.82" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M 32 82 V 42 Q 32 32 42 32 H 82"/>
-    <path d="M 174 32 H 214 Q 224 32 224 42 V 82"/>
-    <path d="M 32 174 V 214 Q 32 224 42 224 H 82"/>
-    <path d="M 174 224 H 214 Q 224 224 224 214 V 174"/>
+  <!-- Col 1 (x: 256): Compact Rounded-Corner Triangular Capture Wedges -->
+  <g transform="translate(256, 0)" fill="#5d683b" fill-opacity="0.72" stroke="#231f1e" stroke-opacity="0.25" stroke-width="3" stroke-linejoin="round">
+    <!-- Top-Left -->
+    <path d="M 26 8 H 58 L 8 58 V 26 Q 8 8 26 8 Z"/>
+    <!-- Top-Right -->
+    <path d="M 230 8 H 198 L 248 58 V 26 Q 248 8 230 8 Z"/>
+    <!-- Bottom-Left -->
+    <path d="M 26 248 H 58 L 8 198 V 230 Q 8 248 26 248 Z"/>
+    <!-- Bottom-Right -->
+    <path d="M 230 248 H 198 L 248 198 V 230 Q 248 248 230 248 Z"/>
   </g>
 
   <!-- Col 2 (x: 512): King-in-Check Square Glow -->

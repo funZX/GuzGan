@@ -1,0 +1,36 @@
+{
+  "id": "guzgan-05",
+  "seq": "05",
+  "title": "clock.rs — TimeControl enum + pure FIDE chess clock (tick, increment, flag)",
+  "status": "completed",
+  "depends_on": [
+    "01"
+  ],
+  "parallel": true,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md"
+  ],
+  "reference_files": [
+    "Cargo.toml",
+    "src/main.rs"
+  ],
+  "external_context": [],
+  "acceptance_criteria": [
+    "TimeControl enum exposes exactly three variants (3+2, 5+3, 10+5) with base_secs()/inc_secs() accessors (180/2, 300/3, 600/5); it is the crate-wide TC key type used by rating/pgn/app — no duplicate TC enums anywhere else",
+    "Clock is pure and deterministic (no I/O, no egui, no wall-clock reads): new(tc), active(), tick(delta), on_move_completed(color), flag(color)",
+    "FIDE semantics verified by tests: White's clock is active from game start; tick decrements only the active side; on_move_completed adds the Fischer increment to the mover AND switches the active side; flag(color) is true when remaining <= 0",
+    "Tests cover initial state per TC, tick accumulation across multiple deltas, increment application for both sides, flag detection, and side switching — all AAA and independent",
+    "cargo test passes; clippy clean; modifies only src/clock.rs and its in-file tests",
+    "cargo build/test pass at handoff; transient compile errors originating in sibling modules being edited by concurrent batch peers are handled by retrying after peers complete — never by editing sibling files"
+  ],
+  "deliverables": [
+    "src/clock.rs: TimeControl enum + accessors, Clock struct with pure methods",
+    "Unit tests in src/clock.rs"
+  ],
+  "agent_id": "coder-agent",
+  "started_at": "2026-12-22T00:00:00Z",
+  "completed_at": "2026-12-22T17:55:10.821Z",
+  "completion_summary": "clock.rs: TimeControl enum (3+2/5+3/10+5) + pure FIDE/Fischer clock with unit tests"
+}

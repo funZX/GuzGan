@@ -1,0 +1,55 @@
+{
+  "id": "guzgan-12",
+  "seq": "12",
+  "title": "Integration validation — full build/test/clippy, mock-engine E2E test, README",
+  "status": "completed",
+  "agent_id": "coder-agent",
+  "started_at": "2026-12-22T00:00:00Z",
+  "depends_on": [
+    "11",
+    "16"
+  ],
+  "parallel": false,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "Cargo.toml",
+    "src/main.rs",
+    "src/app.rs",
+    "src/config.rs",
+    "src/engine.rs",
+    "src/bin/mock_engine.rs",
+    "data/pieces.svg",
+    "data/highlights.svg",
+    "data/icons.svg",
+    "data/result.svg",
+    "data/promotion.svg",
+    "data/board.svg",
+    "tools/split_sheets.py"
+  ],
+  "external_context": [
+    ".tmp/external-context/uci/protocol-summary.md"
+  ],
+  "acceptance_criteria": [
+    "cargo build && cargo test pass — the full suite: every module's unit tests + engine mock integration tests + the new E2E test",
+    "cargo clippy -- -D warnings exits clean (zero warnings across the whole crate)",
+    "tests/e2e_mock_game.rs drives the complete non-GUI pipeline: temp config.toml with engine_command = mock engine binary (env!(\"CARGO_BIN_EXE_mock_engine\")) -> config load -> engine spawn + handshake -> start_new_game with strength limiting (UCI_Elo clamped) -> scripted full game (player f2f3 + g2g4, mock e7e5 + d8h4 -> fool's mate) -> mate outcome -> per-TC rating updated + persisted to the temp dir -> PGN file exists in the temp games dir with Result '0-1', Termination 'normal', correct TimeControl/GuzGanTC headers, and wrapped SAN movetext",
+    "E2E refusal case: mock with --no-limit-strength -> game start refused with a clear error and no rating/PGN side effects",
+    "README.md exists and documents: overview; build/run instructions; config file (engine_command, player_name, [[engine_option]] with the default TOML example, file locations ~/.config/guzgan/{config.toml, rating.json, games/}, XDG_CONFIG_HOME note); the three time controls + per-TC lichess-style Glicko-2 rating explanation (provisional RD > 110); controls (click-click moves, promotion picker, Resign, abort-on-close); mock engine usage for engineless testing (config example); attributions: shakmaty is GPL-3.0 (licensing implication stated), data/ images are user-provided",
+    "Every checkbox in session context.md '## Exit Criteria' is verified against the codebase; any deviation is stated explicitly in the completion summary",
+    "No network access required for any test; no stockfish dependency anywhere in the suite",
+    "Final visual verification: the board background is rendered from the user's board.svg image (subtask 16) — crisp at any window size via the egui_extras SVG re-rasterization pipeline; no flat painter squares remain anywhere",
+    "The full rasterization guard covers ALL 32 embedded SVGs (31 registry names + board.svg) rendering visible pixels, with thresholds matching the user-authored artwork — green in the final validation run"
+  ],
+  "deliverables": [
+    "tests/e2e_mock_game.rs (full-pipeline E2E + strength-refusal case)",
+    "README.md (usage, config docs, rating explanation, controls, mock engine, attributions)",
+    "Green cargo build + cargo test + cargo clippy -- -D warnings run as final validation"
+  ],
+  "completed_at": "2026-12-22T20:59:17.146Z",
+  "completion_summary": "Integration gate: E2E mock game + refusal case, README, exit criteria verified, full suite green"
+}

@@ -1,0 +1,55 @@
+{
+  "id": "guzgan",
+  "name": "GuzGan — Minimal Rated Chess Training App",
+  "status": "completed",
+  "objective": "Build GuzGan: minimal rated chess training app — Rust + egui 0.38 immediate-mode GUI, UCI engine bridge, per-time-control lichess-style Glicko-2 ratings, per-game PGN autosave.",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "assets/vector/",
+    "tools/split_sheets.py",
+    "data/pieces.svg",
+    "data/highlights.svg",
+    "data/icons.svg",
+    "data/result.svg",
+    "data/promotion.svg",
+    "data/board.svg"
+  ],
+  "external_context": [
+    ".tmp/external-context/egui/versions-cargo-setup.md",
+    ".tmp/external-context/egui/eframe-app-template.md",
+    ".tmp/external-context/egui/immediate-mode-repaint.md",
+    ".tmp/external-context/egui/widgets-and-board.md",
+    ".tmp/external-context/egui/panels.md",
+    ".tmp/external-context/egui/background-threads-mpsc.md",
+    ".tmp/external-context/shakmaty/version-and-features.md",
+    ".tmp/external-context/shakmaty/position-core-api.md",
+    ".tmp/external-context/shakmaty/uci-move-handling.md",
+    ".tmp/external-context/shakmaty/san-pgn-output.md",
+    ".tmp/external-context/shakmaty/fen-handling.md",
+    ".tmp/external-context/shakmaty/board-rendering.md",
+    ".tmp/external-context/uci/protocol-summary.md",
+    ".tmp/external-context/lichess/glicko2-reference.md"
+  ],
+  "exit_criteria": [
+    "cargo build and cargo test pass; cargo clippy clean (no warnings)",
+    "App launches, loads/creates ~/.config/guzgan/config.toml, spawns and handshakes the configured UCI engine",
+    "Setup screen: time control (3+2/5+3/10+5 only), color choice, max engine rating clamped to the engine's declared UCI_Elo bounds; current per-TC ratings visible",
+    "Playable games: click-click moves with legality check + promotion picker; clocks tick with Fischer increment; engine moves arrive without blocking the UI",
+    "The board background is rendered from the user's board.svg image (White view natural, Black view the SAME image 180-degrees rotated — square-color parity preserved), not flat painter squares; the full rasterization guard covers all 32 embedded SVGs",
+    "Icon row works: Flip Board (orientation toggle), Takeback (unlimited, player's turn only, undoes the player+engine move pair, clocks keep running), Resign, Offer Draw (engine accepts iff |cp| <= 30 — mate scores are decisive and never accepted; otherwise declines with a status message)",
+    "GameOver screen shows the matching result SVG (mate crown / stalemate / timeout clock) with text fallback for other outcomes; all visuals FAITHFUL to the user's authored data/*.svg sheets and crisp at any window size via the embedded SVG pipeline (32 assets via include_bytes! — 31 registry names + board.svg, sliced by tools/split_sheets.py pure viewBox cropping; no runtime reads, no raster image dependency)",
+    "Engine strength limited via UCI_LimitStrength/UCI_Elo; clear error and game-start refusal if the engine lacks them",
+    "Game end detected correctly: mate, stalemate, insufficient material, threefold, 50-move, flag, resign, agreed draw, abort",
+    "Per-time-control Glicko-2 rating updated and persisted after each rated game",
+    "Every game auto-saved as a valid PGN file (one file per game) in ~/.config/guzgan/games/ with Termination covering normal/time forfeit/resignation/agreed/abandoned",
+    "README.md documents usage, config options, shakmaty (GPL-3.0) attribution, and the data/ images"
+  ],
+  "subtask_count": 16,
+  "completed_count": 16,
+  "created_at": "2026-12-22T12:00:00Z",
+  "completed_at": "2026-12-22T20:59:17.147Z"
+}

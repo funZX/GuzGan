@@ -1,0 +1,51 @@
+{
+  "id": "guzgan-16",
+  "seq": "16",
+  "title": "Swap embedded visuals to the user-authored SVGs (asset re-slice + pieces.rs byte sources + board() accessor + board.rs board image)",
+  "status": "completed",
+  "agent_id": "coder-agent",
+  "started_at": "2026-12-22T21:05:00.000Z",
+  "depends_on": [
+    "11"
+  ],
+  "parallel": false,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "data/pieces.svg",
+    "data/highlights.svg",
+    "data/icons.svg",
+    "data/result.svg",
+    "data/promotion.svg",
+    "data/board.svg",
+    "tools/split_sheets.py",
+    "src/pieces.rs",
+    "src/board.rs",
+    "assets/vector/README.md"
+  ],
+  "external_context": [
+    ".tmp/external-context/egui/widgets-and-board.md"
+  ],
+  "acceptance_criteria": [
+    "SEQUENCING: strictly after subtask 11 hands off (depends_on 11, parallel false) — 11's tests compile the current embedded asset bytes, so swapping them mid-run would break the running agent's build; do not begin while 11 is in flight",
+    "ASSET RE-SLICE: run python3 tools/split_sheets.py (default out dir assets/vector) to regenerate the embedded set — the SAME 31 registry file names, now containing viewBox-cropped cells from the USER-AUTHORED data/*.svg sheets, PLUS board.svg as the 32nd file; compare all 32 outputs against the orchestrator-staged XML/viewBox-validated slices in /tmp/opencode/svg-cells as a sanity check; DELETE tools/trace_assets.py and the potrace-era README text, and update assets/vector/README.md to document the viewBox-cropping derivation from data/*.svg (cell maps are in the script's docstring and session context.md)",
+    "pieces.rs: the 31 include_bytes! byte sources KEEP their exact names (content changes underneath to the re-sliced files); ADD a board() accessor exposing the new board.svg (32nd include_bytes!); the registry API from subtask 13 stays EXACTLY as-is otherwise (piece / highlight_* / icon_* / result_* / promo / PROMO_ROLES) — subtask 11's app.rs code must NOT need any change",
+    "board.rs: REPLACE the flat-color painter squares with the board.svg image as the board background — White (natural) view renders the image as-is; Black view renders the SAME image 180-degrees rotated (square-color parity makes both orientations correct); verify the exact rotation mechanism (egui Image::rotate(pi, Vec2::splat(0.5)) or a uv-flip) against the vendored egui 0.38.1 sources in the local cargo registry — no guessed APIs; square<->rect geometry, click mapping, overlays (dot/brackets/glow/last-move arrow), promotion picker, and the Orientation parameter all stay UNCHANGED from subtask 13",
+    "LAST-MOVE ARROW RE-VERIFICATION: rasterize the NEW highlight_lastmove.svg empirically (resvg dev-dependency in a test, as subtask 13 did) to establish its intrinsic base direction, and adjust the from->to rotation math if the new glyph's base direction differs from the old traced one",
+    "TESTS: the rasterization guard covers ALL 32 embedded SVGs rendering visible pixels (per-file thresholds updated for the new artwork); pieces.rs mapping tests unchanged (same names) PLUS a board() mapping test resolving board() to the board.svg constant; existing board geometry tests stay green",
+    "VALIDATION: cargo build && cargo test && cargo clippy --all-targets -- -D warnings ALL CLEAN; interim allow(dead_code) attributes are removed where they become obsolete once board() is wired into board.rs",
+    "OWNERSHIP: owns assets/vector/ contents, tools/split_sheets.py output, assets/vector/README.md, src/pieces.rs, src/board.rs — never edits sibling-owned files (app.rs, engine.rs, game.rs, main.rs, Cargo.toml, mock engine); hands off in a fully compiling state"
+  ],
+  "deliverables": [
+    "assets/vector/: 32 regenerated SVGs (31 registry names + board.svg) sliced from the user-authored data/*.svg sheets via tools/split_sheets.py; tools/trace_assets.py deleted; README.md rewritten for the viewBox-cropping derivation",
+    "src/pieces.rs: same 31 byte-source names with new user-authored content + new board() accessor; mapping tests + board() mapping test",
+    "src/board.rs: board.svg image background (natural White view + 180-degree-rotated Black view), re-verified last-move arrow direction, rasterization guard over all 32 embedded SVGs",
+    "Green cargo build + cargo test + cargo clippy --all-targets -- -D warnings"
+  ],
+  "completed_at": "2026-12-22T20:38:12.333Z",
+  "completion_summary": "User-SVG swap finished: final 32 viewBox-cropped assets embedded, board.svg background both orientations, arrow re-verified, guard green, leftovers deleted"
+}

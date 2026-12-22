@@ -1,0 +1,61 @@
+{
+  "id": "guzgan-11",
+  "seq": "11",
+  "title": "app.rs — Playing/GameOver flow: engine moves, clock ticking, icon row (flip/takeback/resign/draw), end detection, rating + PGN persistence",
+  "status": "completed",
+  "agent_id": "coder-agent",
+  "started_at": "2026-12-22T00:00:00Z",
+  "depends_on": [
+    "10",
+    "13",
+    "14",
+    "15"
+  ],
+  "parallel": false,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "src/app.rs",
+    "src/game.rs",
+    "src/clock.rs",
+    "src/engine.rs",
+    "src/rating.rs",
+    "src/pgn.rs",
+    "src/board.rs",
+    "src/pieces.rs",
+    "src/bin/mock_engine.rs",
+    "assets/vector/"
+  ],
+  "external_context": [
+    ".tmp/external-context/egui/immediate-mode-repaint.md",
+    ".tmp/external-context/egui/background-threads-mpsc.md",
+    ".tmp/external-context/egui/widgets-and-board.md",
+    ".tmp/external-context/egui/panels.md",
+    ".tmp/external-context/uci/protocol-summary.md"
+  ],
+  "acceptance_criteria": [
+    "GameSession is a UI-free struct (testable headless): GameState + Clock + player color + selected Elo + engine handle + orientation state + standing eval (latest Score event) + status message; the egui rendering stays in separate small functions (no god module per code-quality.md)",
+    "Turn flow: player move from board BoardAction -> apply + Fischer increment -> engine.request_move(uci history, times with the engine's clock in its color's field) returns immediately; on EngineEvent::BestMove: legality validated via game.rs, then applied with engine clock = remaining - measured elapsed + increment; illegal/unexpected bestmoves ignored defensively",
+    "logic() ticks clocks via ctx.input(|i| i.time) deltas on the active side and calls ctx.request_repaint_after(Duration::from_millis(100)) while a game is live; flag detection yields loss on time, or DRAW when the opponent has insufficient mating material (game.rs helper)",
+    "Outcome check after every applied move (mate/stalemate/material/threefold/fifty); on game end: per-TC Glicko-2 rating updated + persisted (rated completed games only), PGN written with Result + Termination ('normal'/'time forfeit'/'resignation'/'agreed'), GameOver screen shows the matching result SVG from the registry (result_mate crown / result_stalemate / result_timeout clock) with a text fallback for other outcomes, plus rating delta + New Game -> Setup",
+    "Playing screen layout: board (board.rs, drawn with the current orientation state) + side panel with both clocks (active side highlighted), engine name, and the icon row from the pieces.rs registry: Flip Board, Takeback, Resign, Offer Draw (registry SVGs as button images)",
+    "Icon row — Flip Board: toggles the orientation state passed to board.rs (default = player color at bottom); pure view state, no game/rating effects",
+    "Icon row — Takeback: enabled ONLY on the player's turn; on click calls game.rs take_back(player_color) (subtask 15); success -> the shortened UCI history reaches the engine via the existing request flow (the next request_move sends the shortened position), clocks KEEP RUNNING with no adjustment, board re-renders from the rebuilt state; repeated takebacks allowed until game.rs reports nothing-to-undo (then the button is a no-op with a status message)",
+    "Icon row — Resign: player loss, Termination 'resignation', rating applied",
+    "Icon row — Offer Draw: judged from the standing EngineEvent::Score (subtask 14, last-known-wins): ACCEPT iff mate == None and |cp| <= 30 -> game ends 1/2-1/2 with PGN Termination 'agreed' and rating applied as a draw; a mate score is decisive -> declined; declined -> visible status message, game continues; the button is DISABLED until the first Score event arrives",
+    "Abandonment: closing the app mid-game (App::on_exit or session Drop) writes the PGN with Result '*' + Termination 'abandoned' and applies NO rating change",
+    "Headless tests against the mock engine (scripted moves, injected temp dirs, no GUI) pass: fool's mate (player White f2f3 + g2g4, mock Black e7e5 + d8h4) ends Win{Black, Mate} with rating decreased + persisted and PGN containing Result '0-1', Termination 'normal', and movetext '1. f3 e5 2. g4 Qh4# 0-1'; clock increment + flag + timeout-vs-K-only draw; resignation; abandonment leaves the rating file unchanged",
+    "Headless icon-row tests pass: draw offer ACCEPTED via mock --score-cp 0 -> outcome 1/2-1/2, Termination 'agreed', rating updated as a draw; draw offer DECLINED via mock --score-cp 500 -> status message and the game continues; offer-draw disabled before any Score event; takeback on the player's turn undoes the pair (histories shorten, engine's next position reflects it) and the game continues; takeback off-turn is not offered",
+    "cargo test passes; clippy clean; modifies only src/app.rs (+ tests/session_flow.rs or in-file tests)"
+  ],
+  "deliverables": [
+    "src/app.rs: GameSession, Playing screen (board + side panel + clocks + icon row), GameOver screen (result SVG + text fallback + rating delta), engine turn loop, clock ticking in logic(), end-of-game rating + PGN persistence, abandonment handling",
+    "Headless session-flow tests (mock engine, temp dirs) including draw-offer accept/decline and takeback flows"
+  ],
+  "completed_at": "2026-12-22T19:55:48.112Z",
+  "completion_summary": "Playing/GameOver flow: turn loop, clocks, icon row (flip/takeback/resign/draw), outcome+rating+PGN persistence, headless session-flow tests"
+}

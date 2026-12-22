@@ -1,0 +1,40 @@
+{
+  "id": "guzgan-04",
+  "seq": "04",
+  "title": "pgn.rs — PGN builder (headers + wrapped SAN movetext) and per-game file writer",
+  "status": "completed",
+  "agent_id": null,
+  "started_at": null,
+  "depends_on": [
+    "02",
+    "05"
+  ],
+  "parallel": true,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "src/config.rs",
+    "src/clock.rs",
+    "Cargo.toml"
+  ],
+  "external_context": [
+    ".tmp/external-context/shakmaty/san-pgn-output.md"
+  ],
+  "acceptance_criteria": [
+    "Generated PGN carries exactly the header set from session context.md '### PGN': Event \"GuzGan rated game\", Site \"GuzGan\", UTC Date (YYYY.MM.DD), UTC Time (HH:MM:SS), Round \"-\", White/Black, Result, TimeControl (\"180+2\"/\"300+3\"/\"600+5\"), WhiteElo/BlackElo (rounded ints), Termination (\"normal\"/\"time forfeit\"/\"resignation\"/\"abandoned\"), GuzGanTC (\"3+2\"/\"5+3\"/\"10+5\") — as [Key \"Value\"] tag pairs",
+    "Movetext builder: numbered move pairs from Vec<SAN>, wrapped at ~80 columns, result token appended at the end; test with 40+ moves asserts wrap width, numbering, and trailing result",
+    "TimeControl mapping helpers: 3+2 -> \"180+2\" + GuzGanTC \"3+2\" (and the 5+3, 10+5 equivalents) covered by tests",
+    "write_game(dir, &PgnGame) creates the directory if missing and writes filename pattern YYYY-MM-DD_HH-MM-SS.pgn (UTC); same-second collisions get distinct filenames (uniqueness strategy documented in code); round-trip test writes to and reads from a temp dir",
+    "cargo test passes; clippy clean; modifies only src/pgn.rs and its in-file tests"
+  ],
+  "deliverables": [
+    "src/pgn.rs: PgnGame builder (headers + movetext), TimeControl string mapping, write_game with injected directory",
+    "Unit tests in src/pgn.rs (AAA, temp dirs)"
+  ],
+  "completed_at": "2026-12-22T18:18:12.795Z",
+  "completion_summary": "pgn.rs: PGN builder with exact headers, wrapped movetext, per-game file writer with collision-safe names"
+}

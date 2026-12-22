@@ -1,0 +1,43 @@
+{
+  "id": "guzgan-06",
+  "seq": "06",
+  "title": "game.rs — shakmaty game state: move histories (SAN+UCI), full outcome detection",
+  "status": "completed",
+  "depends_on": [
+    "01"
+  ],
+  "parallel": true,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "Cargo.toml",
+    "src/main.rs"
+  ],
+  "external_context": [
+    ".tmp/external-context/shakmaty/position-core-api.md",
+    ".tmp/external-context/shakmaty/uci-move-handling.md",
+    ".tmp/external-context/shakmaty/san-pgn-output.md",
+    ".tmp/external-context/shakmaty/fen-handling.md"
+  ],
+  "acceptance_criteria": [
+    "GameState starts from the startpos and tracks san_history (String) + uci_history (String); apply_move uses SanPlus::from_move_and_play_unchecked on a position clone for SAN (with check/mate suffix) and UciMove::from_standard for UCI — shakmaty 0.30.3 API per the external docs (pos.play consumes; play_unchecked for &mut)",
+    "Fool's mate scripted sequence (f2f3, e7e5, g2g4, d8h4) yields Win{Black, Mate}; SAN history contains 'Qh4#'; UCI history matches the input; apply_uci(\"e2e5\")-style illegal input returns an error (defensive boundary validation)",
+    "Outcome detection complete: checkmate, stalemate, insufficient material, threefold repetition (position-key counting, auto like lichess), 50-move rule (halfmove clock reaching 100) — pure outcome helpers accept injected positions/FENs so tests construct arbitrary cases without long scripted games",
+    "GameOutcome enum exposes the PGN result string (\"1-0\"/\"0-1\"/\"1/2-1/2\"/\"*\") and Termination mapping (\"normal\"/\"time forfeit\"/\"resignation\"); flag outcomes support the draw-when-opponent-lacks-material case via has_insufficient_mating_material(color) (K, K+B, K+N approximation)",
+    "Board-facing queries for the UI layer: moves_from(square) and promotion detection from (from, to) — testable without egui",
+    "cargo test passes; clippy clean; modifies only src/game.rs and its in-file tests",
+    "cargo build/test pass at handoff; transient compile errors originating in sibling modules being edited by concurrent batch peers are handled by retrying after peers complete — never by editing sibling files"
+  ],
+  "deliverables": [
+    "src/game.rs: GameState, move application + histories, outcome detection, GameOutcome enum, insufficient-material helpers, board-facing move queries",
+    "Unit tests in src/game.rs (scripted games + FEN-constructed positions)"
+  ],
+  "agent_id": null,
+  "started_at": null,
+  "completed_at": "2026-12-22T18:01:22.654Z",
+  "completion_summary": "game.rs: shakmaty game state, UCI+SAN histories, full outcome detection with unit tests"
+}

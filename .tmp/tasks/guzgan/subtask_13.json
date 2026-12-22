@@ -1,0 +1,56 @@
+{
+  "id": "guzgan-13",
+  "seq": "13",
+  "title": "Vector visual transition — pieces.rs registry + board.rs vector squares + app.rs/main.rs loader wiring + Cargo.toml (atomic 5-file switch)",
+  "status": "completed",
+  "agent_id": null,
+  "started_at": null,
+  "depends_on": [
+    "10"
+  ],
+  "parallel": true,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "src/pieces.rs",
+    "src/board.rs",
+    "src/app.rs",
+    "src/main.rs",
+    "Cargo.toml",
+    "assets/vector/",
+    "assets/vector/README.md"
+  ],
+  "external_context": [
+    ".tmp/external-context/egui/versions-cargo-setup.md",
+    ".tmp/external-context/egui/eframe-app-template.md",
+    ".tmp/external-context/egui/widgets-and-board.md",
+    ".tmp/external-context/egui/panels.md",
+    ".tmp/external-context/shakmaty/board-rendering.md"
+  ],
+  "acceptance_criteria": [
+    "Atomic 5-file switch: this subtask owns src/pieces.rs, src/board.rs, src/app.rs, src/main.rs AND Cargo.toml together — the raster-to-vector transition lands as ONE change (the four src files must transition together or the crate never compiles mid-way); the subtask ends in a compiling crate state, never half-transitioned",
+    "Cargo.toml: the `image` crate dependency is REMOVED (no raster decoding remains anywhere); `egui_extras = { version = \"0.38.1\", features = [\"svg\"] }` is ADDED; existing pins unchanged (eframe/egui 0.38.1, shakmaty 0.30.3, serde, serde_json, toml)",
+    "API verification before coding: the exact egui_extras SVG loader-install function name and the egui 0.38.1 Image/ImageSource from-bytes construction are CONFIRMED against the vendored egui_extras 0.38.1 sources in the local cargo registry (run cargo fetch after the Cargo.toml edit if not vendored yet); no guessed or stale-tutorial APIs",
+    "pieces.rs becomes a pure vector asset registry: all 31 SVGs of assets/vector/ embedded via include_bytes!(\"../assets/vector/<file>.svg\") — zero runtime file reads; typed accessors: piece(color, role) over piece_{w,b}{k,q,r,b,n,p}.svg, highlight_{dot,capture,check,lastmove}, icon_{flip,takeback,resign,draw}, result_{mate,stalemate,timeout}, promo(color, role) over promo_r{0,1}c{0..3}.svg (row0=white, row1=black; cols 0-3 = Q,N,R,B — user-confirmed mapping per assets/vector/README.md); accessors return whatever egui 0.38.1 + the verified egui_extras svg loader expects",
+    "pieces.rs unit tests (pure, no GUI rendering): all 31 embedded byte slices are non-empty and well-formed SVG (xml/svg prologue present, closing </svg> present); mapping correctness via file-name constants — piece(White, King) resolves to the piece_wk.svg constant, promo(Black, Queen) to promo_r1c0.svg, icon_draw to icon_draw.svg, etc.",
+    "board.rs rendering: flat-color vector squares via painter with LIGHT = (195,187,169), DARK = (130,126,99); a1 dark bottom-left in the White view; Black view = the same square grid in reversed coordinates (parity preserved); piece images drawn from the registry SVGs scaled to their squares (resvg re-rasterizes at display size — crisp at any window size)",
+    "board.rs overlays: highlight_dot on empty legal targets, highlight_capture brackets on occupied targets, highlight_check glow on the checked king's square, highlight_lastmove tapered arrow over the last move's from->to squares; promotion picker uses the promo(color, role) registry SVGs",
+    "board.rs API shape kept: show(...) -> BoardAction with MovePlayed(shakmaty::Move), plus a NEW orientation parameter (White view / flipped; the app layer owns the toggle state); every existing pure-geometry test is kept and adapted to the new signature (square<->rect mapping both orientations, click resolution, promotion-set computation, selection-state transitions)",
+    "app.rs + main.rs adaptation: boot installs the egui_extras SVG loaders exactly ONCE (the verified install function) before eframe::run_native; NO texture prebuild — the pieces::load_textures/Textures raster plumbing is fully removed; Setup screen behavior IDENTICAL to the subtask-10 handoff; Playing/GameOver remain placeholders completed by subtask 11",
+    "Handoff validation: cargo build, cargo test, and cargo clippy -- -D warnings are ALL CLEAN with the transitioned files in place; assets fully embedded (self-contained executable — no runtime reads of assets/ or data/); existing tests kept green, adapted only where the registry API changed",
+    "Concurrent-batch rule: peers 14/15 own disjoint files (engine+mock+engine tests / game.rs) — transient crate-wide compile breakage caused by THIS subtask's in-flight edits is expected mid-batch and resolved by the peers' wait-and-retry rule; this subtask never edits sibling-owned files and hands off in a fully compiling state"
+  ],
+  "deliverables": [
+    "Cargo.toml: image dependency removed; egui_extras 0.38.1 (svg feature) added",
+    "src/pieces.rs: pure vector asset registry — 31 embedded SVGs + typed accessors (piece/highlight/icon/result/promo) + unit tests",
+    "src/board.rs: flat-color vector board (both orientations), SVG pieces + highlight overlays + promo picker, orientation parameter, adapted geometry tests",
+    "src/app.rs + src/main.rs: SVG loader install at boot, texture prebuild removed, Setup unchanged, Playing/GameOver placeholders intact",
+    "Green cargo build + cargo test + cargo clippy -- -D warnings at handoff"
+  ],
+  "completed_at": "2026-12-22T19:15:54.420Z",
+  "completion_summary": "Vector visual transition: SVG registry + flat vector board + overlays + loader wiring; image dep removed; build/test/clippy clean"
+}

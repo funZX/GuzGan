@@ -1,0 +1,41 @@
+{
+  "id": "guzgan-15",
+  "seq": "15",
+  "title": "game.rs — takeback API: undo the player's move + the engine's reply as one pair",
+  "status": "completed",
+  "depends_on": [
+    "06"
+  ],
+  "parallel": true,
+  "suggested_agent": "CoderAgent",
+  "context_files": [
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/code-quality.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/test-coverage.md",
+    "/home/adrian.siminciuc/.config/opencode/context/core/standards/security-patterns.md"
+  ],
+  "reference_files": [
+    "src/game.rs"
+  ],
+  "external_context": [
+    ".tmp/external-context/shakmaty/position-core-api.md",
+    ".tmp/external-context/shakmaty/uci-move-handling.md",
+    ".tmp/external-context/shakmaty/san-pgn-output.md",
+    ".tmp/external-context/shakmaty/fen-handling.md"
+  ],
+  "acceptance_criteria": [
+    "take_back(&mut self, player_color) with EXACT semantics: allowed ONLY when position.turn() == player_color; on success it removes the last TWO plies — the opponent's latest ply (the one that made it the player's turn) and the player's own ply before it — restoring side-to-move == player_color with the same color to move, and returns the rebuilt state",
+    "Typed errors, state untouched on failure: TakebackError::NotPlayerTurn when it is the engine's turn (engine thinking / engine to move — the single-ply case where the player moved but the engine has not replied); TakebackError::NothingToUndo when the history is empty or contains no player ply (e.g. the engine made move 1 as White, player is Black); the error path performs NO partial pops",
+    "Rebuild by replay: after popping, position, halfmove clock, and repetition counts are recomputed by replaying the REMAINING UCI history from startpos (never by un-playing moves); SAN + UCI histories and move numbers pop consistently so the SAN history equals SAN re-derived from the remaining moves",
+    "Unit tests (AAA, independent): (1) full pair — player White: f2f3 + engine e7e5, takeback on White's turn -> startpos, White to move, empty histories; (2) player Black variant: [W1, B1, W2], takeback on Black's turn -> history [W1] with Black to move; (3) single-ply refusal — player moved but the engine has not replied -> NotPlayerTurn, history unchanged; (4) empty history -> NothingToUndo; (5) engine-only history (player Black, [W1]) -> NothingToUndo, state unchanged",
+    "Consistency test: after takeback from a scripted game, the UCI history, SAN history, move numbering, halfmove clock, and repetition counts are identical to a freshly constructed GameState replaying the same remaining UCI sequence",
+    "cargo build; cargo test; cargo clippy -- -D warnings all clean; modifies only src/game.rs and its in-file tests",
+    "Concurrent-batch rule: peers 13/14 own disjoint files (pieces/board/app/main/Cargo.toml / engine+mock+engine tests) — transient crate-wide compile breakage originating in peer 13's in-flight vector transition is handled by waiting and retrying after it completes, never by editing sibling files"
+  ],
+  "deliverables": [
+    "src/game.rs: take_back(player_color) API + TakebackError enum + replay-based rebuild + unit tests (full pair, single-ply refusal, empty-history error, history/repetition/SAN consistency)"
+  ],
+  "agent_id": "coder-agent",
+  "started_at": "2026-12-22T00:00:00Z",
+  "completed_at": "2026-12-22T19:15:13.456Z",
+  "completion_summary": "game.rs: take_back API with pair/single-ply semantics, replay-rebuild, typed errors, tests"
+}
