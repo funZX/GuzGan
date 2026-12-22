@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 512" width="1024" height="512">
+<svg xmlns="http://w3.org" viewBox="0 0 1024 512" width="1024" height="512">
   <defs>
     <g id="ui-tile">
       <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
@@ -59,6 +59,24 @@
       <circle cx="128" cy="128" r="54" stroke-width="14"/>
       <line x1="128" y1="100" x2="128" y2="156" stroke-width="18"/>
       <line x1="100" y1="128" x2="156" y2="128" stroke-width="18"/>
+    </g>
+  </g>
+
+  <!-- Col 1 (x: 256, y: 256): Left Arrow (Previous Move) -->
+  <g transform="translate(256, 256)">
+    <use href="#ui-tile"/>
+    <g fill="none" stroke="#403531" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="172" y1="128" x2="84" y2="128"/>
+      <polyline points="122,90 84,128 122,166"/>
+    </g>
+  </g>
+
+  <!-- Col 2 (x: 512, y: 256): Right Arrow (Next Move) -->
+  <g transform="translate(512, 256)">
+    <use href="#ui-tile"/>
+    <g fill="none" stroke="#403531" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="84" y1="128" x2="172" y2="128"/>
+      <polyline points="134,90 172,128 134,166"/>
     </g>
   </g>
 </svg>

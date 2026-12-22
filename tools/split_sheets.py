@@ -40,6 +40,9 @@ for name, x in [("dot", 0), ("capture", CELL), ("check", 2 * CELL), ("lastmove",
     SLICES.append(("highlights.svg", f"highlight_{name}.svg", x, 0))
 for name, x in [("flip", 0), ("takeback", CELL), ("resign", 2 * CELL), ("draw", 3 * CELL)]:
     SLICES.append(("icons.svg", f"icon_{name}.svg", x, 0))
+# Row 1 additions (2026-12-22): New Game, Left/Right navigation arrows.
+for name, x in [("new", 0), ("prev", CELL), ("next", 2 * CELL)]:
+    SLICES.append(("icons.svg", f"icon_{name}.svg", x, CELL))
 for name, x in [("mate", 0), ("stalemate", CELL), ("timeout", 2 * CELL)]:
     SLICES.append(("result.svg", f"result_{name}.svg", x, CELL))
 for ci, col in enumerate(PROMO_COLS):
