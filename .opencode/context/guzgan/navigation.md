@@ -1,0 +1,79 @@
+<!-- Context: guzgan/navigation | Priority: critical | Version: 1.0 | Updated: 2026-12-22 -->
+
+# GuzGan — Project Context Navigation
+
+**Purpose**: Index of GuzGan knowledge — a minimal rated chess trainer (Rust, egui 0.38.1, shakmaty 0.30.3, UCI engine bridge).
+
+**Last Updated**: 2026-12-22
+
+## Structure
+
+```
+guzgan/
+├── navigation.md                  # This file
+├── concepts/                      # Design decisions
+├── examples/                      # Working patterns
+├── guides/                        # Step-by-step workflows
+├── lookup/                        # Verified API reference
+└── errors/                        # Pitfalls + fixes
+```
+
+## Quick Routes
+
+| Task | Path |
+|------|------|
+| Understand the app's design decisions | `concepts/` (start: `vector-asset-architecture.md`, `immediate-mode-architecture.md`) |
+| Change or update visuals | `guides/vector-asset-pipeline.md` + `errors/svg-asset-gotchas.md` |
+| egui / shakmaty API questions | `lookup/egui-038-api.md`, `lookup/shakmaty-030-api.md` |
+| Test engine integration | `examples/mock-engine-testing.md` + `errors/cargo-bin-exe-in-tests.md` |
+| Rating / strength behavior | `concepts/per-tc-glicko2-rating.md`, `concepts/engine-strength-limiting.md` |
+
+## By Type
+
+**Concepts** → design decisions
+
+| File | Description | Priority |
+|------|-------------|----------|
+| engine-strength-limiting.md | UCI_Elo-only strength; refuse if undeclared | critical |
+| per-tc-glicko2-rating.md | Per-TC Glicko-2, lichess constants | critical |
+| vector-asset-architecture.md | Sheets → viewBox crops → include_bytes! | critical |
+| immediate-mode-architecture.md | logic()/ui() split, mpsc engine thread | critical |
+| game-flow-decisions.md | Takeback, draw offer, resign, abort | high |
+| game-end-rules.md | FIDE clocks, flags, auto-draws | high |
+| xdg-data-locations.md | ~/.config/guzgan/ layout | medium |
+
+**Lookup** → verified API facts
+
+| File | Description | Priority |
+|------|-------------|----------|
+| egui-038-api.md | App::ui, Panel, Id::unique, SVG loading | high |
+| shakmaty-030-api.md | play/UciMove/SanPlus/Epd, GPL note | high |
+
+**Guides** → workflows
+
+| File | Description | Priority |
+|------|-------------|----------|
+| vector-asset-pipeline.md | Update assets + freshness/raster guards | critical |
+
+**Examples** → working patterns
+
+| File | Description | Priority |
+|------|-------------|----------|
+| mock-engine-testing.md | #[path] modules, wire-assertion tests | high |
+
+**Errors** → pitfalls + fixes
+
+| File | Description | Priority |
+|------|-------------|----------|
+| cargo-bin-exe-in-tests.md | option_env! + sibling-path fallback | high |
+| svg-asset-gotchas.md | Blank renders, resvg capabilities | medium |
+
+## Loading Strategy
+
+- New to the project: read the four `critical` concepts, then the task-specific route above.
+- Universal coding standards live in `core/` (`../../core/navigation.md`) — this category holds only project knowledge.
+
+## Related
+
+- **Root router**: `../navigation.md`
+- **Core standards**: `../../core/navigation.md`
