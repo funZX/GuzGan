@@ -48,4 +48,7 @@ at display size — crisp at any window size. No runtime reads of `assets/` or `
 This set replaced an earlier potrace bitmap-trace pipeline (`tools/trace_assets.py`, since
 deleted) that the user rejected as unfaithful to the original artwork. The user-authored
 sheets in `data/` are the visual source of truth; regenerate this directory with the
-command above after any `data/` change.
+command above after any `data/` change. `cargo test` guards this: the
+`embedded_assets_are_fresh_crops_of_the_user_sheets` test in `src/pieces.rs` re-derives
+every crop byte-for-byte from the current sheets, so a stale embed fails the build's
+test run loudly instead of shipping outdated artwork.

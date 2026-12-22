@@ -70,7 +70,7 @@
       <use href="#geo-knight"/>
       <!-- Subtle Top Highlight -->
       <path d="M82 100 L138 77 L142 67" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
-      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.8"/>
     </g>
     <g id="w-pawn" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-pawn"/></g>
 
@@ -82,7 +82,7 @@
       <use href="#geo-knight"/>
       <!-- Subtle Rim Highlight -->
       <path d="M82 100 L138 77 L142 67" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#857871" stroke-width="5" stroke-linecap="round" fill="none"/>
     </g>
     <g id="b-pawn" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-pawn"/></g>
   </defs>

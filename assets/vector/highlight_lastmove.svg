@@ -25,10 +25,10 @@
     <rect x="8" y="8" width="240" height="240" rx="18" fill="url(#check-glow)"/>
   </g>
 
-  <!-- Col 3 (x: 768): Tapered Point-Tail Last-Move Arrow (no flat bottom edge) -->
+  <!-- Col 3 (x: 768): Tapered Point-Tail Last-Move Arrow -->
   <g transform="translate(768, 0)">
     <path d="M 128 34 L 182 110 L 147 110 L 128 222 L 109 110 L 74 110 Z"
           fill="#cb973a" fill-opacity="0.92"
-          stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+          stroke="#231f1e" stroke-width="4" stroke-linejoin="round"/>
   </g>
 </svg>

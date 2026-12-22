@@ -11,10 +11,13 @@
   <g transform="translate(0, 0)">
     <use href="#ui-tile"/>
     <g fill="none" stroke="#403531" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M 84 102 A 48 48 0 0 1 170 96"/>
-      <polyline points="150,76 172,98 148,116"/>
-      <path d="M 172 154 A 48 48 0 0 1 86 160"/>
-      <polyline points="106,180 84,158 108,140"/>
+      <!-- Top Arc & Arrowhead -->
+      <path d="M 83 112 A 48 48 0 0 1 168 102"/>
+      <polyline points="145,98 170,104 166,79"/>
+      
+      <!-- Bottom Arc & Arrowhead -->
+      <path d="M 173 144 A 48 48 0 0 1 88 154"/>
+      <polyline points="111,158 86,152 90,177"/>
     </g>
   </g>
 
