@@ -40,16 +40,16 @@
       <use href="#plinth-wide"/>
     </g>
 
-    <!-- Bishop (256x256) -->
+    <!-- Bishop (256x256) - Top peak at y=52 -->
     <g id="geo-bishop">
       <path d="M128 52 C142 52, 144 68, 138 76 C168 98, 176 144, 166 182 H90 C80 144, 92 94, 124 74 C118 66, 118 52, 128 52 Z" stroke-width="10" stroke-linejoin="round"/>
       <path d="M136 96 C126 108, 120 120, 118 132" stroke-width="10" stroke-linecap="round" fill="none"/>
       <use href="#plinth-std"/>
     </g>
 
-    <!-- Knight (256x256) -->
+    <!-- Knight (256x256) - Top peak at y=56 (4px shorter than Bishop) -->
     <g id="geo-knight">
-      <path d="M84 182 C88 140, 128 134, 130 112 L78 118 L72 92 L134 62 L142 46 L184 96 L170 182 Z" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M84 182 C88 140, 128 134, 130 115 L78 121 L72 96 L134 70 L142 56 L184 102 L170 182 Z" stroke-width="10" stroke-linejoin="round"/>
       <use href="#plinth-std"/>
     </g>
 
@@ -69,8 +69,8 @@
     <g id="w-knight" fill="url(#grad-w)" stroke="#26201d">
       <use href="#geo-knight"/>
       <!-- Subtle Top Highlight -->
-      <path d="M82 96 L138 69 L142 58" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
-      <path d="M92 174 C96 146, 126 138, 134 122" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.8"/>
+      <path d="M82 100 L138 77 L142 67" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.8"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#ffffff" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.8"/>
     </g>
     <g id="w-pawn" fill="url(#grad-w)" stroke="#26201d"><use href="#geo-pawn"/></g>
 
@@ -81,8 +81,8 @@
     <g id="b-knight" fill="url(#grad-b)" stroke="#1e1917">
       <use href="#geo-knight"/>
       <!-- Subtle Rim Highlight -->
-      <path d="M82 96 L138 69 L142 58" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-      <path d="M92 174 C96 146, 126 138, 134 122" stroke="#857871" stroke-width="5" stroke-linecap="round" fill="none"/>
+      <path d="M82 100 L138 77 L142 67" stroke="#857871" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <path d="M92 174 C96 146, 126 138, 134 125" stroke="#857871" stroke-width="5" stroke-linecap="round" fill="none"/>
     </g>
     <g id="b-pawn" fill="url(#grad-b)" stroke="#1e1917"><use href="#geo-pawn"/></g>
   </defs>
