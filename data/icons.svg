@@ -1,4 +1,4 @@
-<svg xmlns="http://w3.org" viewBox="0 0 1024 512" width="1024" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 512" width="1024" height="512">
   <defs>
     <g id="ui-tile">
       <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>

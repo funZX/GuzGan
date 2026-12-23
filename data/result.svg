@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 512" width="1024" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 768 512" width="768" height="512">
   <defs>
     <g id="ui-tile">
       <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
@@ -6,20 +6,43 @@
     </g>
   </defs>
 
-  <!-- ROW 1: MATCH-OUTCOME BADGES -->
-  <!-- Col 0 (x: 0, y: 256): Checkmate Crown -->
-  <g transform="translate(0, 256)">
+  <!-- ROW 0 -->
+  <!-- Col 0 (x: 0, y: 0): Win on Time (Gold Stopwatch) -->
+  <g transform="translate(0, 0)">
     <use href="#ui-tile"/>
-    <path d="M 74 166 L 62 102 L 102 128 L 128 84 L 154 128 L 194 102 L 182 166 Z"
-          fill="#d4a644" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
-    <rect x="74" y="166" width="108" height="20" rx="8" fill="#d4a644" stroke="#231f1e" stroke-width="10"/>
-    <circle cx="60" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
-    <circle cx="128" cy="74" r="12" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
-    <circle cx="196" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+    <!-- Top Button -->
+    <rect x="114" y="54" width="28" height="16" rx="5" fill="#403531" stroke="#231f1e" stroke-width="8"/>
+    <line x1="168" y1="74" x2="178" y2="64" stroke="#231f1e" stroke-width="12" stroke-linecap="round"/>
+    <!-- Outer Gold Bezel -->
+    <circle cx="128" cy="134" r="62" fill="#d4a644" stroke="#231f1e" stroke-width="10"/>
+    <!-- Inner Dial -->
+    <circle cx="128" cy="134" r="44" fill="#f6f2ea" stroke="#231f1e" stroke-width="8"/>
+    <!-- Remaining Time Gold Sector -->
+    <path d="M 128 134 L 128 90 A 44 44 0 0 1 162 162 Z" fill="#d4a644" opacity="0.85"/>
+    <!-- Clock Hands -->
+    <polyline points="128,104 128,134 150,152" fill="none" stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="134" r="6" fill="#231f1e"/>
   </g>
 
-  <!-- Col 1 (x: 256, y: 256): Stalemate / Draw Scales -->
-  <g transform="translate(256, 256)">
+  <!-- Col 1 (x: 256, y: 0): Timeout Loss Clock -->
+  <g transform="translate(256, 0)">
+    <use href="#ui-tile"/>
+    <!-- Top Button -->
+    <rect x="114" y="54" width="28" height="16" rx="5" fill="#403531" stroke="#231f1e" stroke-width="8"/>
+    <line x1="168" y1="74" x2="178" y2="64" stroke="#231f1e" stroke-width="12" stroke-linecap="round"/>
+    <!-- Outer Red Bezel -->
+    <circle cx="128" cy="134" r="62" fill="#d64527" stroke="#231f1e" stroke-width="10"/>
+    <!-- Inner Dial -->
+    <circle cx="128" cy="134" r="44" fill="#f6f2ea" stroke="#231f1e" stroke-width="8"/>
+    <!-- Expired Red Sector -->
+    <path d="M 128 134 L 128 90 A 44 44 0 0 1 162 162 Z" fill="#d64527" opacity="0.85"/>
+    <!-- Clock Hands -->
+    <polyline points="128,104 128,134 150,152" fill="none" stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="134" r="6" fill="#231f1e"/>
+  </g>
+
+  <!-- Col 2 (x: 512, y: 0): Stalemate / Draw Scales -->
+  <g transform="translate(512, 0)">
     <use href="#ui-tile"/>
     <g stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
       <!-- Pillar & Base -->
@@ -36,20 +59,39 @@
     </g>
   </g>
 
-  <!-- Col 2 (x: 512, y: 256): Timeout Clock -->
+  <!-- ROW 1 -->
+  <!-- Col 0 (x: 0, y: 256): Win / Checkmate Crown -->
+  <g transform="translate(0, 256)">
+    <use href="#ui-tile"/>
+    <path d="M 74 166 L 62 102 L 102 128 L 128 84 L 154 128 L 194 102 L 182 166 Z" fill="#d4a644" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+    <rect x="74" y="166" width="108" height="20" rx="8" fill="#d4a644" stroke="#231f1e" stroke-width="10"/>
+    <circle cx="60" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+    <circle cx="128" cy="74" r="12" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+    <circle cx="196" cy="94" r="11" fill="#d4a644" stroke="#231f1e" stroke-width="9"/>
+  </g>
+
+  <!-- Col 1 (x: 256, y: 256): Loss by Checkmate (Tilted Red Crown) -->
+  <g transform="translate(256, 256)">
+    <use href="#ui-tile"/>
+    <g transform="rotate(22 128 138)">
+      <path d="M 74 166 L 62 102 L 102 128 L 128 84 L 154 128 L 194 102 L 182 166 Z" fill="#d64527" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+      <rect x="74" y="166" width="108" height="20" rx="8" fill="#d64527" stroke="#231f1e" stroke-width="10"/>
+      <circle cx="60" cy="94" r="11" fill="#d64527" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="128" cy="74" r="12" fill="#d64527" stroke="#231f1e" stroke-width="9"/>
+      <circle cx="196" cy="94" r="11" fill="#d64527" stroke="#231f1e" stroke-width="9"/>
+    </g>
+  </g>
+
+  <!-- Col 2 (x: 512, y: 256): Resignation (White Flag) -->
   <g transform="translate(512, 256)">
     <use href="#ui-tile"/>
-    <!-- Top Button -->
-    <rect x="114" y="54" width="28" height="16" rx="5" fill="#403531" stroke="#231f1e" stroke-width="8"/>
-    <line x1="168" y1="74" x2="178" y2="64" stroke="#231f1e" stroke-width="12" stroke-linecap="round"/>
-    <!-- Outer Red Bezel -->
-    <circle cx="128" cy="134" r="62" fill="#d64527" stroke="#231f1e" stroke-width="10"/>
-    <!-- Inner Dial -->
-    <circle cx="128" cy="134" r="44" fill="#f6f2ea" stroke="#231f1e" stroke-width="8"/>
-    <!-- Expired Red Sector -->
-    <path d="M 128 134 L 128 90 A 44 44 0 0 1 162 162 Z" fill="#d64527" opacity="0.85"/>
-    <!-- Clock Hands -->
-    <polyline points="128,104 128,134 150,152" fill="none" stroke="#231f1e" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="128" cy="134" r="6" fill="#231f1e"/>
+    <!-- Drooping White Flag -->
+    <path d="M 88 76 C 118 68, 146 98, 178 90 L 178 144 C 146 152, 118 122, 88 130 Z" fill="#ffffff" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+    <!-- Subtle Fold Shading -->
+    <path d="M 134 83 L 134 135" stroke="#e2dacb" stroke-width="6" stroke-linecap="round"/>
+    <!-- Flagpole & Base -->
+    <line x1="88" y1="66" x2="88" y2="180" stroke="#231f1e" stroke-width="11" stroke-linecap="round"/>
+    <circle cx="88" cy="64" r="8" fill="#403531" stroke="#231f1e" stroke-width="7"/>
+    <rect x="68" y="176" width="40" height="14" rx="7" fill="#403531" stroke="#231f1e" stroke-width="7"/>
   </g>
 </svg>
