@@ -776,6 +776,11 @@ pub struct GameSession {
     /// Wall time the frame ticking has charged to the engine's clock
     /// since its `go` went out (see [`GameSession::settle_engine_clock`]).
     ticked_since_request: Duration,
+    /// Completion results for per-move UCI command writes. Keeping the
+    /// receiver in the session lets `on_tick` surface failures without
+    /// waiting on the engine mutex in the UI thread.
+    pub(crate) request_results: Receiver<Result<(), EngineError>>,
+    request_result_sender: Sender<Result<(), EngineError>>,
 }
 
 impl GameSession {
@@ -797,34 +802,35 @@ impl GameSession {
     }
 
     /// Send `position startpos moves ...` + `go ...` for the engine's
-    /// reply and return immediately; the reply arrives later as a
-    /// [`EngineEvent::BestMove`]. The engine's own remaining time goes
-    /// in its color's field, exactly as the UCI protocol notes require.
+    /// reply on a worker thread and return immediately; the reply arrives
+    /// later as a [`EngineEvent::BestMove`]. This keeps pipe writes and
+    /// mutex contention off the UI thread. The engine's own remaining
+    /// time goes in its color's field, exactly as UCI requires.
     fn request_engine_move(&mut self) {
         if !self.live() || self.game.turn() != self.engine_color() {
             return; // defensive: requests belong to the engine's turn
         }
         self.ticked_since_request = Duration::ZERO;
-        let moves: Vec<&str> = self
-            .game
-            .uci_history()
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let moves = self.game.uci_history().to_vec();
         let increment_ms = self.clock.time_control().increment().as_millis() as u64;
-        let result = {
-            let mut engine = self.engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            engine.request_move(
-                &moves,
-                self.clock.remaining(Color::White).as_millis() as u64,
-                self.clock.remaining(Color::Black).as_millis() as u64,
-                increment_ms,
-                increment_ms,
-            )
-        };
-        if let Err(error) = result {
-            self.status = Some(format!("could not ask the engine to move: {error}"));
-        }
+        let wtime_ms = self.clock.remaining(Color::White).as_millis() as u64;
+        let btime_ms = self.clock.remaining(Color::Black).as_millis() as u64;
+        let engine = Arc::clone(&self.engine);
+        let results = self.request_result_sender.clone();
+        thread::spawn(move || {
+            let move_refs: Vec<&str> = moves.iter().map(String::as_str).collect();
+            let result = {
+                let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                engine.request_move(
+                    &move_refs,
+                    wtime_ms,
+                    btime_ms,
+                    increment_ms,
+                    increment_ms,
+                )
+            };
+            let _ = results.send(result);
+        });
     }
 
     /// Apply a move the player completed on the board (already
@@ -914,6 +920,11 @@ impl GameSession {
     pub fn on_tick(&mut self, elapsed: Duration) {
         if !self.live() {
             return;
+        }
+        while let Ok(result) = self.request_results.try_recv() {
+            if let Err(error) = result {
+                self.status = Some(format!("could not ask the engine to move: {error}"));
+            }
         }
         self.clock.tick(elapsed);
         self.ticked_since_request = self.ticked_since_request.saturating_add(elapsed);
@@ -1052,6 +1063,7 @@ pub fn start_session(
         guard.start_new_game(config_options, effective)?;
         (effective, engine_display_name(guard.engine_name()))
     };
+    let (request_result_sender, request_results) = mpsc::channel();
     let mut session = GameSession {
         game: GameState::new(),
         clock: Clock::new(tc),
@@ -1066,6 +1078,8 @@ pub fn start_session(
         started_utc: SystemTime::now(),
         outcome: None,
         ticked_since_request: Duration::ZERO,
+        request_results,
+        request_result_sender,
     };
     if session.game.turn() == session.engine_color() {
         session.request_engine_move();
@@ -1987,8 +2001,23 @@ mod tests {
     /// A session against a freshly spawned mock, under the given
     /// control, playing the given color at a 1500 max rating.
     fn mock_session(engine: &Arc<Mutex<UciEngine>>, player_color: Color, tc: TimeControl) -> GameSession {
-        start_session(engine, &[], tc, player_color, 1500, "Adrian")
-            .expect("the mock supports strength limiting")
+        let session = start_session(engine, &[], tc, player_color, 1500, "Adrian")
+            .expect("the mock supports strength limiting");
+        if session.outcome.is_none() && session.game.turn() != session.player_color {
+            await_request_write(&session);
+        }
+        session
+    }
+
+    /// Wait for one worker-thread `position`/`go` write to finish before a
+    /// headless test polls the engine event receiver. Production UI code
+    /// never calls this blocking test seam.
+    fn await_request_write(session: &GameSession) {
+        match session.request_results.recv_timeout(EVENT_WAIT) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("engine request write failed: {error}"),
+            Err(error) => panic!("engine request worker did not finish: {error}"),
+        }
     }
 
     /// Feed engine events into the session until the engine's reply is
@@ -1999,12 +2028,13 @@ mod tests {
         while session.game.turn() != session.player_color && session.outcome.is_none() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(!remaining.is_zero(), "no engine reply within {EVENT_WAIT:?}");
+            let slice = remaining.min(FORWARD_POLL);
             let event = {
                 let engine = session
                     .engine
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                engine.events().recv_timeout(remaining)
+                engine.events().recv_timeout(slice)
             };
             match event {
                 Ok(event) => session.on_engine_event(event),
@@ -2019,14 +2049,23 @@ mod tests {
     /// The next engine event, bounded — for the one-event cases where
     /// the reply must NOT flip the turn (an ignored illegal move).
     fn next_event(session: &GameSession) -> EngineEvent {
-        let engine = session
-            .engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        engine
-            .events()
-            .recv_timeout(EVENT_WAIT)
-            .expect("the mock engine replies")
+        let deadline = Instant::now() + EVENT_WAIT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "no engine event within {EVENT_WAIT:?}");
+            let event = {
+                let engine = session
+                    .engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                engine.events().recv_timeout(remaining.min(FORWARD_POLL))
+            };
+            match event {
+                Ok(event) => return event,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => panic!("engine event channel closed"),
+            }
+        }
     }
 
     /// The player completes a board-style move: the same legality query
@@ -2037,6 +2076,9 @@ mod tests {
             .move_from_to(from, to)
             .unwrap_or_else(|| panic!("no legal move {from:?} -> {to:?}"));
         session.on_player_move(m).expect("the board's move applies");
+        if session.outcome.is_none() && session.game.turn() != session.player_color {
+            await_request_write(session);
+        }
     }
 
     /// Finalize a session into a temp-dir-backed report: fresh ratings,
@@ -2778,6 +2820,52 @@ mod tests {
         engine
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn player_move_returns_while_the_engine_mutex_is_contended() {
+        // Arrange — hold the engine lock so a synchronous UI-thread UCI
+        // write would block until the test releases it.
+        let engine = mock_engine("--moves e7e5");
+        let session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        let player_move = session
+            .game
+            .move_from_to(Square::E2, Square::E4)
+            .expect("e2e4 is legal in the initial position");
+        let held_engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+        let (done_sender, done_receiver) = mpsc::channel();
+
+        // Act — applying the move must return without acquiring the
+        // engine mutex; its position/go write is dispatched to a worker.
+        let move_worker = thread::spawn(move || {
+            let mut session = session;
+            let result = session.on_player_move(player_move);
+            done_sender
+                .send((session, result))
+                .expect("the test still receives the session");
+        });
+        let (mut session, result) = done_receiver
+            .recv_timeout(EVENT_WAIT)
+            .expect("the player move returns while the engine lock is held");
+
+        // Assert — the game state advanced immediately; release the
+        // engine lock, then verify the asynchronous UCI request succeeds.
+        result.expect("the legal player move applies");
+        assert_eq!(session.game.turn(), Color::Black);
+        drop(held_engine);
+        session
+            .request_results
+            .recv_timeout(EVENT_WAIT)
+            .expect("the worker finishes the position/go send")
+            .expect("the mock accepts the engine request");
+        await_engine_reply(&mut session);
+        assert_eq!(session.game.turn(), Color::White);
+        move_worker.join().expect("the session worker exits cleanly");
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
             .quit()
             .expect("mock exits cleanly");
     }

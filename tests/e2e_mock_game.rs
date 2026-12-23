@@ -191,6 +191,11 @@ fn player_plays(session: &mut GameSession, from: Square, to: Square) {
         .move_from_to(from, to)
         .unwrap_or_else(|| panic!("no legal move {from:?} -> {to:?}"));
     session.on_player_move(m).expect("the board's move applies");
+    match session.request_results.recv_timeout(EVENT_WAIT) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => panic!("engine request write failed: {error}"),
+        Err(error) => panic!("engine request worker did not finish: {error}"),
+    }
 }
 
 /// The single PGN the finalizer wrote into the temp games dir, as
