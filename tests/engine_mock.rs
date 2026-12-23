@@ -36,14 +36,21 @@ const MOCK_ENGINE: &str = env!("CARGO_BIN_EXE_mock_engine");
 /// Generous wait for one engine event (see module docs).
 const EVENT_WAIT: Duration = Duration::from_secs(10);
 
-/// Start the mock (handshake included) with extra CLI flags.
+/// Start the mock (handshake and initialization barrier included) with
+/// extra CLI flags.
 fn spawn_mock(extra_args: &str) -> UciEngine {
+    spawn_mock_with_options(extra_args, &[])
+}
+
+/// Start the mock and apply the supplied config options during initialization.
+fn spawn_mock_with_options(extra_args: &str, options: &[EngineOption]) -> UciEngine {
     let command = if extra_args.is_empty() {
         MOCK_ENGINE.to_owned()
     } else {
         format!("{MOCK_ENGINE} {extra_args}")
     };
-    UciEngine::spawn(&command).expect("mock engine starts and completes the handshake")
+    UciEngine::spawn_with_options(&command, options)
+        .expect("mock engine starts and completes initialization")
 }
 
 /// Receive the next engine event, bounded by [`EVENT_WAIT`].
@@ -101,7 +108,7 @@ impl Drop for TempLog {
 #[test]
 fn handshake_collects_name_options_and_elo_bounds() {
     // Arrange — a plain mock run (default flags).
-    // Act — spawn() runs the full `uci` handshake.
+    // Act — spawn() runs the full initialization lifecycle.
     let mut engine = spawn_mock("");
     // Assert — everything the handshake collected is queryable.
     assert_eq!(engine.engine_name(), Some("MockGuzganEngine"));
@@ -120,32 +127,43 @@ fn handshake_collects_name_options_and_elo_bounds() {
 }
 
 #[test]
-fn start_new_game_sends_the_exact_sequence_with_elo_clamped_to_max() {
-    // Arrange — the mock records every command it receives.
+fn config_options_are_initialized_once_before_each_strength_limited_game() {
+    // Arrange — initialization and each game command are recorded.
     let log = TempLog::new("start-max");
-    let mut engine = spawn_mock(&log.arg());
     let options = vec![
         EngineOption { name: "Hash".to_owned(), value: "128".to_owned() },
         EngineOption { name: "Threads".to_owned(), value: "2".to_owned() },
     ];
+    let mut engine = spawn_mock_with_options(&log.arg(), &options);
     // Act — 5000 exceeds the mock's declared UCI_Elo max of 3190.
-    engine.start_new_game(&options, 5000).expect("strength limiting is supported");
-    // Assert — the exact protocol-summary sequence, clamped value included
-    // and nothing else sent.
+    engine.start_new_game(5000).expect("strength limiting is supported");
+    engine.start_new_game(2000).expect("the next game starts successfully");
+    // Assert — config options follow uciok and precede the initialization
+    // barrier. They are never resent; each game sets strength before
+    // ucinewgame and waits for readyok.
     let received = log.read();
     let sent: Vec<&str> = received.lines().collect();
     assert_eq!(
         sent,
         [
             "uci",
-            "ucinewgame",
-            "isready",
             "setoption name Hash value 128",
             "setoption name Threads value 2",
+            "isready",
             "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 3190",
+            "ucinewgame",
+            "isready",
+            "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Elo value 2000",
+            "ucinewgame",
             "isready",
         ]
+    );
+    assert_eq!(
+        sent.iter().filter(|line| **line == "setoption name Hash value 128").count(),
+        1,
+        "config options are applied once at initialization"
     );
 }
 
@@ -155,7 +173,7 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
     let log = TempLog::new("start-min");
     let mut engine = spawn_mock(&log.arg());
     // Act — 1000 sits below the mock's declared UCI_Elo min of 1320.
-    engine.start_new_game(&[], 1000).expect("strength limiting is supported");
+    engine.start_new_game(1000).expect("strength limiting is supported");
     // Assert — no config options, so only the two strength lines appear.
     let received = log.read();
     let sent: Vec<&str> = received.lines().collect();
@@ -163,10 +181,10 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
         sent,
         [
             "uci",
-            "ucinewgame",
             "isready",
             "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 1320",
+            "ucinewgame",
             "isready",
         ]
     );
@@ -178,7 +196,7 @@ fn start_new_game_refuses_when_strength_limiting_is_undeclared() {
     let log = TempLog::new("refusal");
     let mut engine = spawn_mock(&format!("--no-limit-strength {}", log.arg()));
     // Act
-    let error = engine.start_new_game(&[], 2000).unwrap_err();
+    let error = engine.start_new_game(2000).unwrap_err();
     // Assert — a refusal naming both required options…
     let EngineError::StrengthLimitingUnsupported(message) = &error else {
         panic!("expected StrengthLimitingUnsupported, got {error:?}");
@@ -188,9 +206,9 @@ fn start_new_game_refuses_when_strength_limiting_is_undeclared() {
         "message names UCI_LimitStrength: {message}"
     );
     assert!(message.contains("UCI_Elo"), "message names UCI_Elo: {message}");
-    // …and it fails fast: nothing was sent past the handshake, so the
-    // engine's state was never touched.
-    assert_eq!(log.read(), "uci\n");
+    // …and it fails fast: the only command after handshake is the
+    // initialization readiness barrier; no game command was sent.
+    assert_eq!(log.read(), "uci\nisready\n");
 }
 
 #[test]
@@ -200,7 +218,7 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
     // into the btime/binc fields (request_move passes values through).
     let log = TempLog::new("go");
     let mut engine = spawn_mock(&format!("--moves e7e5,d8h4 {}", log.arg()));
-    engine.start_new_game(&[], 1500).expect("strength limiting is supported");
+    engine.start_new_game(1500).expect("strength limiting is supported");
     // Act — first move request.
     engine
         .request_move(&["e2e4"], 300_000, 295_000, 2_000, 3_000)
@@ -245,7 +263,7 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
 fn request_move_with_score_cp_delivers_the_score_before_bestmove() {
     // Arrange — the mock scripts a static cp evaluation into every go.
     let mut engine = spawn_mock("--score-cp 25");
-    engine.start_new_game(&[], 1500).expect("strength limiting is supported");
+    engine.start_new_game(1500).expect("strength limiting is supported");
     // Act — a move request exactly like the app issues it.
     engine
         .request_move(&[], 300_000, 295_000, 2_000, 3_000)
@@ -266,7 +284,7 @@ fn request_move_with_score_cp_delivers_the_score_before_bestmove() {
 fn request_move_with_score_mate_delivers_mate_before_bestmove() {
     // Arrange — a negative mate: the engine is getting mated in 3.
     let mut engine = spawn_mock("--score-mate -3");
-    engine.start_new_game(&[], 1500).expect("strength limiting is supported");
+    engine.start_new_game(1500).expect("strength limiting is supported");
     // Act
     engine
         .request_move(&[], 300_000, 295_000, 2_000, 3_000)
@@ -289,7 +307,7 @@ fn multiple_score_lines_in_one_go_are_last_known_wins() {
     // mate line before its reply, like a search whose cp score is
     // promoted into a mate announcement.
     let mut engine = spawn_mock("--score-cp 25 --score-mate 3");
-    engine.start_new_game(&[], 1500).expect("strength limiting is supported");
+    engine.start_new_game(1500).expect("strength limiting is supported");
     // Act — request a move and consume the go's events the way the app
     // will: every Score supersedes the previous one.
     engine

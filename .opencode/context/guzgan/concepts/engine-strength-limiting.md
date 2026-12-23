@@ -12,22 +12,23 @@ GuzGan limits engine strength ONLY via `UCI_LimitStrength=true` + `UCI_Elo=<N>`.
 
 ## Key Points
 
-- Applied at game start, after the config-file `[[engine_option]]` entries; the exact wire sequence is pinned by integration tests.
+- Config-file `[[engine_option]]` entries are applied once after `uciok` during engine initialization and before its `isready` barrier. For each game, strength options are applied before `ucinewgame`, followed by `isready`; config options are not replayed.
 - The user-selected max rating is CLAMPED to the engine's declared `UCI_Elo` min/max before sending — a 5000 selection against declared bounds 1320–3190 sends `value 3190`; a 1000 selection sends `value 1320`.
 - The max-rating picker's bounds come from the engine's own declaration (fallback 1320–3190 when nothing sensible parses).
 - Rationale: honest ratings — a time-weakened engine plays objectively wrong moves and would corrupt Glicko-2 results. Engine params are never UI-editable (config.toml only).
 
 ## Example
 
-Game-start wire (asserted verbatim in `tests/engine_mock.rs`):
+Initialization and first-game wire (asserted verbatim in `tests/engine_mock.rs`):
 
 ```text
 uci                                        (handshake, at spawn)
-ucinewgame → isready
 setoption name Hash value 128
 setoption name Threads value 2
+isready                                    (initialization barrier)
 setoption name UCI_LimitStrength value true
 setoption name UCI_Elo value 3190          (clamped from 5000)
+ucinewgame
 isready
 ```
 

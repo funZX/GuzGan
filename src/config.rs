@@ -53,7 +53,7 @@ const DEFAULT_CONFIG_TOML: &str = r#"# GuzGan configuration
 engine_command = "stockfish"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 
-# Engine parameters sent via `setoption` before each game start (NOT editable from the UI)
+# Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
 name = "Hash"
 value = "2048"
@@ -72,7 +72,7 @@ value = "Grumpy"
 "#;
 
 /// One `[[engine_option]]` entry: a `setoption name <name> value <value>`
-/// command applied to the engine before every game starts.
+/// command applied to the engine once after the UCI handshake at startup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineOption {
     /// UCI option name, e.g. `"Hash"`; must be non-empty for the resulting
@@ -96,7 +96,8 @@ pub struct Config {
     /// `"Player"`.
     #[serde(default = "default_player_name")]
     pub player_name: String,
-    /// `[[engine_option]]` entries applied via `setoption` before each game.
+    /// `[[engine_option]]` entries applied via `setoption` once during
+    /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
     /// `engine_option`, hence the rename.
     #[serde(rename = "engine_option", default)]

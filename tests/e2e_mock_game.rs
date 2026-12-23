@@ -149,12 +149,12 @@ fn boot(paths: &BootPaths) -> BootData {
     boot_load(paths).expect("the seeded config loads")
 }
 
-/// Spawn the engine from the loaded config's command (the exact
-/// `prepare_boot` step, handshake included) and wrap it the way the app
-/// holds it.
+/// Spawn the engine from the loaded command and options (the exact
+/// `prepare_boot` step, handshake and initialization barrier included),
+/// then wrap it the way the app holds it.
 fn spawn_engine(config: &Config) -> Arc<Mutex<UciEngine>> {
-    let engine = UciEngine::spawn(&config.engine_command)
-        .expect("the configured mock engine starts and handshakes");
+    let engine = UciEngine::spawn_with_options(&config.engine_command, &config.engine_options)
+        .expect("the configured mock engine starts and initializes");
     Arc::new(Mutex::new(engine))
 }
 
@@ -269,7 +269,6 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     // rating far above the mock's declared 3190.
     let mut session = start_session(
         &engine,
-        &config.engine_options,
         TimeControl::Blitz3Plus2,
         Color::White,
         9999,
@@ -279,14 +278,24 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
 
     // Assert — the selection was clamped into the declared bounds before
     // anything was sent, the handshake identity reached the session, and
-    // the wire carried the whole start sequence: the config-file option,
-    // UCI_LimitStrength and the clamped UCI_Elo.
+    // the config option was initialized before the readiness barrier and
+    // the game-start strength/ucinewgame sequence.
     assert_eq!(session.max_elo, 3190);
     assert_eq!(session.engine_name, "MockGuzganEngine");
     let wire = fs::read_to_string(&log).unwrap_or_default();
-    assert!(wire.contains("setoption name Hash value 128"));
-    assert!(wire.contains("setoption name UCI_LimitStrength value true"));
-    assert!(wire.contains("setoption name UCI_Elo value 3190"));
+    let lines: Vec<&str> = wire.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "uci",
+            "setoption name Hash value 128",
+            "isready",
+            "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Elo value 3190",
+            "ucinewgame",
+            "isready",
+        ]
+    );
     assert!(
         !wire.contains("9999"),
         "the unclamped selection must never reach the engine"
@@ -403,7 +412,6 @@ fn an_engine_without_strength_limiting_is_refused_without_side_effects() {
     // Act — Start Game against the strength-less engine.
     let refusal = start_session(
         &engine,
-        &config.engine_options,
         TimeControl::Blitz5Plus3,
         Color::White,
         1500,
@@ -411,8 +419,8 @@ fn an_engine_without_strength_limiting_is_refused_without_side_effects() {
     );
 
     // Assert — a typed refusal naming both required options, and the
-    // fail-fast contract: nothing was ever sent past the handshake, so
-    // the engine's state was never touched.
+    // fail-fast contract: the initialized engine receives no game-start
+    // commands when it cannot honor strength limiting.
     let error = refusal.err().expect("refusal, not a game");
     assert!(matches!(error, EngineError::StrengthLimitingUnsupported(_)));
     let message = error.to_string();
@@ -420,7 +428,11 @@ fn an_engine_without_strength_limiting_is_refused_without_side_effects() {
     assert!(message.contains("UCI_LimitStrength"));
     assert!(message.contains("UCI_Elo"));
     let wire = fs::read_to_string(&log).unwrap_or_default();
-    assert_eq!(wire, "uci\n", "no command may reach a refusing engine");
+    assert_eq!(
+        wire,
+        "uci\nsetoption name Hash value 128\nisready\n",
+        "no game-start command may reach a refusing engine"
+    );
 
     // No rating or PGN side effects anywhere.
     assert_eq!(ratings, RatingSet::default(), "no rating may change");

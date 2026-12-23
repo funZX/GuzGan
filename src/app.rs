@@ -79,7 +79,7 @@ use shakmaty::{Chess, Color, Move, Role, Square};
 
 use crate::board::{self, BoardAction, Orientation};
 use crate::clock::{Clock, TimeControl};
-use crate::config::{self, Config, ConfigError, EngineOption};
+use crate::config::{self, Config, ConfigError};
 use crate::engine::{EngineError, EngineEvent, UciEngine};
 use crate::game::{
     DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError, WinReason,
@@ -93,7 +93,7 @@ use crate::style;
 /// (the documented default UCI Elo range).
 const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
 /// Max rating selected on a fresh install, clamped into the bounds.
-const DEFAULT_SELECTED_ELO: i64 = 1500;
+const DEFAULT_SELECTED_ELO: i64 = 2000;
 /// How long the forwarder thread polls the engine channel per slice.
 /// Bounds the worst-case lock hold, so GUI-side engine commands never
 /// wait longer than this for the mutex.
@@ -1088,21 +1088,21 @@ pub struct Report {
 // Start flow + end of game (GUI-free so headless tests drive the mock)
 // ---------------------------------------------------------------------------
 
-/// The Start Game flow: apply the config-file options plus strength
-/// limiting to the engine, then build the fresh [`GameSession`]. The
-/// engine refuses engines that cannot limit strength (user decision:
-/// no fallback) — the refusal is an `Err` the Setup popup surfaces.
+/// The Start Game flow: apply strength limiting to the engine, then build
+/// the fresh [`GameSession`]. Config-file options were applied once during
+/// engine initialization. An engine that cannot limit strength is refused
+/// (user decision: no fallback) — the refusal is an `Err` the Setup popup
+/// surfaces.
 ///
 /// `max_elo` is clamped into the engine's effective bounds so the
 /// stored session value matches the `UCI_Elo` actually sent (engine.rs
 /// clamps again on its side — same rule, defense in depth). One lock
-/// guard spans the whole start sequence (the engine's `isready`
-/// barriers wait inside), so the forwarder's poll slices cannot steal
-/// the barrier replies. When the player chose Black, the engine is
-/// asked for its opening move right away.
+/// guard spans the whole start sequence (the engine's `isready` barrier
+/// waits inside), so the forwarder's poll slices cannot steal its reply.
+/// When the player chose Black, the engine is asked for its opening move
+/// right away.
 pub fn start_session(
     engine: &Arc<Mutex<UciEngine>>,
-    config_options: &[EngineOption],
     tc: TimeControl,
     player_color: Color,
     max_elo: i64,
@@ -1111,7 +1111,7 @@ pub fn start_session(
     let (effective_elo, engine_name) = {
         let mut guard = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let effective = clamp_elo(max_elo, effective_elo_bounds(guard.elo_bounds()));
-        guard.start_new_game(config_options, effective)?;
+        guard.start_new_game(effective)?;
         (effective, engine_display_name(guard.engine_name()))
     };
     let (request_result_sender, request_results) = mpsc::channel();
@@ -1140,14 +1140,13 @@ pub fn start_session(
 }
 
 /// Fire-and-forget [`start_session`]: the blocking engine sequence runs
-/// on a worker thread so the UI never freezes on the engine's `isready`
-/// barriers (a slow engine initializing its tables after `ucinewgame`
-/// used to stall the click). The result lands in the returned channel,
+/// on a worker thread so the UI never freezes on the engine's per-game
+/// `isready` barrier (a slow engine resetting its tables after
+/// `ucinewgame` would stall the click). The result lands in the returned channel,
 /// and the cloned [`egui::Context`] gets a repaint request alongside so
 /// an idle event loop picks it up immediately.
 pub fn begin_start(
     engine: Arc<Mutex<UciEngine>>,
-    options: Vec<EngineOption>,
     tc: TimeControl,
     player_color: Color,
     max_elo: i64,
@@ -1156,7 +1155,7 @@ pub fn begin_start(
 ) -> Receiver<Result<GameSession, EngineError>> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let result = start_session(&engine, &options, tc, player_color, max_elo, &player_name);
+        let result = start_session(&engine, tc, player_color, max_elo, &player_name);
         let _ = sender.send(result);
         ctx.request_repaint();
     });
@@ -1278,7 +1277,8 @@ pub struct GuiApp {
     engine: Arc<Mutex<UciEngine>>,
     /// Forwarded engine events; drained in `logic` each frame.
     events: Receiver<EngineEvent>,
-    /// Loaded configuration (engine options feed every game start).
+    /// Loaded configuration (engine options initialize the engine once;
+    /// the player name is used in each game's PGN).
     config: Config,
     /// XDG locations for the game flow's saves.
     paths: BootPaths,
@@ -1337,7 +1337,6 @@ impl GuiApp {
         self.flow.setup.starting = true;
         self.start = Some(begin_start(
             Arc::clone(&self.engine),
-            self.config.engine_options.clone(),
             self.flow.setup.tc,
             self.flow.setup.player_color,
             self.flow.setup.max_elo,
@@ -2106,7 +2105,7 @@ mod tests {
     /// A session against a freshly spawned mock, under the given
     /// control, playing the given color at a 1500 max rating.
     fn mock_session(engine: &Arc<Mutex<UciEngine>>, player_color: Color, tc: TimeControl) -> GameSession {
-        let session = start_session(engine, &[], tc, player_color, 1500, "Adrian")
+        let session = start_session(engine, tc, player_color, 1500, "Adrian")
             .expect("the mock supports strength limiting");
         if session.outcome.is_none() && session.game.turn() != session.player_color {
             await_request_write(&session);
@@ -2506,7 +2505,7 @@ mod tests {
         assert!(matches!(flow.overlay, Overlay::None));
         assert_eq!(flow.setup.tc, TimeControl::Blitz3Plus2);
         assert_eq!(flow.setup.player_color, Color::White);
-        assert_eq!(flow.setup.max_elo, DEFAULT_SELECTED_ELO);
+        assert_eq!(flow.setup.max_elo, 2000);
         assert!(flow.setup.error.is_none());
         // The toolbar offers exactly New Game, actionable.
         assert_eq!(toolbar_offers(&flow.screen), &[ToolbarAction::NewGame]);
@@ -2855,7 +2854,6 @@ mod tests {
         // Act — the call returns immediately with the result channel.
         let receiver = begin_start(
             engine,
-            Vec::new(),
             TimeControl::Blitz3Plus2,
             Color::White,
             2000,
@@ -2879,7 +2877,6 @@ mod tests {
         // Act.
         let receiver = begin_start(
             engine,
-            Vec::new(),
             TimeControl::Blitz3Plus2,
             Color::Black,
             1500,
@@ -2902,14 +2899,9 @@ mod tests {
     fn start_session_succeeds_and_clamps_the_rating_into_declared_bounds() {
         // Arrange — the default mock declares UCI_Elo 1320..=3190.
         let engine = mock_engine("");
-        let options = [EngineOption {
-            name: "Hash".to_owned(),
-            value: "16".to_owned(),
-        }];
         // Act — selections far outside the declared bounds clamp in.
         let high = start_session(
             &engine,
-            &options,
             TimeControl::Blitz5Plus3,
             Color::Black,
             99999,
@@ -2923,7 +2915,6 @@ mod tests {
         assert_eq!(high.orientation, Orientation::Black);
         let low = start_session(
             &engine,
-            &options,
             TimeControl::Rapid10Plus5,
             Color::White,
             100,
@@ -3234,14 +3225,9 @@ mod tests {
         // Arrange — the mock with --no-limit-strength declares neither
         // strength option.
         let engine = mock_engine("--no-limit-strength");
-        let options = [EngineOption {
-            name: "Hash".to_owned(),
-            value: "16".to_owned(),
-        }];
         // Act
         let error = start_session(
             &engine,
-            &options,
             TimeControl::Blitz3Plus2,
             Color::White,
             1500,

@@ -429,15 +429,26 @@ pub struct UciEngine {
 }
 
 impl UciEngine {
-    /// Start the engine and run the boot handshake: send `uci`, collect
-    /// `id name` + option declarations until `uciok`, bounded by
-    /// [`HANDSHAKE_TIMEOUT`].
+    /// Start the engine and run the boot lifecycle with no custom options.
+    /// Sends `uci`, collects declarations until `uciok`, then passes an
+    /// initialization `isready` barrier.
     ///
     /// `command` is split on whitespace into program + arguments, so
     /// `"mock_engine --moves e2e4,e7e5"` works. On any failure the child
     /// is killed and reaped before the error is returned — no hang, no
     /// zombie.
     pub fn spawn(command: &str) -> Result<Self, EngineError> {
+        Self::spawn_with_options(command, &[])
+    }
+
+    /// Start the engine, complete its UCI handshake, apply each configured
+    /// option once, then wait for the engine's initialization `readyok`.
+    /// Options are applied only after `uciok`, when declarations are known,
+    /// and before the readiness barrier.
+    pub fn spawn_with_options(
+        command: &str,
+        config_options: &[EngineOption],
+    ) -> Result<Self, EngineError> {
         let (child, stdin, stdout) = spawn_process(command)?;
         let go_started = Arc::new(Mutex::new(None));
         let (sender, events) = mpsc::channel();
@@ -453,6 +464,13 @@ impl UciEngine {
         if let Err(error) = engine.handshake() {
             // Drop does the kill + reap right here, so a failed handshake
             // never leaves the process running in the background.
+            drop(engine);
+            return Err(error);
+        }
+        let initialization = engine
+            .apply_config_options(config_options)
+            .and_then(|()| engine.wait_ready());
+        if let Err(error) = initialization {
             drop(engine);
             return Err(error);
         }
@@ -484,24 +502,18 @@ impl UciEngine {
         declared_elo_bounds(&self.options)
     }
 
-    /// Per-game setup, exactly the sequence from the UCI protocol notes:
-    /// `ucinewgame` → `isready` → one `setoption` per config entry →
-    /// `setoption name UCI_LimitStrength value true` →
-    /// `setoption name UCI_Elo value <clamped>` → `isready`.
+    /// Per-game setup: validate strength support, set
+    /// `UCI_LimitStrength=true` and the clamped `UCI_Elo`, send
+    /// `ucinewgame`, then pass an `isready` barrier. Configured options are
+    /// applied once during spawn and are not replayed for each game.
     ///
     /// `max_elo` is clamped to the engine's declared `UCI_Elo` bounds.
-    /// Config option names arrive pre-validated non-empty by
-    /// `Config::validate`, so the `setoption` lines are well-formed.
     ///
     /// If the strength limiting is not usable — `UCI_LimitStrength`
     /// missing or not a check, `UCI_Elo` missing or without declared
     /// bounds — the game start is refused before anything is sent:
     /// GuzGan never falls back to another limiting method (user decision).
-    pub fn start_new_game(
-        &mut self,
-        config_options: &[EngineOption],
-        max_elo: i64,
-    ) -> Result<(), EngineError> {
+    pub fn start_new_game(&mut self, max_elo: i64) -> Result<(), EngineError> {
         let (elo_min, elo_max) = match (self.limit_strength_option().is_some(), self.elo_bounds()) {
             (true, Some(bounds)) => bounds,
             _ => {
@@ -510,22 +522,26 @@ impl UciEngine {
                 ))
             }
         };
-        self.send("ucinewgame")?;
-        self.wait_ready()?;
-        for option in config_options {
-            // Values may be hand-edited home-relative paths; the engine
-            // receives them expanded (the kernel never expands `~`).
-            self.send(&setoption_line(
-                &option.name,
-                &crate::config::expand_tilde(&option.value),
-            ))?;
-        }
         self.send(&setoption_line("UCI_LimitStrength", "true"))?;
         self.send(&setoption_line(
             "UCI_Elo",
             &clamp_elo(max_elo, elo_min, elo_max).to_string(),
         ))?;
+        self.send("ucinewgame")?;
         self.wait_ready()
+    }
+
+    /// Apply configured engine options in file order. Values may be
+    /// hand-edited home-relative paths; the engine receives them expanded
+    /// because the kernel never expands `~`.
+    fn apply_config_options(&mut self, config_options: &[EngineOption]) -> Result<(), EngineError> {
+        for option in config_options {
+            self.send(&setoption_line(
+                &option.name,
+                &crate::config::expand_tilde(&option.value),
+            ))?;
+        }
+        Ok(())
     }
 
     /// Ask the engine to move and return immediately (non-blocking): the

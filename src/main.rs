@@ -116,7 +116,10 @@ fn prepare_boot() -> Boot {
             ));
         }
     };
-    let engine = match UciEngine::spawn(&data.config.engine_command) {
+    let engine = match UciEngine::spawn_with_options(
+        &data.config.engine_command,
+        &data.config.engine_options,
+    ) {
         Ok(engine) => engine,
         Err(error) => {
             return Boot::Failed(format!(

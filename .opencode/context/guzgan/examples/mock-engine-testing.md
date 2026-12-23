@@ -8,7 +8,7 @@
 
 ## Use Case
 
-Engine handshake/option parsing, the exact game-start wire sequence, eval-based draw offers, and full e2e games — all against `src/bin/mock_engine.rs`, a std-only UCI-subset speaker.
+Engine handshake/option parsing, initialization-time config options, the exact game-start wire sequence, eval-based draw offers, and full e2e games — all against `src/bin/mock_engine.rs`, a std-only UCI-subset speaker.
 
 ## Code (from tests/engine_mock.rs)
 
@@ -16,30 +16,38 @@ Engine handshake/option parsing, the exact game-start wire sequence, eval-based 
 // Binary-only crate: no lib target to link — compile modules by path.
 #[path = "../src/config.rs"] mod config;
 #[path = "../src/engine.rs"] mod engine;
+use config::EngineOption;
 
 const MOCK_ENGINE: &str = env!("CARGO_BIN_EXE_mock_engine"); // set for tests/ targets
 
-fn spawn_mock(extra_args: &str) -> UciEngine {
+fn spawn_mock(extra_args: &str, options: &[EngineOption]) -> UciEngine {
     let command = if extra_args.is_empty() {
         MOCK_ENGINE.to_owned()
     } else {
         format!("{MOCK_ENGINE} {extra_args}")
     };
-    UciEngine::spawn(&command).expect("mock engine starts and completes the handshake")
+    UciEngine::spawn_with_options(&command, options)
+        .expect("mock engine starts and completes initialization")
 }
 
 #[test]
 fn start_new_game_sends_the_exact_sequence_with_elo_clamped_to_max() {
     let log = TempLog::new("start-max");        // unique --log file, removed on Drop
-    let mut engine = spawn_mock(&log.arg());
-    engine.start_new_game(&options, 5000).expect("strength limiting is supported");
+    let options = [
+        EngineOption { name: "Hash".into(), value: "128".into() },
+        EngineOption { name: "Threads".into(), value: "2".into() },
+    ];
+    let mut engine = spawn_mock(&log.arg(), &options);
+    engine.start_new_game(5000).expect("strength limiting is supported");
     let sent: Vec<&str> = log.read().lines().collect();
     assert_eq!(sent, [
-        "uci", "ucinewgame", "isready",
+        "uci",
         "setoption name Hash value 128",
         "setoption name Threads value 2",
+        "isready",
         "setoption name UCI_LimitStrength value true",
         "setoption name UCI_Elo value 3190",    // clamped from 5000
+        "ucinewgame",
         "isready",
     ]);
 }
