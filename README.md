@@ -43,7 +43,7 @@ GuzGan does not include an engine. Install a UCI engine separately and set `engi
 
 ### Rodent IV
 
-Install Rodent IV from its [GitHub repository](https://github.com/nescitus/rodent-iv). Set `engine_command` in your platform's `config.toml` to the Rodent IV executable. Keep the `books/` and `personalities/` folders beside the executable, and choose the desired maximum Elo in the New Game popup.
+Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Set `engine_command` in your platform's `config.toml` to the executable, and choose the desired maximum Elo in the New Game popup.
 
 The config file is created on first run at:
 
