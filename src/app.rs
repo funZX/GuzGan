@@ -89,6 +89,10 @@ use crate::pieces;
 use crate::rating::{Glicko2, RatingError, RatingSet, Score};
 use crate::style;
 
+#[path = "layout.rs"]
+mod layout;
+use self::layout::LayoutMetrics;
+
 /// Rating range offered when the engine declares no usable `UCI_Elo`
 /// (the documented default UCI Elo range).
 const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
@@ -108,8 +112,6 @@ const UNKNOWN_ENGINE: &str = "unknown engine";
 const DRAW_CP_LIMIT: i32 = 30;
 /// Side length of the result popup's symbol, in px.
 const RESULT_SYMBOL_PX: f32 = 160.0;
-/// Font size of the text fallback when an outcome has no traced symbol.
-const RESULT_TEXT_PX: f32 = 28.0;
 /// Content width of the setup popup, in px.
 const SETUP_POPUP_PX: f32 = 340.0;
 /// Font size of the time-control choices in the setup popup.
@@ -124,28 +126,142 @@ const POPUP_GAP: f32 = 12.0;
 const KING_TILE_PX: f32 = 96.0;
 /// Inset keeping the king art off its tile's border, in px.
 const KING_TILE_INSET: f32 = 8.0;
-/// Toolbar strip height matches the SVG icon buttons exactly.
-const TOOLBAR_PX: f32 = style::ICON_BUTTON_PX;
 /// Gap between the two clock tiles and before them after the icons, px.
-const CLOCK_GAP: f32 = 8.0;
+const CLOCK_GAP_PX: f32 = 8.0;
 /// The board size the window hugs: the 96-px square cap, all 8 ranks.
 const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
-/// Auto-fit guard: stop trying to snug the window after this many
-/// frames even if the window manager ignores InnerSize commands.
-const WINDOW_FIT_MAX_ATTEMPTS: u32 = 10;
+/// Ignore sub-point differences from viewport rounding and panel layout.
+const WINDOW_SIZE_TOLERANCE_PX: f32 = 1.0;
+/// Persist only geometry that the config schema can safely restore.
+const MIN_SAVED_WINDOW_SCALE: f32 = 0.5;
+const MAX_SAVED_WINDOW_SCALE: f32 = 1.5;
+const MAX_SAVED_WINDOW_POSITION: f32 = 1_000_000.0;
 
-/// Desired inner window size preserving the measured frame/panel chrome
-/// around a square target board. The available area is per-axis: toolbar
-/// height and horizontal margins are not interchangeable.
-fn fitted_window_size(inner: Vec2, board_available: Vec2) -> Vec2 {
-    Vec2::splat(BOARD_TARGET_PX) + inner - board_available
+/// Baseline layout dimensions plus the real panel/window insets measured
+/// around the board area.
+fn measured_layout_metrics(
+    viewport: Vec2,
+    board_available: Vec2,
+    toolbar_height: f32,
+) -> LayoutMetrics {
+    LayoutMetrics {
+        board_extent: BOARD_TARGET_PX,
+        toolbar_height: style::ICON_BUTTON_PX,
+        horizontal_inset: (viewport.x - board_available.x).max(0.0),
+        vertical_inset: (viewport.y - board_available.y - toolbar_height).max(0.0),
+    }
 }
-/// Font size of one clock readout.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewportObservation {
+    Unchanged,
+    FitAcknowledged,
+    IndependentResize,
+}
+
+/// Retain a fit request while the viewport is stationary, acknowledge it
+/// when the observed size reaches its target, and discard it after any
+/// unrelated viewport change.
+fn observe_viewport_size(
+    pending_fit_size: &mut Option<Vec2>,
+    previous_viewport_size: &mut Option<Vec2>,
+    viewport_size: Vec2,
+) -> ViewportObservation {
+    let changed = previous_viewport_size.is_some_and(|previous| {
+        (viewport_size - previous).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX
+    });
+    let acknowledged = pending_fit_size.is_some_and(|requested| {
+        (viewport_size - requested).abs().max_elem() <= WINDOW_SIZE_TOLERANCE_PX
+    });
+
+    if acknowledged || changed {
+        *pending_fit_size = None;
+    }
+    *previous_viewport_size = Some(viewport_size);
+
+    if acknowledged {
+        ViewportObservation::FitAcknowledged
+    } else if changed {
+        ViewportObservation::IndependentResize
+    } else {
+        ViewportObservation::Unchanged
+    }
+}
+
+/// Read a restorable window state from egui's monitor-space logical points.
+/// Both rectangles are required: without the content size there is no
+/// confirmed live geometry, and without the outer rect the saved position
+/// would not match the coordinate used during startup restoration.
+fn capture_window_state(
+    viewport: &egui::ViewportInfo,
+    scale: f32,
+) -> Option<config::WindowState> {
+    let inner_rect = viewport.inner_rect?;
+    let outer_rect = viewport.outer_rect?;
+    let size = inner_rect.size();
+    if !size.x.is_finite()
+        || !size.y.is_finite()
+        || size.x <= 0.0
+        || size.y <= 0.0
+        || !scale.is_finite()
+        || !(MIN_SAVED_WINDOW_SCALE..=MAX_SAVED_WINDOW_SCALE).contains(&scale)
+    {
+        return None;
+    }
+
+    let position = [outer_rect.min.x, outer_rect.min.y];
+    if position.iter().any(|coordinate| {
+        !coordinate.is_finite() || coordinate.abs() > MAX_SAVED_WINDOW_POSITION
+    }) {
+        return None;
+    }
+
+    Some(config::WindowState {
+        scale,
+        outer_position: [position[0].round() as i32, position[1].round() as i32],
+    })
+}
+
+/// Keep the latest valid geometry; transiently missing viewport information
+/// must not erase a state captured in an earlier frame.
+fn update_window_state(
+    latest: &mut Option<config::WindowState>,
+    viewport: &egui::ViewportInfo,
+    scale: f32,
+) {
+    if let Some(state) = capture_window_state(viewport, scale) {
+        *latest = Some(state);
+    }
+}
+
+/// Avoid touching config.toml at all if no valid live geometry was observed.
+fn persist_captured_window_state(
+    path: &std::path::Path,
+    state: Option<config::WindowState>,
+) -> Result<(), ConfigError> {
+    if let Some(state) = state {
+        config::save_window_state(path, state)?;
+    }
+    Ok(())
+}
+/// Font size of one clock readout at the baseline layout scale.
 const CLOCK_TEXT_PX: f32 = 20.0;
 /// Fixed minimum width of one clock tile, so digits never jitter it.
-const CLOCK_TILE_PX: f32 = 88.0;
+const CLOCK_TILE_WIDTH_PX: f32 = 88.0;
 /// Clock tile height, 4px shorter than the toolbar icons.
 const CLOCK_TILE_HEIGHT_PX: f32 = style::ICON_BUTTON_PX - 4.0;
+
+fn clock_tile_size(scale: f32) -> Vec2 {
+    Vec2::new(CLOCK_TILE_WIDTH_PX * scale, CLOCK_TILE_HEIGHT_PX * scale)
+}
+
+fn clock_gap(scale: f32) -> f32 {
+    CLOCK_GAP_PX * scale
+}
+
+fn clock_font_size(scale: f32) -> f32 {
+    CLOCK_TEXT_PX * scale
+}
 
 // ---------------------------------------------------------------------------
 // Boot: paths, config + ratings load, handoff to the window
@@ -374,42 +490,69 @@ fn flag_outcome(position: &Chess, flagged: Color) -> GameOutcome {
     GameOutcome::timeout(position, flagged)
 }
 
-/// Which registry result SVG an outcome shows in the result popup.
+/// Which registry result SVG an outcome shows from the player's perspective.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultKind {
-    /// The checkmate crown.
-    Mate,
-    /// The stalemate symbol.
+    /// The gold clock, for a win on time.
+    TimeoutWin,
+    /// The red clock, for a loss on time.
+    TimeoutLoss,
+    /// The scales, for stalemate.
     Stalemate,
-    /// The timeout clock.
-    Timeout,
+    /// The handshake, for a draw by agreement.
+    Agreement,
+    /// The half-and-half plaque, for every other draw reason.
+    OtherDraw,
+    /// The gold crown, for a checkmate win or engine resignation.
+    MateWin,
+    /// The tilted red crown, for a checkmate loss.
+    MateLoss,
+    /// The white flag, for a player resignation.
+    ResignationLoss,
 }
 
-/// The result symbol matching an outcome, or `None` for the outcomes
-/// with no traced SVG (resignation, material, repetition, 50-move,
-/// agreed, abandoned) — those fall back to the text headline.
-pub fn result_symbol_kind(outcome: GameOutcome) -> Option<ResultKind> {
+/// The result symbol matching an outcome from the player's perspective.
+/// Abandoned games have no result popup and therefore no symbol.
+pub fn result_symbol_kind(outcome: GameOutcome, player_color: Color) -> Option<ResultKind> {
     match outcome {
         GameOutcome::Win {
+            winner,
             reason: WinReason::Mate,
-            ..
-        } => Some(ResultKind::Mate),
+        } => Some(if winner == player_color {
+            ResultKind::MateWin
+        } else {
+            ResultKind::MateLoss
+        }),
+        GameOutcome::Win {
+            winner,
+            reason: WinReason::Timeout,
+        } => Some(if winner == player_color {
+            ResultKind::TimeoutWin
+        } else {
+            ResultKind::TimeoutLoss
+        }),
+        GameOutcome::Win {
+            winner,
+            reason: WinReason::Resignation,
+        } => Some(if winner == player_color {
+            // An engine resignation has no distinct asset; use the crown.
+            ResultKind::MateWin
+        } else {
+            ResultKind::ResignationLoss
+        }),
         GameOutcome::Draw {
             reason: DrawReason::Stalemate,
         } => Some(ResultKind::Stalemate),
-        GameOutcome::Win {
-            reason: WinReason::Timeout,
-            ..
-        }
-        | GameOutcome::Draw {
-            reason: DrawReason::TimeoutInsufficientMaterial,
-        } => Some(ResultKind::Timeout),
-        _ => None,
+        GameOutcome::Draw {
+            reason: DrawReason::Agreed,
+        } => Some(ResultKind::Agreement),
+        GameOutcome::Draw { .. } => Some(ResultKind::OtherDraw),
+        GameOutcome::Abandoned => None,
     }
 }
 
 /// The result popup's text line for an outcome, from the player's
-/// perspective (also the fallback for outcomes without an SVG).
+/// perspective.
 pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
     match outcome {
         GameOutcome::Abandoned => "game abandoned".to_owned(),
@@ -441,9 +584,14 @@ pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
 /// The registry SVG of one result symbol.
 fn result_symbol(kind: ResultKind) -> Image<'static> {
     match kind {
-        ResultKind::Mate => pieces::result_mate(),
+        ResultKind::TimeoutWin => pieces::result_timeout_win(),
+        ResultKind::TimeoutLoss => pieces::result_timeout(),
         ResultKind::Stalemate => pieces::result_stalemate(),
-        ResultKind::Timeout => pieces::result_timeout(),
+        ResultKind::Agreement => pieces::result_agreement(),
+        ResultKind::OtherDraw => pieces::result_other_draw(),
+        ResultKind::MateWin => pieces::result_mate(),
+        ResultKind::MateLoss => pieces::result_mate_loss(),
+        ResultKind::ResignationLoss => pieces::result_resignation(),
     }
 }
 
@@ -573,6 +721,24 @@ impl ResultPopup {
             player_color: report.player_color,
             persistence_note: report.persistence_note.clone(),
         }
+    }
+}
+
+/// The one icon and headline rendered for a result popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResultPresentation {
+    symbol: ResultKind,
+    headline: String,
+}
+
+/// Build presentation data for completed games. Abandoned games never
+/// open this popup, so every valid popup must have a result symbol.
+fn result_presentation(popup: &ResultPopup) -> ResultPresentation {
+    let symbol = result_symbol_kind(popup.outcome, popup.player_color)
+        .expect("abandoned games do not open the result popup");
+    ResultPresentation {
+        symbol,
+        headline: outcome_headline(popup.outcome, popup.player_color),
     }
 }
 
@@ -1290,13 +1456,17 @@ pub struct GuiApp {
     /// Last frame's egui input time (seconds since app start) — the
     /// source of the clock-ticking deltas in `logic`.
     last_tick: Option<f64>,
-    /// Whether the window has been auto-fitted to hug the board (the
-    /// one-shot InnerSize exchange measured against each frame's chrome).
-    window_fitted: bool,
-    /// Frames spent trying to snug the window; capped by
-    /// [`WINDOW_FIT_MAX_ATTEMPTS`] against window managers that ignore
-    /// resize commands.
-    fit_attempts: u32,
+    /// Per-axis content insets measured from the preceding UI frame.
+    content_insets: Option<Vec2>,
+    /// Last viewport size requested while a soft fit is settling. This
+    /// suppresses duplicate commands until the native size catches up.
+    pending_fit_size: Option<Vec2>,
+    /// Most recently observed viewport size; distinguishes a delayed fit
+    /// response from a user resize that supersedes the pending target.
+    last_viewport_size: Option<Vec2>,
+    /// Latest valid live viewport geometry, cached because `on_exit` has no
+    /// egui context from which to query the window.
+    latest_window_state: Option<config::WindowState>,
     /// The in-flight worker-thread game start, if the Play button was
     /// just clicked; drained in `logic`, one result per channel.
     start: Option<Receiver<Result<GameSession, EngineError>>>,
@@ -1323,8 +1493,10 @@ impl GuiApp {
             ratings,
             flow: Flow::new(bounds),
             last_tick: None,
-            window_fitted: false,
-            fit_attempts: 0,
+            content_insets: None,
+            pending_fit_size: None,
+            last_viewport_size: None,
+            latest_window_state: None,
             start: None,
         }
     }
@@ -1487,14 +1659,32 @@ impl eframe::App for GuiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let viewport = ui.ctx().input(|input| input.viewport().clone());
+        let viewport_size = viewport
+            .inner_rect
+            .map(|rect| rect.size())
+            .unwrap_or_else(|| ui.available_size());
+        let layout_scale = self.content_insets.map_or(1.0, |insets| {
+            layout::responsive_layout(
+                viewport_size.x,
+                viewport_size.y,
+                LayoutMetrics {
+                    board_extent: BOARD_TARGET_PX,
+                    toolbar_height: style::ICON_BUTTON_PX,
+                    horizontal_inset: insets.x,
+                    vertical_inset: insets.y,
+                },
+            )
+            .scale
+        });
         // The toolbar strip at the top of the window, constant height in
         // every state so the board never resizes between screens; the
         // board fills everything below it. Icons per screen; while
         // playing, the minimal clock readout rides the same row, right
         // of the icons.
         let mut toolbar: Option<ToolbarAction> = None;
-        egui::Panel::top("toolbar")
-            .exact_size(TOOLBAR_PX)
+        let toolbar_panel = egui::Panel::top("toolbar")
+            .exact_size(style::icon_button_size(layout_scale))
             .frame(
                 Frame::new()
                     .fill(style::BOARD_DARK)
@@ -1503,48 +1693,55 @@ impl eframe::App for GuiApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    toolbar = toolbar_row_ui(ui, &self.flow.screen);
+                    toolbar = toolbar_row_ui(ui, &self.flow.screen, layout_scale);
                     if let Screen::Playing(session) = &self.flow.screen {
-                        if session.pending_premove.is_some() {
-                            ui.label(
-                                RichText::new("Premove queued")
-                                    .color(Color32::from_rgb(90, 175, 255)),
-                            );
-                        }
-                        let clock_group_width =
-                            2.0 * CLOCK_TILE_PX + CLOCK_GAP + ui.spacing().item_spacing.x;
+                        let clock_group_width = 2.0 * clock_tile_size(layout_scale).x
+                            + clock_gap(layout_scale)
+                            + ui.spacing().item_spacing.x;
                         ui.add_space((ui.available_width() - clock_group_width).max(0.0));
-                        clock_readout_ui(ui, session);
+                        clock_readout_ui(ui, session, layout_scale);
                     }
                 });
             });
+        let toolbar_height = toolbar_panel.response.rect.height();
 
-        // The board — CentralPanel goes last. Keep its available size
-        // for the window auto-fit: horizontal and vertical chrome differ
-        // because the toolbar sits above the board.
+        // The board — CentralPanel goes last. Keep its available size for
+        // responsive scaling and viewport content fitting.
         let mut board_action = BoardAction::None;
-        let mut board_pts: f32 = 0.0;
         let mut board_available = Vec2::ZERO;
         egui::CentralPanel::default().show(ui, |ui| {
             board_available = ui.available_size();
-            board_pts = board::board_side(board_available);
+            let max_square = board::MAX_SQUARE_PX * layout_scale;
             match &mut self.flow.screen {
                 Screen::Start => {
-                    board::show_position(ui, &Chess::default(), None, Orientation::White);
+                    board::show_position_with_max_square(
+                        ui,
+                        &Chess::default(),
+                        None,
+                        Orientation::White,
+                        max_square,
+                    );
                 }
                 Screen::Playing(session) => {
-                    board_action = board::show(
+                    board_action = board::show_with_max_square(
                         ui,
                         &session.game,
                         session.player_color,
                         session.orientation,
                         session.live() && session.game.turn() != session.player_color,
                         session.pending_premove,
+                        max_square,
                     );
                 }
                 Screen::Review(review) => {
                     let (position, last_move) = review.viewed_position();
-                    board::show_position(ui, &position, last_move, review.orientation);
+                    board::show_position_with_max_square(
+                        ui,
+                        &position,
+                        last_move,
+                        review.orientation,
+                        max_square,
+                    );
                 }
             }
         });
@@ -1586,26 +1783,32 @@ impl eframe::App for GuiApp {
         // appears the same frame with the game already saved.
         self.close_ended_game();
 
-        // Auto-fit, one-shot: snug the window so the board renders at
-        // its 96-px cap with no surrounding slack. Chrome is whatever the
-        // window spent on strip + panel margins this frame; the target
-        // adds that same chrome to the board target. Stops once settled
-        // or after WINDOW_FIT_MAX_ATTEMPTS unheeded resize requests.
-        if !self.window_fitted
-            && self.fit_attempts <= WINDOW_FIT_MAX_ATTEMPTS
-            && let Some(inner) = ui.ctx().input(|i| i.viewport().inner_rect)
-        {
-            let desired = fitted_window_size(inner.size(), board_available);
-            let settled = board_pts > 0.0 && (inner.size() - desired).abs().max_elem() <= 0.5;
-            if settled {
-                self.window_fitted = true;
-                log::debug!("window fit settled at {desired:?}");
-            } else if board_pts > 0.0 {
-                self.fit_attempts += 1;
-                log::debug!("window fit attempt {} -> {desired:?}", self.fit_attempts);
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(desired));
-            }
+        // Recompute from the actual space this frame: horizontal panel
+        // margins and vertical toolbar/panel margins are measured separately.
+        let metrics = measured_layout_metrics(viewport_size, board_available, toolbar_height);
+        self.content_insets = Some(Vec2::new(
+            metrics.horizontal_inset,
+            metrics.vertical_inset,
+        ));
+        let fit = layout::responsive_layout(viewport_size.x, viewport_size.y, metrics);
+        let desired = Vec2::new(fit.target_width, fit.target_height);
+        update_window_state(&mut self.latest_window_state, &viewport, fit.scale);
+
+        observe_viewport_size(
+            &mut self.pending_fit_size,
+            &mut self.last_viewport_size,
+            viewport_size,
+        );
+        let needs_correction =
+            (viewport_size - desired).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX;
+        let request_is_new = self.pending_fit_size.is_none_or(|requested| {
+            (desired - requested).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX
+        });
+        if needs_correction && request_is_new {
+            log::debug!("window content fit -> {desired:?} at scale {}", fit.scale);
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(desired));
+            self.pending_fit_size = Some(desired);
         }
 
         // Popups last, above everything. The modal's backdrop dims the
@@ -1637,6 +1840,11 @@ impl eframe::App for GuiApp {
         // popup is already persisted — closing with it open loses
         // nothing.
         self.close_ended_game();
+        if let Err(error) =
+            persist_captured_window_state(&self.paths.config_file, self.latest_window_state)
+        {
+            eprintln!("guzgan: the window state could not be saved: {error}");
+        }
         let screen = std::mem::replace(&mut self.flow.screen, Screen::Start);
         if let Screen::Playing(session) = screen
             && session.outcome.is_none()
@@ -1706,12 +1914,12 @@ enum PopupClick {
 /// per [`action_available`] — the registry SVGs as the button faces
 /// (they carry their own tactile tile art, so the button itself stays
 /// transparent), a tooltip per icon.
-fn toolbar_row_ui(ui: &mut Ui, screen: &Screen) -> Option<ToolbarAction> {
+fn toolbar_row_ui(ui: &mut Ui, screen: &Screen, scale: f32) -> Option<ToolbarAction> {
     let mut clicked = None;
     for action in toolbar_offers(screen) {
         let tooltip = action.tooltip();
         let widget = icon_image(*action)
-            .fit_to_exact_size(Vec2::splat(style::ICON_BUTTON_PX))
+            .fit_to_exact_size(Vec2::splat(style::icon_button_size(scale)))
             .sense(Sense::click())
             .alt_text(tooltip);
         let enabled = action_available(*action, screen);
@@ -1739,24 +1947,21 @@ fn icon_image(action: ToolbarAction) -> Image<'static> {
 /// player's clock first, the running side subtly highlighted (an accent
 /// tile with strong ink; the resting side stays plain and weak).
 /// Nothing else — no names, no ratings.
-fn clock_readout_ui(ui: &mut Ui, session: &GameSession) {
+fn clock_readout_ui(ui: &mut Ui, session: &GameSession, scale: f32) {
     let (bottom, top) = clock_order(session.orientation);
     // Called inside the toolbar's already-centered horizontal layout.
     // Do not add a nested `ui.horizontal`: its default interact-height
     // is shorter than the 52px clock tiles and top-offsets the row.
-    clock_tile(ui, session, bottom);
-    ui.add_space(CLOCK_GAP);
-    clock_tile(ui, session, top);
+    clock_tile(ui, session, bottom, scale);
+    ui.add_space(clock_gap(scale));
+    clock_tile(ui, session, top, scale);
 }
 
 /// One side's remaining time as a small fixed-width tile — the active
 /// side's is accent-filled with strong ink, the resting side's plain.
-fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color) {
+fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color, scale: f32) {
     let running = session.outcome.is_none() && session.clock.active() == color;
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(CLOCK_TILE_PX, CLOCK_TILE_HEIGHT_PX),
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(clock_tile_size(scale), Sense::hover());
     let (fill, stroke, text) = if running {
         (
             style::ACCENT,
@@ -1787,7 +1992,7 @@ fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color) {
         |ui| {
             ui.label(
                 RichText::new(clock_display(&session.clock.remaining(color)))
-                    .font(style::clock_font_id(CLOCK_TEXT_PX))
+                    .font(style::clock_font_id(clock_font_size(scale)))
                     .color(text),
             );
         },
@@ -1925,9 +2130,8 @@ fn king_tile(ui: &mut Ui, color: Color, selected: bool) -> egui::Response {
     response.on_hover_text(color_name(color))
 }
 
-/// The Result popup over the final position: the matching symbol (or
-/// the text headline for outcomes without one), the short headline, any
-/// persistence note, and the one OK button that dismisses it.
+/// The Result popup over the final position: one matching symbol and
+/// headline, any persistence note, and the one OK button that dismisses it.
 fn result_popup_ui(ui: &mut Ui, popup: &ResultPopup) -> bool {
     let mut ok = false;
     egui::Modal::new(egui::Id::unique("guzgan-result"))
@@ -1935,22 +2139,14 @@ fn result_popup_ui(ui: &mut Ui, popup: &ResultPopup) -> bool {
         .show(ui.ctx(), |ui| {
             ui.set_min_width(RESULT_POPUP_PX);
             ui.vertical_centered(|ui| {
-                let headline = outcome_headline(popup.outcome, popup.player_color);
-                match result_symbol_kind(popup.outcome) {
-                    Some(kind) => {
-                        ui.add(
-                            result_symbol(kind)
-                                .fit_to_exact_size(Vec2::splat(RESULT_SYMBOL_PX))
-                                .alt_text(&headline),
-                        );
-                    }
-                    // Outcomes without a traced SVG fall back to text.
-                    None => {
-                        ui.label(RichText::new(headline.clone()).size(RESULT_TEXT_PX).strong());
-                    }
-                }
+                let presentation = result_presentation(popup);
+                ui.add(
+                    result_symbol(presentation.symbol)
+                        .fit_to_exact_size(Vec2::splat(RESULT_SYMBOL_PX))
+                        .alt_text(&presentation.headline),
+                );
                 ui.add_space(POPUP_GAP);
-                ui.label(headline);
+                ui.label(&presentation.headline);
                 if let Some(note) = popup.persistence_note.as_deref() {
                     ui.add_space(POPUP_GAP);
                     ui.label(RichText::new(note).color(Color32::RED));
@@ -1984,15 +2180,127 @@ mod tests {
     const EVENT_WAIT: Duration = Duration::from_secs(10);
 
     #[test]
-    fn fitted_window_size_preserves_different_horizontal_and_vertical_chrome() {
+    fn measured_layout_metrics_keep_horizontal_and_vertical_insets_distinct() {
         // Arrange — an initial 1000x700 window whose central board area is
-        // 984x608 after horizontal margins and the top toolbar.
-        let inner = Vec2::new(1000.0, 700.0);
+        // 984x608 after a 52px toolbar and panel margins.
+        let viewport = Vec2::new(1000.0, 700.0);
         let board_available = Vec2::new(984.0, 608.0);
-        // Act — fit a 768px board and retain the actual per-axis chrome.
-        let fitted = fitted_window_size(inner, board_available);
-        // Assert — 16px horizontal frame, 92px vertical toolbar+frame.
-        assert_eq!(fitted, Vec2::new(784.0, 860.0));
+        // Act — measure the actual non-content insets independently.
+        let metrics = measured_layout_metrics(viewport, board_available, 52.0);
+        // Assert — 16px horizontal margins and 40px outside the toolbar.
+        assert_eq!(metrics.horizontal_inset, 16.0);
+        assert_eq!(metrics.vertical_inset, 40.0);
+        assert_eq!(metrics.toolbar_height, 52.0);
+    }
+
+    #[test]
+    fn independent_manual_resize_discards_stale_fit_target() {
+        let pending_target = Vec2::new(900.0, 900.0);
+        let original_viewport = Vec2::new(784.0, 860.0);
+        let manually_resized_viewport = Vec2::new(640.0, 720.0);
+        let mut pending = Some(pending_target);
+        let mut previous = Some(original_viewport);
+
+        assert_eq!(
+            observe_viewport_size(&mut pending, &mut previous, original_viewport),
+            ViewportObservation::Unchanged
+        );
+        assert_eq!(pending, Some(pending_target));
+
+        assert_eq!(
+            observe_viewport_size(&mut pending, &mut previous, manually_resized_viewport),
+            ViewportObservation::IndependentResize
+        );
+        assert_eq!(pending, None);
+        assert_eq!(previous, Some(manually_resized_viewport));
+    }
+
+    #[test]
+    fn viewport_reaching_pending_fit_target_acknowledges_the_request() {
+        let requested_target = Vec2::new(720.0, 790.0);
+        let observed_target = Vec2::new(720.5, 789.5);
+        let mut pending = Some(requested_target);
+        let mut previous = Some(Vec2::new(784.0, 860.0));
+
+        assert_eq!(
+            observe_viewport_size(&mut pending, &mut previous, observed_target),
+            ViewportObservation::FitAcknowledged
+        );
+        assert_eq!(pending, None);
+        assert_eq!(previous, Some(observed_target));
+    }
+
+    #[test]
+    fn viewport_geometry_updates_the_latest_window_state_in_logical_points() {
+        let viewport = egui::ViewportInfo {
+            inner_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::new(0.0, 0.0),
+                Vec2::new(784.0, 860.0),
+            )),
+            outer_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::new(-120.6, 33.6),
+                Vec2::new(800.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let mut latest = None;
+
+        update_window_state(&mut latest, &viewport, 1.25);
+
+        assert_eq!(
+            latest,
+            Some(config::WindowState {
+                scale: 1.25,
+                outer_position: [-121, 34],
+            })
+        );
+    }
+
+    #[test]
+    fn unavailable_viewport_geometry_keeps_the_last_state_and_config_unchanged() {
+        let previous = config::WindowState {
+            scale: 0.8,
+            outer_position: [-640, 120],
+        };
+        let mut latest = Some(previous);
+        update_window_state(&mut latest, &egui::ViewportInfo::default(), 1.0);
+        assert_eq!(latest, Some(previous));
+
+        let dir = TempDir::new("window-no-geometry");
+        let path = dir.paths().config_file;
+        let original = "# Keep the existing file intact.\nengine_command = \"stockfish\"\n";
+        fs::write(&path, original).expect("seed config");
+
+        persist_captured_window_state(&path, None).expect("missing geometry is a no-op");
+
+        assert_eq!(fs::read_to_string(path).expect("read unchanged config"), original);
+    }
+
+    #[test]
+    fn captured_window_state_is_persisted_through_the_config_helper() {
+        let dir = TempDir::new("window-captured-state");
+        let path = dir.paths().config_file;
+        fs::write(&path, "engine_command = \"stockfish\"\n").expect("seed config");
+        let state = config::WindowState {
+            scale: 1.25,
+            outer_position: [-121, 34],
+        };
+
+        persist_captured_window_state(&path, Some(state)).expect("captured geometry is saved");
+
+        let saved = config::load_config(&path).expect("saved config remains valid");
+        assert_eq!(saved.window, Some(state));
+    }
+
+    #[test]
+    fn clock_metrics_preserve_baseline_and_scale_together() {
+        assert_eq!(clock_tile_size(1.0), Vec2::new(88.0, 48.0));
+        assert_eq!(clock_gap(1.0), 8.0);
+        assert_eq!(clock_font_size(1.0), 20.0);
+
+        assert_eq!(clock_tile_size(0.5), Vec2::new(44.0, 24.0));
+        assert_eq!(clock_gap(0.5), 4.0);
+        assert_eq!(clock_font_size(0.5), 10.0);
     }
 
     /// Unique temp directory per test, removed on drop even when an
@@ -2322,62 +2630,223 @@ mod tests {
     }
 
     #[test]
-    fn result_symbols_match_the_traced_set_and_fall_back_to_text() {
-        // Act + Assert — the three traced outcomes show their SVG...
-        assert_eq!(
-            result_symbol_kind(GameOutcome::Win {
-                winner: Color::White,
-                reason: WinReason::Mate,
-            }),
-            Some(ResultKind::Mate)
-        );
-        assert_eq!(
-            result_symbol_kind(GameOutcome::Win {
-                winner: Color::Black,
-                reason: WinReason::Mate,
-            }),
-            Some(ResultKind::Mate)
-        );
-        assert_eq!(
-            result_symbol_kind(GameOutcome::Draw {
-                reason: DrawReason::Stalemate,
-            }),
-            Some(ResultKind::Stalemate)
-        );
-        assert_eq!(
-            result_symbol_kind(GameOutcome::Win {
-                winner: Color::White,
-                reason: WinReason::Timeout,
-            }),
-            Some(ResultKind::Timeout)
-        );
-        assert_eq!(
-            result_symbol_kind(GameOutcome::Draw {
-                reason: DrawReason::TimeoutInsufficientMaterial,
-            }),
-            Some(ResultKind::Timeout)
-        );
-        // ...every other outcome stays text.
-        for outcome in [
-            GameOutcome::Win {
-                winner: Color::White,
+    fn timeout_and_checkmate_symbols_follow_the_players_perspective() {
+        for player_color in [Color::White, Color::Black] {
+            let opponent = player_color.other();
+            for (reason, win_symbol, loss_symbol) in [
+                (
+                    WinReason::Timeout,
+                    ResultKind::TimeoutWin,
+                    ResultKind::TimeoutLoss,
+                ),
+                (WinReason::Mate, ResultKind::MateWin, ResultKind::MateLoss),
+            ] {
+                assert_eq!(
+                    result_symbol_kind(
+                        GameOutcome::Win {
+                            winner: player_color,
+                            reason,
+                        },
+                        player_color,
+                    ),
+                    Some(win_symbol),
+                    "{player_color:?} winning {reason:?}"
+                );
+                assert_eq!(
+                    result_symbol_kind(
+                        GameOutcome::Win {
+                            winner: opponent,
+                            reason,
+                        },
+                        player_color,
+                    ),
+                    Some(loss_symbol),
+                    "{player_color:?} losing {reason:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn draw_reasons_use_their_dedicated_symbols_from_either_perspective() {
+        for player_color in [Color::White, Color::Black] {
+            for (reason, symbol) in [
+                (DrawReason::Stalemate, ResultKind::Stalemate),
+                (DrawReason::Agreed, ResultKind::Agreement),
+                (
+                    DrawReason::InsufficientMaterial,
+                    ResultKind::OtherDraw,
+                ),
+                (
+                    DrawReason::ThreefoldRepetition,
+                    ResultKind::OtherDraw,
+                ),
+                (DrawReason::FiftyMoveRule, ResultKind::OtherDraw),
+                (
+                    DrawReason::TimeoutInsufficientMaterial,
+                    ResultKind::OtherDraw,
+                ),
+            ] {
+                assert_eq!(
+                    result_symbol_kind(GameOutcome::Draw { reason }, player_color),
+                    Some(symbol),
+                    "{player_color:?} draw {reason:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resignation_uses_the_win_crown_or_player_loss_flag() {
+        for player_color in [Color::White, Color::Black] {
+            let engine_resignation = GameOutcome::Win {
+                winner: player_color,
                 reason: WinReason::Resignation,
-            },
-            GameOutcome::Draw {
-                reason: DrawReason::InsufficientMaterial,
-            },
-            GameOutcome::Draw {
-                reason: DrawReason::ThreefoldRepetition,
-            },
-            GameOutcome::Draw {
-                reason: DrawReason::FiftyMoveRule,
-            },
-            GameOutcome::Draw {
-                reason: DrawReason::Agreed,
-            },
-            GameOutcome::Abandoned,
-        ] {
-            assert_eq!(result_symbol_kind(outcome), None, "{outcome:?}");
+            };
+            let checkmate_win = GameOutcome::Win {
+                winner: player_color,
+                reason: WinReason::Mate,
+            };
+            assert_eq!(
+                result_symbol_kind(engine_resignation, player_color),
+                result_symbol_kind(checkmate_win, player_color),
+                "an engine resignation uses the winning checkmate crown"
+            );
+            assert_eq!(
+                result_symbol_kind(
+                    GameOutcome::Win {
+                        winner: player_color.other(),
+                        reason: WinReason::Resignation,
+                    },
+                    player_color,
+                ),
+                Some(ResultKind::ResignationLoss),
+                "a player resignation uses the white flag"
+            );
+        }
+    }
+
+    #[test]
+    fn abandoned_games_have_no_result_symbol() {
+        for player_color in [Color::White, Color::Black] {
+            assert_eq!(result_symbol_kind(GameOutcome::Abandoned, player_color), None);
+        }
+    }
+
+    #[test]
+    fn result_presentation_pairs_one_headline_with_each_outcome_symbol() {
+        for player in [Color::White, Color::Black] {
+            let cases = [
+                (
+                    GameOutcome::Win {
+                        winner: player,
+                        reason: WinReason::Timeout,
+                    },
+                    ResultKind::TimeoutWin,
+                    "you won on time",
+                ),
+                (
+                    GameOutcome::Win {
+                        winner: player.other(),
+                        reason: WinReason::Timeout,
+                    },
+                    ResultKind::TimeoutLoss,
+                    "you lost on time",
+                ),
+                (
+                    GameOutcome::Win {
+                        winner: player,
+                        reason: WinReason::Mate,
+                    },
+                    ResultKind::MateWin,
+                    "you won by checkmate",
+                ),
+                (
+                    GameOutcome::Win {
+                        winner: player.other(),
+                        reason: WinReason::Mate,
+                    },
+                    ResultKind::MateLoss,
+                    "you lost by checkmate",
+                ),
+                (
+                    GameOutcome::Win {
+                        winner: player,
+                        reason: WinReason::Resignation,
+                    },
+                    ResultKind::MateWin,
+                    "you won by resignation",
+                ),
+                (
+                    GameOutcome::Win {
+                        winner: player.other(),
+                        reason: WinReason::Resignation,
+                    },
+                    ResultKind::ResignationLoss,
+                    "you lost by resignation",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::Stalemate,
+                    },
+                    ResultKind::Stalemate,
+                    "drawn by stalemate",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::Agreed,
+                    },
+                    ResultKind::Agreement,
+                    "drawn by agreement",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::InsufficientMaterial,
+                    },
+                    ResultKind::OtherDraw,
+                    "drawn by insufficient material",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::ThreefoldRepetition,
+                    },
+                    ResultKind::OtherDraw,
+                    "drawn by threefold repetition",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::FiftyMoveRule,
+                    },
+                    ResultKind::OtherDraw,
+                    "drawn by the fifty-move rule",
+                ),
+                (
+                    GameOutcome::Draw {
+                        reason: DrawReason::TimeoutInsufficientMaterial,
+                    },
+                    ResultKind::OtherDraw,
+                    "drawn on time against insufficient material",
+                ),
+            ];
+
+            for (outcome, symbol, headline) in cases {
+                let popup = ResultPopup {
+                    outcome,
+                    player_color: player,
+                    persistence_note: None,
+                };
+
+                // ResultPresentation intentionally carries a single
+                // headline alongside the symbol rendered by the popup.
+                assert_eq!(
+                    result_presentation(&popup),
+                    ResultPresentation {
+                        symbol,
+                        headline: headline.to_owned(),
+                    },
+                    "{player:?} {outcome:?}"
+                );
+            }
         }
     }
 

@@ -44,6 +44,11 @@ const GAMES_DIR: &str = "games";
 /// Rating persistence file name (inside the CACHE dir — regenerated
 /// state, not configuration).
 const RATING_FILE: &str = "rating.json";
+/// Persisted scale must match the responsive layout's supported range.
+const MIN_WINDOW_SCALE: f32 = 0.5;
+const MAX_WINDOW_SCALE: f32 = 1.5;
+/// Keep persisted logical-point positions within a generous but finite range.
+const MAX_WINDOW_POSITION: i32 = 1_000_000;
 
 /// The default config file, written verbatim on first run. The comments are
 /// part of the file: they document every option for the user, which is the
@@ -86,7 +91,7 @@ pub struct EngineOption {
 }
 
 /// Parsed contents of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Engine executable: a path or a bare name resolved via `$PATH`.
     /// Required; an empty command could never spawn an engine, so
@@ -102,6 +107,19 @@ pub struct Config {
     /// `engine_option`, hence the rename.
     #[serde(rename = "engine_option", default)]
     pub engine_options: Vec<EngineOption>,
+    /// Optional saved window geometry. Older configs omit this section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowState>,
+}
+
+/// Last known logical scale and outer-window top-left position.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    /// Scale multiplier supported by the responsive layout.
+    pub scale: f32,
+    /// Outer-window position in logical points; negative coordinates support
+    /// displays arranged to the left of or above the primary display.
+    pub outer_position: [i32; 2],
 }
 
 /// Serde default for the optional `player_name` field.
@@ -189,6 +207,26 @@ impl Config {
                 )));
             }
         }
+        if let Some(window) = self.window {
+            if !window.scale.is_finite()
+                || !(MIN_WINDOW_SCALE..=MAX_WINDOW_SCALE).contains(&window.scale)
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "window.scale must be finite and between {MIN_WINDOW_SCALE} and \
+                     {MAX_WINDOW_SCALE}"
+                )));
+            }
+            if window
+                .outer_position
+                .iter()
+                .any(|coordinate| coordinate.unsigned_abs() > MAX_WINDOW_POSITION as u32)
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "window.outer_position coordinates must be between -{MAX_WINDOW_POSITION} \
+                     and {MAX_WINDOW_POSITION}"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -217,6 +255,7 @@ pub fn default_config() -> Config {
                 value: "Grumpy".to_owned(),
             },
         ],
+        window: None,
     }
 }
 
@@ -349,6 +388,34 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     parse_config(&text)
 }
 
+/// Persist only the saved window geometry, editing the existing TOML document
+/// so user settings, comments, and formatting outside those values survive.
+pub fn save_window_state(path: &Path, state: WindowState) -> Result<(), ConfigError> {
+    let text = fs::read_to_string(path)?;
+    let mut document = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| ConfigError::Parse(error.to_string()))?;
+
+    let window = document
+        .as_table_mut()
+        .entry("window")
+        .or_insert(toml_edit::table());
+    let Some(window) = window.as_table_mut() else {
+        return Err(ConfigError::Invalid(
+            "window must be a TOML table to save window state".to_owned(),
+        ));
+    };
+
+    window["scale"] = toml_edit::value(f64::from(state.scale));
+    let mut position = toml_edit::Array::new();
+    position.push(i64::from(state.outer_position[0]));
+    position.push(i64::from(state.outer_position[1]));
+    window["outer_position"] = toml_edit::value(position);
+
+    fs::write(path, document.to_string())?;
+    Ok(())
+}
+
 /// Write the documented default config to `path`, creating parent
 /// directories as needed (first-run behavior). Idempotent-safe: an existing
 /// file is left untouched, so a user's edited configuration is never
@@ -465,6 +532,72 @@ mod tests {
     }
 
     #[test]
+    fn missing_window_state_defaults_to_none() {
+        let config = parse_config("engine_command = \"stockfish\"\n")
+            .expect("older config without a window table remains valid");
+
+        assert_eq!(config.window, None);
+    }
+
+    #[test]
+    fn window_state_accepts_scale_and_negative_outer_position() {
+        let text = concat!(
+            "engine_command = \"stockfish\"\n",
+            "\n[window]\n",
+            "scale = 1.25\n",
+            "outer_position = [-1920, 80]\n",
+        );
+
+        let config = parse_config(text).expect("valid saved window state parses");
+
+        assert_eq!(
+            config.window,
+            Some(WindowState {
+                scale: 1.25,
+                outer_position: [-1920, 80],
+            })
+        );
+    }
+
+    #[test]
+    fn window_state_rejects_non_finite_or_out_of_range_values() {
+        for (scale, position, reason) in [
+            ("nan", "[0, 0]", "non-finite scale"),
+            ("inf", "[0, 0]", "infinite scale"),
+            ("0.49", "[0, 0]", "scale below supported range"),
+            ("1.51", "[0, 0]", "scale above supported range"),
+            ("1.0", "[1000001, 0]", "unsafe outer position"),
+            ("1.0", "[-2147483648, 0]", "minimum integer outer position"),
+        ] {
+            let text = format!(
+                "engine_command = \"stockfish\"\n\n[window]\nscale = {scale}\n\
+                 outer_position = {position}\n"
+            );
+            let error = parse_config(&text).unwrap_err();
+
+            assert!(
+                matches!(error, ConfigError::Invalid(_)),
+                "{reason} should fail semantic validation: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_state_round_trips_through_toml() {
+        let mut config = default_config();
+        config.window = Some(WindowState {
+            scale: 0.75,
+            outer_position: [-640, 120],
+        });
+
+        let text = toml::to_string(&config).expect("config serializes");
+        let reparsed = parse_config(&text).expect("serialized config parses");
+
+        assert!(text.contains("[window]"));
+        assert_eq!(reparsed, config);
+    }
+
+    #[test]
     fn parse_config_rejects_an_engine_option_with_an_empty_name() {
         // Arrange – the option list parses, but one name is empty.
         let text = "engine_command = \"stockfish\"\n\n[[engine_option]]\nname = \"\"\nvalue = \"7\"\n";
@@ -495,6 +628,7 @@ mod tests {
                     value: "true".to_owned(),
                 },
             ],
+            window: None,
         };
         // Act – serialize with the serde derives, then parse back.
         let text = toml::to_string(&config).expect("config serializes");
@@ -566,6 +700,117 @@ mod tests {
         let config = load_config(&path).expect("valid file loads");
         // Assert
         assert_eq!(config, default_config());
+    }
+
+    #[test]
+    fn save_window_state_preserves_existing_config_and_comments() {
+        let dir = TempDir::new("save-window-existing");
+        let path = dir.config_file();
+        let original = concat!(
+            "# Keep this header comment.\n",
+            "engine_command = \"my-engine\" # Keep the engine command.\n",
+            "player_name = \"Ana\"\n",
+            "unrelated = \"untouched\" # Keep unrelated settings.\n",
+            "\n[[engine_option]]\n",
+            "name = \"Hash\"\n",
+            "value = \"512\"\n",
+            "\n# Keep this window comment.\n",
+            "[window]\n",
+            "scale = 0.75\n",
+            "outer_position = [-100, 25]\n",
+            "custom = \"keep me\"\n",
+        );
+        fs::write(&path, original).expect("seed existing config");
+
+        save_window_state(
+            &path,
+            WindowState {
+                scale: 1.25,
+                outer_position: [80, -40],
+            },
+        )
+        .expect("window state is saved");
+
+        let saved = fs::read_to_string(&path).expect("read saved config");
+        assert!(saved.contains("# Keep this header comment."));
+        assert!(saved.contains("# Keep the engine command."));
+        assert!(saved.contains("# Keep unrelated settings."));
+        assert!(saved.contains("# Keep this window comment."));
+        assert!(saved.contains("engine_command = \"my-engine\""));
+        assert!(saved.contains("unrelated = \"untouched\""));
+        assert!(saved.contains("custom = \"keep me\""));
+        let config = parse_config(&saved).expect("saved config remains valid");
+        assert_eq!(config.engine_options[0].value, "512");
+        assert_eq!(
+            config.window,
+            Some(WindowState {
+                scale: 1.25,
+                outer_position: [80, -40],
+            })
+        );
+    }
+
+    #[test]
+    fn save_window_state_creates_a_missing_window_section() {
+        let dir = TempDir::new("save-window-new");
+        let path = dir.config_file();
+        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed default config");
+
+        save_window_state(
+            &path,
+            WindowState {
+                scale: 0.9,
+                outer_position: [640, 120],
+            },
+        )
+        .expect("window section is added");
+
+        let config = load_config(&path).expect("updated config remains valid");
+        assert_eq!(config.engine_command, "stockfish");
+        assert_eq!(config.engine_options, default_config().engine_options);
+        assert_eq!(
+            config.window,
+            Some(WindowState {
+                scale: 0.9,
+                outer_position: [640, 120],
+            })
+        );
+    }
+
+    #[test]
+    fn save_window_state_reports_write_errors() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("save-window-write-error");
+        let path = dir.config_file();
+        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed config");
+        let mut permissions = fs::metadata(&path)
+            .expect("config metadata")
+            .permissions();
+        #[cfg(unix)]
+        permissions.set_mode(0o400);
+        #[cfg(not(unix))]
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).expect("make config read-only");
+
+        let result = save_window_state(
+            &path,
+            WindowState {
+                scale: 1.0,
+                outer_position: [0, 0],
+            },
+        );
+
+        let mut permissions = fs::metadata(&path)
+            .expect("config metadata after failed save")
+            .permissions();
+        #[cfg(unix)]
+        permissions.set_mode(0o600);
+        #[cfg(not(unix))]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).expect("restore config permissions");
+        assert!(matches!(result, Err(ConfigError::Io(_))));
     }
 
     #[test]

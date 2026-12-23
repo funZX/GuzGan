@@ -38,6 +38,8 @@ shakmaty = "=0.30.3"
 
 # TOML config file (`~/.config/guzgan/config.toml`).
 toml = "=1.2.3"
+# Comment-preserving edits to the existing config document.
+toml_edit = "=0.25.22"
 
 # Config + rating structures; `derive` is required for both file formats.
 serde = { version = "=1.0.230", features = ["derive"] }

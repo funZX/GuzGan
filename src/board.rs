@@ -157,16 +157,45 @@ pub fn show(
     can_queue_premove: bool,
     pending_premove: Option<PremoveIntent>,
 ) -> BoardAction {
-    let mut state = load_interaction(ui, game);
-    let mut action = BoardAction::None;
-
-    match paint_board(
+    show_with_max_square(
         ui,
         game,
         player_color,
         orientation,
         can_queue_premove,
         pending_premove,
+        MAX_SQUARE_PX,
+    )
+}
+
+/// Responsive variant of [`show`], capped at `max_square_px` per square.
+///
+/// The board still shrinks to fit the available area, and always allocates
+/// equal width and height. Existing callers can keep using [`show`] to
+/// retain the original 96px square cap.
+pub fn show_with_max_square(
+    ui: &mut Ui,
+    game: &GameState,
+    player_color: Color,
+    orientation: Orientation,
+    can_queue_premove: bool,
+    pending_premove: Option<PremoveIntent>,
+    max_square_px: f32,
+) -> BoardAction {
+    let mut state = load_interaction(ui, game);
+    let mut action = BoardAction::None;
+    let premove = PremoveState {
+        can_queue: can_queue_premove,
+        pending: pending_premove,
+    };
+
+    match paint_board(
+        ui,
+        game,
+        player_color,
+        orientation,
+        premove,
+        max_square_px,
         &mut state,
     ) {
         None => {}
@@ -179,6 +208,11 @@ pub fn show(
             if can_queue_premove {
                 action = BoardAction::PremoveCancelled;
             }
+        }
+        Some(BoardRelease::PremoveCancelled) => {
+            log::debug!("right-click cancelled the queued premove");
+            state = InteractionState::Idle;
+            action = BoardAction::PremoveCancelled;
         }
         Some(BoardRelease::Drop(dropped)) => {
             if can_queue_premove {
@@ -268,9 +302,27 @@ pub fn show_position(
     last_move: Option<(Square, Square)>,
     orientation: Orientation,
 ) {
+    show_position_with_max_square(
+        ui,
+        position,
+        last_move,
+        orientation,
+        MAX_SQUARE_PX,
+    );
+}
+
+/// Responsive variant of [`show_position`], capped at `max_square_px` per
+/// square while keeping the view-only board square.
+pub fn show_position_with_max_square(
+    ui: &mut Ui,
+    position: &Chess,
+    last_move: Option<(Square, Square)>,
+    orientation: Orientation,
+    max_square_px: f32,
+) {
     let available = ui.available_size();
     let shortest = available.x.min(available.y);
-    let side = square_edge(shortest);
+    let side = square_edge(shortest, max_square_px);
     let (board, _response) = ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::hover());
 
     paint_board_background(ui, board, orientation);
@@ -303,15 +355,22 @@ fn square_at(pos: Pos2, board: Rect, orientation: Orientation) -> Option<Square>
 }
 
 /// Square edge in px for the shorter side of the available board area.
-fn square_edge(shortest_side: f32) -> f32 {
-    (shortest_side / 8.0).min(MAX_SQUARE_PX)
+fn square_edge(shortest_side: f32, max_square_px: f32) -> f32 {
+    (shortest_side / 8.0).min(max_square_px.max(0.0))
 }
 
 /// The board side length in points for the given available area — what
 /// both render paths allocate. Public so the app layer can measure the
 /// frame's chrome and auto-fit the window to the board.
 pub fn board_side(available: Vec2) -> f32 {
-    square_edge(available.min_elem()) * 8.0
+    board_side_with_max_square(available, MAX_SQUARE_PX)
+}
+
+/// Responsive variant of [`board_side`] using a per-square maximum in px.
+/// The returned length is the edge of a square board, capped by both the
+/// available area and `max_square_px`.
+pub fn board_side_with_max_square(available: Vec2, max_square_px: f32) -> f32 {
+    square_edge(available.min_elem(), max_square_px) * 8.0
 }
 
 /// Click-click interaction state of the board widget.
@@ -571,10 +630,24 @@ fn arrow_placement(from_center: Pos2, to_center: Pos2, side: f32) -> (Rect, f32)
 enum BoardRelease {
     /// Press-drag-release that ended on `square`.
     Drop(Square),
+    /// Right-click on the board while a premove is queued.
+    PremoveCancelled,
     /// The button came up without the pointer over the board — outside
     /// the window or beyond the board rect: the piece returns home and
     /// nothing is selected.
     Cancelled,
+}
+
+#[derive(Clone, Copy)]
+struct PremoveState {
+    can_queue: bool,
+    pending: Option<PremoveIntent>,
+}
+
+/// Right-click cancels only a queued premove that is currently available to
+/// the board interaction.
+fn should_cancel_premove(secondary_clicked: bool, premove: PremoveState) -> bool {
+    secondary_clicked && premove.can_queue && premove.pending.is_some()
 }
 
 fn paint_board(
@@ -582,13 +655,17 @@ fn paint_board(
     game: &GameState,
     player_color: Color,
     orientation: Orientation,
-    can_queue_premove: bool,
-    pending_premove: Option<PremoveIntent>,
+    premove: PremoveState,
+    max_square_px: f32,
     state: &mut InteractionState,
 ) -> Option<BoardRelease> {
+    let PremoveState {
+        can_queue: can_queue_premove,
+        pending: pending_premove,
+    } = premove;
     let available = ui.available_size();
     let shortest = available.x.min(available.y);
-    let side = square_edge(shortest);
+    let side = square_edge(shortest, max_square_px);
     let (board, response) =
         ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::click_and_drag());
 
@@ -673,6 +750,10 @@ fn paint_board(
         if liftable {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+    }
+
+    if should_cancel_premove(response.secondary_clicked(), premove) {
+        return Some(BoardRelease::PremoveCancelled);
     }
 
     // Release — with or without movement — drops the held piece: the
@@ -1002,6 +1083,44 @@ mod tests {
         assert_eq!(drag_cursor(InteractionState::Idle, true), None);
     }
 
+    #[test]
+    fn right_click_cancels_a_queued_premove() {
+        let premove = PremoveState {
+            can_queue: true,
+            pending: Some(PremoveIntent {
+                from: Square::E2,
+                to: Square::E4,
+                promotion: None,
+            }),
+        };
+
+        assert!(should_cancel_premove(true, premove));
+    }
+
+    #[test]
+    fn right_click_without_a_queued_premove_does_not_cancel() {
+        let premove = PremoveState {
+            can_queue: true,
+            pending: None,
+        };
+
+        assert!(!should_cancel_premove(true, premove));
+    }
+
+    #[test]
+    fn right_click_does_not_cancel_when_premoves_cannot_be_queued() {
+        let premove = PremoveState {
+            can_queue: false,
+            pending: Some(PremoveIntent {
+                from: Square::E2,
+                to: Square::E4,
+                promotion: None,
+            }),
+        };
+
+        assert!(!should_cancel_premove(true, premove));
+    }
+
     /// Italian-style opening that clears f1/g1 so White may castle kingside
     /// (the same script the game.rs castling test uses).
     const CASTLING_SCRIPT: &[&str] = &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"];
@@ -1181,10 +1300,30 @@ mod tests {
     fn square_edge_caps_at_the_maximum_and_shrinks_with_the_space() {
         // Act + Assert: a generous area gives the comfortable 96px cap;
         // tighter areas scale the board down instead of overflowing it.
-        assert_eq!(square_edge(800.0), MAX_SQUARE_PX);
-        assert_eq!(square_edge(640.0), 80.0);
-        assert_eq!(square_edge(300.0), 37.5);
-        assert_eq!(square_edge(0.0), 0.0);
+        assert_eq!(square_edge(800.0, MAX_SQUARE_PX), MAX_SQUARE_PX);
+        assert_eq!(square_edge(640.0, MAX_SQUARE_PX), 80.0);
+        assert_eq!(square_edge(300.0, MAX_SQUARE_PX), 37.5);
+        assert_eq!(square_edge(0.0, MAX_SQUARE_PX), 0.0);
+    }
+
+    #[test]
+    fn responsive_board_limit_preserves_square_geometry_and_scale_one_compatibility() {
+        // Arrange — a large square and a tall, narrow available area.
+        let large = vec2(1200.0, 1200.0);
+        let narrow = vec2(400.0, 1000.0);
+
+        // Act + Assert — legacy APIs retain their 96px cap, while the
+        // responsive APIs honor a smaller per-square limit and available
+        // space without introducing a non-square board.
+        assert_eq!(board_side(large), MAX_SQUARE_PX * 8.0);
+        assert_eq!(
+            board_side_with_max_square(large, MAX_SQUARE_PX),
+            board_side(large),
+        );
+        assert_eq!(board_side_with_max_square(large, 72.0), 72.0 * 8.0);
+        assert_eq!(board_side_with_max_square(narrow, 72.0), 400.0);
+        assert_eq!(square_edge(800.0, 72.0), 72.0);
+        assert_eq!(square_edge(800.0, -1.0), 0.0);
     }
 
     #[test]

@@ -16,6 +16,9 @@
 //! application state machine, [`GuiApp`](app::GuiApp).
 
 mod app;
+// Keep the baseline board helpers as supported module APIs; the app uses
+// their responsive variants for its current layout.
+#[allow(dead_code)]
 mod board;
 mod clock;
 mod config;
@@ -29,11 +32,12 @@ mod style;
 use eframe::egui;
 
 use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
+use config::WindowState;
 use engine::UciEngine;
 
 /// Initial size close to the fitted board (768 px board, toolbar and
-/// window chrome). The app measures its actual panel margins and fits
-/// exactly on the first frame.
+/// window chrome). The app measures its actual panel margins and starts
+/// content fitting as soon as the first frame provides those measurements.
 const WINDOW_INNER_SIZE: [f32; 2] = [784.0, 860.0];
 
 fn main() -> eframe::Result {
@@ -47,16 +51,61 @@ fn main() -> eframe::Result {
     // closure infallible. Nothing in this sequence may panic — every
     // Result becomes the error UI's message instead.
     let boot = prepare_boot();
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(WINDOW_INNER_SIZE)
-            .with_resizable(false)
-            .with_title("GuzGan"),
-        ..Default::default()
+    let window_state = match &boot {
+        Boot::Ready(ready) => ready.config.window,
+        Boot::Failed(_) => None,
     };
+    let native_options = native_options(window_state);
     eframe::run_native("guzgan", native_options, Box::new(move |cc| {
         Ok(build_app(boot, cc))
     }))
+}
+
+/// Native startup geometry derived from persisted logical-point settings.
+/// A separate value keeps the scale/position policy testable without a GUI.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StartupViewportOptions {
+    inner_size: [f32; 2],
+    outer_position: Option<[f32; 2]>,
+    centered: bool,
+}
+
+fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptions {
+    match window {
+        Some(state) => StartupViewportOptions {
+            inner_size: [
+                WINDOW_INNER_SIZE[0] * state.scale,
+                WINDOW_INNER_SIZE[1] * state.scale,
+            ],
+            outer_position: Some([
+                state.outer_position[0] as f32,
+                state.outer_position[1] as f32,
+            ]),
+            centered: false,
+        },
+        None => StartupViewportOptions {
+            inner_size: WINDOW_INNER_SIZE,
+            outer_position: None,
+            centered: true,
+        },
+    }
+}
+
+fn native_options(window: Option<WindowState>) -> eframe::NativeOptions {
+    let startup = startup_viewport_options(window);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(startup.inner_size)
+        .with_resizable(true)
+        .with_title("GuzGan");
+    if let Some(position) = startup.outer_position {
+        viewport = viewport.with_position(position);
+    }
+
+    eframe::NativeOptions {
+        centered: startup.centered,
+        viewport,
+        ..Default::default()
+    }
 }
 
 /// Minimal stderr logger for the [`log`] facade, installed only when
@@ -141,7 +190,7 @@ fn prepare_boot() -> Boot {
 
 /// Pick the app the window runs: the real state machine on a fully
 /// successful boot, otherwise the error UI carrying the message. The
-/// GuzGan theme (`style.rs` — the `data/style.html` tokens) is applied
+/// GuzGan theme (`style.rs` — the `design/style.html` tokens) is applied
 /// once here, before either app paints.
 fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
     style::apply(&cc.egui_ctx);
@@ -178,5 +227,37 @@ impl eframe::App for ErrorApp {
                  the engine to declare UCI_LimitStrength and UCI_Elo.",
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_viewport_options_keep_centered_baseline_without_saved_state() {
+        assert_eq!(
+            startup_viewport_options(None),
+            StartupViewportOptions {
+                inner_size: WINDOW_INNER_SIZE,
+                outer_position: None,
+                centered: true,
+            }
+        );
+    }
+
+    #[test]
+    fn startup_viewport_options_scale_size_and_restore_outer_position() {
+        assert_eq!(
+            startup_viewport_options(Some(WindowState {
+                scale: 0.75,
+                outer_position: [-1920, 80],
+            })),
+            StartupViewportOptions {
+                inner_size: [588.0, 645.0],
+                outer_position: Some([-1920.0, 80.0]),
+                centered: false,
+            }
+        );
     }
 }

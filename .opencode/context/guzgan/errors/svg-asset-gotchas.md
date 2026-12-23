@@ -21,21 +21,21 @@
 
 ## Source root namespace typo is harmless
 
-**Symptom**: `data/pieces.svg` carries a typo'd root `xmlns="http://w3.org"`.
+**Symptom**: `design/pieces.svg` carries a typo'd root `xmlns="http://w3.org"`.
 **Cause**: Authoring typo in the sheet's root tag.
 **Solution**: Nothing to fix — the slicer rewrites every cell's root `<svg>`, so embedded slices carry the correct namespace. Do not hand-copy a source root into a slice.
 
 ## 📂 Codebase References
 
 **Guards**:
-- `src/pieces.rs` - Headless rasterization tests (all 32 SVGs)
+- `src/pieces.rs` - Headless rasterization tests (all 40 SVGs)
 
 **Tools**:
 - `tools/split_sheets.py` - Root rewrite + viewBox validation
 
 **Assets**:
-- `data/pieces.svg` - Sheet with the namespace typo
-- `data/board.svg` - Pattern + feTurbulence board
+- `design/pieces.svg` - Sheet with the namespace typo
+- `design/board.svg` - Pattern + feTurbulence board
 
 ## Related
 

@@ -1,4 +1,4 @@
-//! Design tokens and the egui theme — `data/style.html` as code.
+//! Design tokens and the egui theme — `design/style.html` as code.
 //!
 //! The HTML mock is the design source of truth: a tactile game window
 //! (`#f6f2ea` paper fill, 4px `#231f1e` border, 20px rounding, `#e2dacb`
@@ -68,6 +68,10 @@ pub const BUTTON_BORDER_PX: f32 = 3.0;
 /// Edge of one toolbar icon button (mock: 52px, transparent background —
 /// the traced icon SVGs carry their own tactile tile art).
 pub const ICON_BUTTON_PX: f32 = 52.0;
+/// Edge length of a toolbar icon button at the current layout scale.
+pub fn icon_button_size(scale: f32) -> f32 {
+    ICON_BUTTON_PX * scale
+}
 /// Inner padding of the popups (mock `.game-window-body`: 20px).
 pub const POPUP_MARGIN: i8 = 20;
 
@@ -184,6 +188,12 @@ mod tests {
         assert_eq!(WINDOW_BORDER_PX, 4.0);
         assert_eq!(BUTTON_BORDER_PX, 3.0);
         assert_eq!(ICON_BUTTON_PX, 52.0);
+    }
+
+    #[test]
+    fn icon_button_size_preserves_baseline_and_scales_linearly() {
+        assert_eq!(icon_button_size(1.0), ICON_BUTTON_PX);
+        assert_eq!(icon_button_size(0.5), 26.0);
     }
 
     #[test]

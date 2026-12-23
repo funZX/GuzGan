@@ -4,7 +4,7 @@ GuzGan is a focused chess-training app for rated games against a UCI engine. Cho
 
 ## Visual preview
 
-![GuzGan gameplay preview](data/GuzGan.gif)
+![GuzGan gameplay preview](design/GuzGan.gif)
 
 ## Artwork
 
@@ -25,11 +25,14 @@ The board starts from the standard chess position. When playing Black, the engin
 - **Move**: drag a piece to a highlighted legal square. Castling is played by dropping the king on its destination square.
 - **Promotion**: choose Queen, Rook, Bishop, or Knight from the promotion popup.
 - **Premove**: while the engine is thinking, queue a move by dragging a piece. Promotion premoves ask for the piece first and are checked for legality after the engine replies.
+- **Cancel premove**: right-click over the board to cancel a queued premove.
 - **Flip Board**: change which color is at the bottom.
 - **Take Back**: on your turn, undo your last move and the engine’s reply.
 - **Offer Draw**: the engine accepts when its evaluation is within 30 centipawns of equal and no mate is forced; otherwise play continues.
 - **Resign**: end the game as a loss.
 - **Review**: after the result popup, use the arrows to browse the finished game.
+
+The window is resizable. The square board, toolbar, and clocks scale together; soft content-fit correction may snap the window to the app layout’s aspect ratio while resizing.
 
 ## Clocks, ratings, and results
 

@@ -1,9 +1,9 @@
 //! Embedded vector asset registry — the app's entire visual set.
 //!
-//! All 35 user-authored SVGs of `assets/vector/` are embedded at compile
+//! All 40 user-authored SVGs of `assets/vector/` are embedded at compile
 //! time with [`include_bytes!`]; nothing is ever read from disk at
 //! runtime, keeping the executable fully self-contained. The files are
-//! pure viewBox crops of the hand-authored sheets in `data/`
+//! pure viewBox crops of the hand-authored sheets in `design/`
 //! (`tools/split_sheets.py`, see `assets/vector/README.md`), so every
 //! glyph renders exactly as drawn. Rendering goes through egui's
 //! deferred image loading: each accessor returns an [`Image`] whose
@@ -15,8 +15,8 @@
 //! The registry is pure: byte constants and match arms in, [`Image`]s
 //! out — no context, no filesystem, no GPU work here. The unit tests pin
 //! every mapping to its file-name constant, re-derive every crop
-//! byte-for-byte from the user sheets in `data/` (a stale embed fails
-//! loudly), and rasterize all 35 SVGs headlessly (visible-pixel floors
+//! byte-for-byte from the user sheets in `design/` (a stale embed fails
+//! loudly), and rasterize all 40 SVGs headlessly (visible-pixel floors
 //! as fractions of the rasterization cell, the last-move arrow's
 //! intrinsic downward pose, and the board image's pattern/texture
 //! visibility), so a broken asset fails `cargo test` instead of
@@ -33,8 +33,10 @@
 //! * `icon_{new,prev,next}.svg` — the Start/Review toolbar buttons
 //!   (row 1 of the icons sheet): New Game and the position-browser
 //!   arrows.
-//! * `result_{mate,stalemate,timeout}.svg` — the result popup symbols
-//!   (other outcomes stay text).
+//! * `result_{timeout_win,timeout,stalemate,agreement,mate,mate_loss,resignation,other_draw}.svg`
+//!   — result popup symbols for timeout wins/losses, stalemate scales,
+//!   agreement handshake, other-draw plaque, checkmate wins/losses, and
+//!   resignation losses.
 //! * `promo_{w,b}{q,n,r,b}.svg` — promotion badges, USER-CONFIRMED
 //!   mapping: row 0 = white, row 1 = black; columns Q, N, R, B.
 //! * `board.svg` — the whole-board background image (64 squares as a
@@ -45,7 +47,7 @@ use eframe::egui::Image;
 use shakmaty::{Color, Role};
 
 // ---------------------------------------------------------------------------
-// Embedded SVGs (the 35-file set of assets/vector)
+// Embedded SVGs (the 40-file set of assets/vector)
 // ---------------------------------------------------------------------------
 
 /// White pieces: `piece_w{k,q,r,b,n,p}.svg`.
@@ -81,10 +83,15 @@ const ICON_NEW: &[u8] = include_bytes!("../assets/vector/icon_new.svg");
 const ICON_PREV: &[u8] = include_bytes!("../assets/vector/icon_prev.svg");
 const ICON_NEXT: &[u8] = include_bytes!("../assets/vector/icon_next.svg");
 
-/// GameOver symbols: `result_{mate,stalemate,timeout}.svg`.
+/// Result popup symbols cropped from all eight cells of `design/result.svg`.
+const RESULT_TIMEOUT_WIN: &[u8] = include_bytes!("../assets/vector/result_timeout_win.svg");
 const RESULT_MATE: &[u8] = include_bytes!("../assets/vector/result_mate.svg");
+const RESULT_MATE_LOSS: &[u8] = include_bytes!("../assets/vector/result_mate_loss.svg");
+const RESULT_RESIGNATION: &[u8] = include_bytes!("../assets/vector/result_resignation.svg");
 const RESULT_STALEMATE: &[u8] = include_bytes!("../assets/vector/result_stalemate.svg");
 const RESULT_TIMEOUT: &[u8] = include_bytes!("../assets/vector/result_timeout.svg");
+const RESULT_AGREEMENT: &[u8] = include_bytes!("../assets/vector/result_agreement.svg");
+const RESULT_OTHER_DRAW: &[u8] = include_bytes!("../assets/vector/result_other_draw.svg");
 
 /// Promotion badges `promo_{w,b}{q,n,r,b}.svg` — row 0 = white, row 1 =
 /// black; columns Q, N, R, B (user-confirmed order).
@@ -192,7 +199,7 @@ pub fn promo(color: Color, role: Role) -> Image<'static> {
     from_asset(promo_asset(color, role))
 }
 
-/// The four board overlays cropped from `data/highlights.svg`.
+/// The four board overlays cropped from `design/highlights.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Highlight {
     /// Legal-move dot for empty target squares.
@@ -237,7 +244,7 @@ pub fn highlight_lastmove() -> Image<'static> {
     from_asset(highlight_asset(Highlight::LastMove))
 }
 
-/// The toolbar button icons cropped from `data/icons.svg`.
+/// The toolbar button icons cropped from `design/icons.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Icon {
     /// Flip Board (orientation toggle).
@@ -304,40 +311,79 @@ pub fn icon_next() -> Image<'static> {
     from_asset(icon_asset(Icon::Next))
 }
 
-/// The result popup symbols cropped from `data/result.svg` (row 1);
-/// every other outcome falls back to text.
+/// The result popup symbols cropped from `design/result.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultSymbol {
+    /// Gold stopwatch for a win on time.
+    TimeoutWin,
+    /// Red clock for a timeout loss.
+    Timeout,
+    /// Draw scales, used for stalemate.
+    Stalemate,
+    /// Handshake, used for draws by agreement.
+    Agreement,
+    /// Half-and-half plaque, used for draws by other rules.
+    OtherDraw,
     /// Checkmate crown.
     Mate,
-    /// Stalemate.
-    Stalemate,
-    /// Timeout clock.
-    Timeout,
+    /// Tilted red crown for a checkmate loss.
+    MateLoss,
+    /// White flag for a resignation loss.
+    Resignation,
 }
 
 /// The `(loader URI, embedded bytes)` pair of a result symbol.
 fn result_asset(symbol: ResultSymbol) -> (&'static str, &'static [u8]) {
     match symbol {
-        ResultSymbol::Mate => ("bytes://result_mate.svg", RESULT_MATE),
-        ResultSymbol::Stalemate => ("bytes://result_stalemate.svg", RESULT_STALEMATE),
+        ResultSymbol::TimeoutWin => ("bytes://result_timeout_win.svg", RESULT_TIMEOUT_WIN),
         ResultSymbol::Timeout => ("bytes://result_timeout.svg", RESULT_TIMEOUT),
+        ResultSymbol::Stalemate => ("bytes://result_stalemate.svg", RESULT_STALEMATE),
+        ResultSymbol::Agreement => ("bytes://result_agreement.svg", RESULT_AGREEMENT),
+        ResultSymbol::OtherDraw => ("bytes://result_other_draw.svg", RESULT_OTHER_DRAW),
+        ResultSymbol::Mate => ("bytes://result_mate.svg", RESULT_MATE),
+        ResultSymbol::MateLoss => ("bytes://result_mate_loss.svg", RESULT_MATE_LOSS),
+        ResultSymbol::Resignation => ("bytes://result_resignation.svg", RESULT_RESIGNATION),
     }
 }
 
-/// The checkmate crown for the result popup.
-pub fn result_mate() -> Image<'static> {
-    from_asset(result_asset(ResultSymbol::Mate))
+/// The gold stopwatch for a win on time.
+pub fn result_timeout_win() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::TimeoutWin))
 }
 
-/// The stalemate symbol for the result popup.
+/// The red timeout clock for a timeout loss.
+pub fn result_timeout() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::Timeout))
+}
+
+/// The draw scales for stalemate.
 pub fn result_stalemate() -> Image<'static> {
     from_asset(result_asset(ResultSymbol::Stalemate))
 }
 
-/// The timeout clock for the result popup.
-pub fn result_timeout() -> Image<'static> {
-    from_asset(result_asset(ResultSymbol::Timeout))
+/// The handshake for a draw by agreement.
+pub fn result_agreement() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::Agreement))
+}
+
+/// The half-and-half plaque for draws by other rules.
+pub fn result_other_draw() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::OtherDraw))
+}
+
+/// The gold checkmate crown, also used when the engine resigns.
+pub fn result_mate() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::Mate))
+}
+
+/// The tilted red crown for a checkmate loss.
+pub fn result_mate_loss() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::MateLoss))
+}
+
+/// The white flag for a resignation loss.
+pub fn result_resignation() -> Image<'static> {
+    from_asset(result_asset(ResultSymbol::Resignation))
 }
 
 /// The `(loader URI, embedded bytes)` pair of the board background.
@@ -364,7 +410,7 @@ mod tests {
     use super::*;
     use eframe::egui::SizeHint;
 
-    /// The complete embedded set as `(file name, bytes)` — 35 SVGs.
+    /// The complete embedded set as `(file name, bytes)` — 40 SVGs.
     fn all_svgs() -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("piece_wk.svg", PIECE_WK),
@@ -390,9 +436,14 @@ mod tests {
             ("icon_new.svg", ICON_NEW),
             ("icon_prev.svg", ICON_PREV),
             ("icon_next.svg", ICON_NEXT),
-            ("result_mate.svg", RESULT_MATE),
-            ("result_stalemate.svg", RESULT_STALEMATE),
+            ("result_timeout_win.svg", RESULT_TIMEOUT_WIN),
             ("result_timeout.svg", RESULT_TIMEOUT),
+            ("result_stalemate.svg", RESULT_STALEMATE),
+            ("result_mate.svg", RESULT_MATE),
+            ("result_mate_loss.svg", RESULT_MATE_LOSS),
+            ("result_resignation.svg", RESULT_RESIGNATION),
+            ("result_agreement.svg", RESULT_AGREEMENT),
+            ("result_other_draw.svg", RESULT_OTHER_DRAW),
             ("promo_wq.svg", PROMO_WQ),
             ("promo_wn.svg", PROMO_WN),
             ("promo_wr.svg", PROMO_WR),
@@ -434,11 +485,11 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_embeds_exactly_35_assets() {
+    fn the_registry_embeds_exactly_38_assets() {
         // Act
         let all = all_svgs();
         // Assert — the documented set size; new assets extend this list.
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 40);
     }
 
     #[test]
@@ -470,7 +521,7 @@ mod tests {
     /// Edge of one cell in the sheets' authoring grid.
     const CELL: u32 = 256;
 
-    /// The 34 cell crops as `(sheet, registry file, x0, y0)` — the exact
+    /// The 39 cell crops as `(sheet, registry file, x0, y0)` — the exact
     /// slice table `tools/split_sheets.py` derives (mirrored here so the
     /// test can re-derive every registry file from the sheets).
     fn sheet_slices() -> Vec<(&'static str, String, u32, u32)> {
@@ -496,12 +547,21 @@ mod tests {
         for (name, ci) in [("new", 0), ("prev", 1), ("next", 2)] {
             slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, CELL));
         }
-        for (name, ci) in [("mate", 0), ("stalemate", 1), ("timeout", 2)] {
+        for (name, ci, ri) in [
+            ("timeout_win", 0, 0),
+            ("timeout", 1, 0),
+            ("stalemate", 2, 0),
+            ("agreement", 3, 0),
+            ("mate", 0, 1),
+            ("mate_loss", 1, 1),
+            ("resignation", 2, 1),
+            ("other_draw", 3, 1),
+        ] {
             slices.push((
                 "result.svg",
                 format!("result_{name}.svg"),
                 ci * CELL,
-                CELL,
+                ri * CELL,
             ));
         }
         for (ci, col) in PROMO_COLS.iter().enumerate() {
@@ -565,7 +625,7 @@ mod tests {
         // embedded registry.
         let mut sheets = std::collections::HashMap::new();
         for name in ["pieces.svg", "highlights.svg", "icons.svg", "result.svg", "promotion.svg"] {
-            let path = format!("data/{name}");
+            let path = format!("design/{name}");
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("cannot read the user sheet {path}: {error}"));
             sheets.insert(name, text);
@@ -573,7 +633,7 @@ mod tests {
         let registry = all_svgs();
 
         // Act + Assert — every registry file is byte-for-byte the crop of
-        // its cell in the CURRENT data/ sheets (run the slicer again after
+        // its cell in the CURRENT design/ sheets (run the slicer again after
         // any sheet change; a stale embed fails here, loudly).
         for (sheet_name, file, x0, y0) in sheet_slices() {
             let fresh = crop_cell(&sheets[sheet_name], x0, y0);
@@ -585,8 +645,8 @@ mod tests {
         }
 
         // The board image is the verbatim sheet copy.
-        let fresh_board = std::fs::read("data/board.svg")
-            .expect("cannot read the user sheet data/board.svg");
+        let fresh_board = std::fs::read("design/board.svg")
+            .expect("cannot read the user sheet design/board.svg");
         assert_fresh_crop("board.svg", &fresh_board, BOARD);
     }
 
@@ -686,7 +746,9 @@ mod tests {
             // The ui-tile badges (icons and result symbols) measure 80%.
             "icon_flip.svg" | "icon_takeback.svg" | "icon_resign.svg" | "icon_draw.svg"
             | "icon_new.svg" | "icon_prev.svg" | "icon_next.svg"
-            | "result_mate.svg" | "result_stalemate.svg" | "result_timeout.svg" => {
+            | "result_timeout_win.svg" | "result_timeout.svg" | "result_stalemate.svg"
+            | "result_agreement.svg" | "result_other_draw.svg" | "result_mate.svg"
+            | "result_mate_loss.svg" | "result_resignation.svg" => {
                 fraction_of_cell(40)
             }
             // The piece-card badges measure 84%.
@@ -846,6 +908,8 @@ mod tests {
         promo_asset(Color::White, Role::Pawn);
     }
 
+    type ResultAssetFixture = (ResultSymbol, &'static str, &'static [u8], fn() -> Image<'static>);
+
     #[test]
     fn highlight_icon_and_result_assets_resolve_their_files() {
         // Act + Assert — each named accessor maps to its documented file.
@@ -876,21 +940,67 @@ mod tests {
             assert_eq!(found_bytes, bytes, "{kind:?} must resolve to the {uri} constant");
         }
 
-        let symbols = [
-            (ResultSymbol::Mate, "bytes://result_mate.svg", RESULT_MATE),
-            (ResultSymbol::Stalemate, "bytes://result_stalemate.svg", RESULT_STALEMATE),
-            (ResultSymbol::Timeout, "bytes://result_timeout.svg", RESULT_TIMEOUT),
+        let symbols: [ResultAssetFixture; 8] = [
+            (
+                ResultSymbol::TimeoutWin,
+                "bytes://result_timeout_win.svg",
+                RESULT_TIMEOUT_WIN,
+                result_timeout_win,
+            ),
+            (
+                ResultSymbol::Timeout,
+                "bytes://result_timeout.svg",
+                RESULT_TIMEOUT,
+                result_timeout,
+            ),
+            (
+                ResultSymbol::Stalemate,
+                "bytes://result_stalemate.svg",
+                RESULT_STALEMATE,
+                result_stalemate,
+            ),
+            (
+                ResultSymbol::Agreement,
+                "bytes://result_agreement.svg",
+                RESULT_AGREEMENT,
+                result_agreement,
+            ),
+            (
+                ResultSymbol::OtherDraw,
+                "bytes://result_other_draw.svg",
+                RESULT_OTHER_DRAW,
+                result_other_draw,
+            ),
+            (
+                ResultSymbol::Mate,
+                "bytes://result_mate.svg",
+                RESULT_MATE,
+                result_mate,
+            ),
+            (
+                ResultSymbol::MateLoss,
+                "bytes://result_mate_loss.svg",
+                RESULT_MATE_LOSS,
+                result_mate_loss,
+            ),
+            (
+                ResultSymbol::Resignation,
+                "bytes://result_resignation.svg",
+                RESULT_RESIGNATION,
+                result_resignation,
+            ),
         ];
-        for (kind, uri, bytes) in symbols {
+        for (kind, uri, bytes, accessor) in symbols {
             let (found_uri, found_bytes) = result_asset(kind);
             assert_eq!(found_uri, uri, "{kind:?} URI");
             assert_eq!(found_bytes, bytes, "{kind:?} must resolve to the {uri} constant");
+            let _image = accessor();
         }
     }
 
     #[test]
     fn board_resolves_the_whole_board_image() {
-        // Act + Assert — the 35th asset: the board background image.
+        // Act + Assert — the 38th asset: the board background image.
         let (uri, bytes) = board_asset();
         assert_eq!(uri, "bytes://board.svg");
         assert_eq!(bytes, BOARD);
