@@ -56,11 +56,19 @@ player_name = "Player"         # used in PGN headers
 # Engine parameters sent via `setoption` before each game start (NOT editable from the UI)
 [[engine_option]]
 name = "Hash"
-value = "256"
+value = "2048"
 
 [[engine_option]]
 name = "Threads"
 value = "1"
+
+[[engine_option]]
+name = "Ponder"
+value = "true"
+
+[[engine_option]]
+name = "Personality"
+value = "Grumpy"
 "#;
 
 /// One `[[engine_option]]` entry: a `setoption name <name> value <value>`
@@ -193,11 +201,19 @@ pub fn default_config() -> Config {
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
-                value: "256".to_owned(),
+                value: "2048".to_owned(),
             },
             EngineOption {
                 name: "Threads".to_owned(),
                 value: "1".to_owned(),
+            },
+            EngineOption {
+                name: "Ponder".to_owned(),
+                value: "true".to_owned(),
+            },
+            EngineOption {
+                name: "Personality".to_owned(),
+                value: "Grumpy".to_owned(),
             },
         ],
     }
@@ -379,11 +395,19 @@ mod tests {
             vec![
                 EngineOption {
                     name: "Hash".to_owned(),
-                    value: "256".to_owned()
+                    value: "2048".to_owned()
                 },
                 EngineOption {
                     name: "Threads".to_owned(),
                     value: "1".to_owned()
+                },
+                EngineOption {
+                    name: "Ponder".to_owned(),
+                    value: "true".to_owned()
+                },
+                EngineOption {
+                    name: "Personality".to_owned(),
+                    value: "Grumpy".to_owned()
                 },
             ]
         );
