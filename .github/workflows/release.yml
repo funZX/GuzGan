@@ -59,8 +59,13 @@ jobs:
             libxkbcommon-dev \
             libssl-dev
 
+      - name: Build mock engine for unit tests
+        run: cargo build --locked --bin mock_engine
+
       # ubuntu-24.04's native host target is x86_64-unknown-linux-gnu.
       - name: Run tests
+        env:
+          GUZGAN_MOCK_ENGINE: ${{ github.workspace }}/target/debug/mock_engine
         run: cargo test --locked
 
       - name: Run Clippy
@@ -95,9 +100,15 @@ jobs:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Build mock engine for unit tests
+        run: cargo build --locked --bin mock_engine
+
       # windows-latest's native host target is x86_64-pc-windows-msvc.
       - name: Run tests
-        run: cargo test --locked
+        shell: pwsh
+        run: |
+          $env:GUZGAN_MOCK_ENGINE = Join-Path $env:GITHUB_WORKSPACE 'target\debug\mock_engine.exe'
+          cargo test --locked
 
       - name: Run Clippy
         run: cargo clippy --all-targets -- -D warnings

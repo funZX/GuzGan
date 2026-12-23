@@ -140,6 +140,8 @@ fn fitted_window_size(inner: Vec2, board_available: Vec2) -> Vec2 {
 const CLOCK_TEXT_PX: f32 = 20.0;
 /// Fixed minimum width of one clock tile, so digits never jitter it.
 const CLOCK_TILE_PX: f32 = 88.0;
+/// Clock tile height, 4px shorter than the toolbar icons.
+const CLOCK_TILE_HEIGHT_PX: f32 = style::ICON_BUTTON_PX - 4.0;
 
 // ---------------------------------------------------------------------------
 // Boot: paths, config + ratings load, handoff to the window
@@ -1749,7 +1751,7 @@ fn clock_readout_ui(ui: &mut Ui, session: &GameSession) {
 fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color) {
     let running = session.outcome.is_none() && session.clock.active() == color;
     let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(CLOCK_TILE_PX, style::ICON_BUTTON_PX),
+        Vec2::new(CLOCK_TILE_PX, CLOCK_TILE_HEIGHT_PX),
         Sense::hover(),
     );
     let (fill, stroke, text) = if running {
@@ -2033,10 +2035,12 @@ mod tests {
     /// tests or benchmarks (per the Cargo Book), so the plain `env!`
     /// the task spec suggested cannot compile in these unit tests; the
     /// approved deviation is `option_env!` plus locating the sibling
-    /// binary cargo built next to this test executable.
+    /// binary cargo built next to this test executable. CI can provide an
+    /// explicit runtime path when Cargo places that binary elsewhere.
     fn mock_engine_command(extra_args: &str) -> String {
         let path = option_env!("CARGO_BIN_EXE_mock_engine")
             .map(str::to_owned)
+            .or_else(|| std::env::var("GUZGAN_MOCK_ENGINE").ok())
             .unwrap_or_else(mock_engine_sibling_path);
         if extra_args.is_empty() {
             path
@@ -2064,8 +2068,8 @@ mod tests {
     }
 
     #[test]
-    fn mock_engine_sibling_path_uses_platform_executable_suffix() {
-        let path = PathBuf::from(mock_engine_sibling_path());
+    fn mock_engine_command_uses_platform_executable_suffix() {
+        let path = PathBuf::from(mock_engine_command(""));
         let expected = format!("mock_engine{}", std::env::consts::EXE_SUFFIX);
 
         assert_eq!(

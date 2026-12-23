@@ -1,5 +1,5 @@
 //! Chess board widget: board.svg background, SVG pieces and overlays,
-//! click-click move entry, promotion picker, view-only positions.
+//! click-click move entry, promotion popup, view-only positions.
 //!
 //! Two public surfaces:
 //! * [`show`] — the interactive board: it renders one frame from the
@@ -39,21 +39,21 @@
 //!   occupied ones, the check glow on the checked king, and the tapered
 //!   last-move arrow rotated to aim from the move's origin at its
 //!   destination in the current view.
-//! * Promotion: a click onto a promotion target opens a badge row under
-//!   the board (the registry's `promo` SVGs) instead of moving; the picked
-//!   role completes the move through the same legality check. Plain moves
-//!   skip the picker.
+//! * Promotion: a click onto a promotion target opens a centered modal
+//!   with the registry's `promo` SVGs instead of moving; the picked role
+//!   completes the move through the same legality check. Plain moves skip
+//!   the popup.
 //!
 //! All decisions run through pure helpers over plain geometry and game
 //! data — they carry the unit tests; `show`, `show_position` and the
 //! paint siblings are a thin egui shell over them (test-coverage.md:
 //! framework glue stays untested).
 
-use eframe::egui::{Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{Color32, CursorIcon, Id, Modal, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
 use crate::game::{GameState, PremoveIntent};
-use crate::pieces;
+use crate::{pieces, style};
 
 /// Upper bound for one board square in px. The target range is ~72-96 px;
 /// the board shrinks below that only when the window is smaller than the
@@ -73,9 +73,6 @@ const ARROW_VISIBLE_SPAN: f32 = (242.0 + 0.375 - (14.0 - 0.375)) / 256.0;
 const SELECTED_TINT: Color32 = Color32::from_rgba_unmultiplied_const(155, 199, 0, 110);
 /// Edge of one promotion badge in the picker row, in px.
 const PROMO_BADGE_PX: f32 = 64.0;
-/// Vertical space held under the board while the promotion picker is open
-/// (one badge row plus a margin), so it is never squeezed out of the panel.
-const PICKER_RESERVE_PX: f32 = PROMO_BADGE_PX + 16.0;
 
 /// What the player completed on the board during one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,16 +231,22 @@ pub fn show(
     }
 
     if let InteractionState::AwaitingPromotion { from, to, premove } = state
-        && let Some(role) = promotion_picker(ui, player_color)
+        && let Some(choice) = promotion_picker(ui, player_color)
     {
-        if premove {
-            action = BoardAction::PremoveQueued(PremoveIntent {
-                from,
-                to,
-                promotion: Some(role),
-            });
-        } else if let Some(m) = promotion_move(game, from, to, role) {
-            action = BoardAction::MovePlayed(m);
+        match choice {
+            PromotionPickerAction::Choose(role) if premove => {
+                action = BoardAction::PremoveQueued(PremoveIntent {
+                    from,
+                    to,
+                    promotion: Some(role),
+                });
+            }
+            PromotionPickerAction::Choose(role) => {
+                if let Some(m) = promotion_move(game, from, to, role) {
+                    action = BoardAction::MovePlayed(m);
+                }
+            }
+            PromotionPickerAction::Cancel => {}
         }
         state = InteractionState::Idle;
     }
@@ -583,14 +586,8 @@ fn paint_board(
     pending_premove: Option<PremoveIntent>,
     state: &mut InteractionState,
 ) -> Option<BoardRelease> {
-    // Hold the picker row's space under the board while it is open.
-    let picker_reserve = if matches!(state, InteractionState::AwaitingPromotion { .. }) {
-        PICKER_RESERVE_PX
-    } else {
-        0.0
-    };
     let available = ui.available_size();
-    let shortest = available.x.min((available.y - picker_reserve).max(0.0));
+    let shortest = available.x.min(available.y);
     let side = square_edge(shortest);
     let (board, response) =
         ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::click_and_drag());
@@ -882,23 +879,46 @@ fn paint_premove_arrow(
         .paint_at(ui, rect);
 }
 
-/// Renders the promotion role picker row under the board — the registry's
-/// promo badges; returns the selected role, or `None` while open.
-fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<Role> {
-    let mut selected = None;
-    ui.horizontal(|ui| {
-        ui.label("Promote to:");
-        for role in pieces::PROMO_ROLES {
-            let badge = pieces::promo(player_color, role)
-                .fit_to_exact_size(Vec2::splat(PROMO_BADGE_PX))
-                .sense(Sense::click())
-                .alt_text(role_name(role));
-            if ui.add(badge).clicked() {
-                selected = Some(role);
-            }
-        }
-    });
-    selected
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromotionPickerAction {
+    Choose(Role),
+    Cancel,
+}
+
+/// Shows the registry's promotion badges in a New Game-style modal.
+/// Returns the selected role or cancellation, and remains open otherwise.
+fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<PromotionPickerAction> {
+    let mut action = None;
+    Modal::new(Id::unique("guzgan-promotion"))
+        .frame(style::popup_frame())
+        .show(ui.ctx(), |popup| {
+            let item_spacing = popup.spacing().item_spacing.x;
+            let choices_width = 4.0 * PROMO_BADGE_PX + 3.0 * item_spacing;
+            popup.set_width(choices_width);
+            popup.horizontal(|row| {
+                row.add_space(((row.available_width() - choices_width).max(0.0)) * 0.5);
+                for role in pieces::PROMO_ROLES {
+                    let badge = pieces::promo(player_color, role)
+                        .fit_to_exact_size(Vec2::splat(PROMO_BADGE_PX))
+                        .sense(Sense::click())
+                        .alt_text(role_name(role));
+                    if row.add(badge).clicked() {
+                        action = Some(PromotionPickerAction::Choose(role));
+                    }
+                }
+            });
+            popup.add_space(12.0);
+            popup.horizontal(|row| {
+                row.add_space(((row.available_width() - 96.0).max(0.0)) * 0.5);
+                if row
+                    .add_sized(Vec2::new(96.0, 40.0), style::game_button("Cancel"))
+                    .clicked()
+                {
+                    action = Some(PromotionPickerAction::Cancel);
+                }
+            });
+        });
+    action
 }
 
 /// A pawn reaching the final rank is a promotion candidate even when it
