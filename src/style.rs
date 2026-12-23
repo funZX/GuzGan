@@ -65,6 +65,8 @@ pub const BUTTON_ROUNDING: u8 = 12;
 pub const WINDOW_BORDER_PX: f32 = 4.0;
 /// Border width of text buttons and small tiles (mock: 3px).
 pub const BUTTON_BORDER_PX: f32 = 3.0;
+/// Width of the outline drawn just inside the chess board edge.
+pub const BOARD_OUTLINE_PX: f32 = 4.0;
 /// Edge of one toolbar icon button (mock: 52px, transparent background —
 /// the traced icon SVGs carry their own tactile tile art).
 pub const ICON_BUTTON_PX: f32 = 52.0;
@@ -217,6 +219,7 @@ mod tests {
         assert_eq!(BUTTON_ROUNDING, 12);
         assert_eq!(WINDOW_BORDER_PX, 4.0);
         assert_eq!(BUTTON_BORDER_PX, 3.0);
+        assert_eq!(BOARD_OUTLINE_PX, 4.0);
         assert_eq!(ICON_BUTTON_PX, 52.0);
     }
 

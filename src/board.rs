@@ -49,7 +49,9 @@
 //! paint siblings are a thin egui shell over them (test-coverage.md:
 //! framework glue stays untested).
 
-use eframe::egui::{Color32, CursorIcon, Id, Modal, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{
+    Color32, CursorIcon, Id, Modal, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
 use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
 use crate::game::{GameState, PremoveIntent};
@@ -331,6 +333,7 @@ pub fn show_position_with_max_square(
     }
     paint_last_move_arrow(ui, board, last_move, orientation);
     paint_pieces_at(ui, board, position, orientation, None);
+    paint_board_outline(ui, board);
 }
 
 /// Screen rect of `square` when the board covers `board`.
@@ -723,6 +726,7 @@ fn paint_board(
     // The lifted piece is not painted on its origin square — it rides
     // the pointer below.
     paint_pieces_at(ui, board, game.position(), orientation, lifted);
+    paint_board_outline(ui, board);
     if let Some(from) = lifted
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
     {
@@ -838,6 +842,18 @@ fn paint_board_background(ui: &Ui, board: Rect, orientation: Orientation) {
         }
     };
     background.paint_at(ui, board);
+}
+
+/// Draw the thin ink outline just inside the board edge, framing the board
+/// without extending into window chrome or clipping when the board fills
+/// the viewport width.
+fn paint_board_outline(ui: &Ui, board: Rect) {
+    ui.painter().rect_stroke(
+        board,
+        0.0,
+        Stroke::new(style::BOARD_OUTLINE_PX, style::BORDER),
+        StrokeKind::Inside,
+    );
 }
 
 /// Selection tint, check glow and legal-target overlays — everything that
