@@ -215,6 +215,16 @@ fn observe_viewport_size(
     }
 }
 
+/// EGL/X11 can present a resized frame into the previous drawable until the
+/// next swap reallocates it. One follow-up frame after any viewport size
+/// change lets that swap fill the newly exposed strip.
+fn viewport_size_changed_since_last_frame(previous: &mut Option<Vec2>, current: Vec2) -> bool {
+    let changed = previous
+        .is_some_and(|previous| (current - previous).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX);
+    *previous = Some(current);
+    changed
+}
+
 /// Keep content-fit corrections out of a user-controlled Linux resize.
 /// Once the gesture begins, the chosen window geometry is authoritative;
 /// responsive layout still scales content to whichever axis is tighter.
@@ -1604,6 +1614,9 @@ pub struct GuiApp {
     /// Most recently observed viewport size; distinguishes a delayed fit
     /// response from a user resize that supersedes the pending target.
     last_viewport_size: Option<Vec2>,
+    /// Viewport size painted on the previous frame; a change schedules one
+    /// follow-up frame so the resized EGL drawable is filled on Linux.
+    last_painted_viewport_size: Option<Vec2>,
     /// Latest valid live viewport geometry, cached because `on_exit` has no
     /// egui context from which to query the window.
     latest_window_state: Option<config::WindowState>,
@@ -1639,6 +1652,7 @@ impl GuiApp {
             content_insets: None,
             pending_fit_size: None,
             last_viewport_size: None,
+            last_painted_viewport_size: None,
             latest_window_state: None,
             start: None,
         }
@@ -1811,6 +1825,14 @@ impl eframe::App for GuiApp {
             .inner_rect
             .map(|rect| rect.size())
             .unwrap_or_else(|| ui.available_size());
+        if current_gesture_platform() == GesturePlatform::Linux
+            && viewport_size_changed_since_last_frame(
+                &mut self.last_painted_viewport_size,
+                viewport_size,
+            )
+        {
+            ui.ctx().request_repaint();
+        }
         let layout_scale = self.content_insets.map_or(1.0, |insets| {
             layout::responsive_layout(
                 viewport_size.x,
@@ -3649,6 +3671,28 @@ mod tests {
                 ))
             )
         );
+    }
+
+    #[test]
+    fn viewport_size_change_requests_a_single_followup_frame() {
+        let mut previous = None;
+
+        assert!(!viewport_size_changed_since_last_frame(
+            &mut previous,
+            Vec2::new(800.0, 600.0),
+        ));
+        assert!(!viewport_size_changed_since_last_frame(
+            &mut previous,
+            Vec2::new(800.4, 600.4),
+        ));
+        assert!(viewport_size_changed_since_last_frame(
+            &mut previous,
+            Vec2::new(800.0, 646.0),
+        ));
+        assert!(!viewport_size_changed_since_last_frame(
+            &mut previous,
+            Vec2::new(800.0, 646.0),
+        ));
     }
 
     #[test]
