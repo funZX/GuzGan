@@ -57,6 +57,9 @@ mod pgn;
 #[path = "../src/rating.rs"]
 mod rating;
 
+#[path = "../src/root_pointer.rs"]
+mod root_pointer;
+
 #[path = "../src/style.rs"]
 #[allow(dead_code)]
 mod style;

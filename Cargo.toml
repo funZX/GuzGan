@@ -52,6 +52,13 @@ serde_json = "=1.0.157"
 # in main.rs that traces the eframe/winit window-close flow.
 log = "=0.4.35"
 
+# Exact root pointer for app-managed Linux window movement. winit does not
+# expose its X11 connection, so a small pure-Rust secondary connection asks
+# the X server directly instead of reconstructing coordinates from lagging
+# window geometry. Already in the graph via winit.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "=0.13.2", default-features = false }
+
 [dev-dependencies]
 # Headless rasterization guard in the pieces.rs tests: proves every embedded
 # SVG renders visible pixels through the same resvg the svg loader uses.

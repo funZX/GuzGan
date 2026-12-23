@@ -27,6 +27,7 @@ mod game;
 mod pieces;
 mod pgn;
 mod rating;
+mod root_pointer;
 mod style;
 
 use eframe::egui;
@@ -223,6 +224,7 @@ fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::Ap
 struct ErrorApp {
     message: String,
     titlebar_drag: app::TitlebarDragState,
+    root_pointer: root_pointer::RootPointerQuery,
 }
 
 impl ErrorApp {
@@ -230,6 +232,7 @@ impl ErrorApp {
         Self {
             message,
             titlebar_drag: app::TitlebarDragState::default(),
+            root_pointer: root_pointer::RootPointerQuery::default(),
         }
     }
 }
@@ -240,7 +243,10 @@ impl eframe::App for ErrorApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        app::titlebar_panel(ui, &mut self.titlebar_drag);
+        let root_pointer = self
+            .root_pointer
+            .pointer(ui.ctx().input(|input| input.pixels_per_point()));
+        app::titlebar_panel(ui, &mut self.titlebar_drag, root_pointer);
         app::resize_grip_panel(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("GuzGan could not start");

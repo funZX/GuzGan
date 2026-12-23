@@ -1591,6 +1591,8 @@ pub struct GuiApp {
     titlebar_drag: TitlebarDragState,
     /// Pointer anchor and geometry for app-managed Linux southeast resize.
     resize_drag: ResizeDragState,
+    /// Exact X11 root pointer for app-managed Linux titlebar movement.
+    root_pointer: crate::root_pointer::RootPointerQuery,
     /// Last frame's egui input time (seconds since app start) — the
     /// source of the clock-ticking deltas in `logic`.
     last_tick: Option<f64>,
@@ -1632,6 +1634,7 @@ impl GuiApp {
             flow: Flow::new(bounds),
             titlebar_drag: TitlebarDragState::default(),
             resize_drag: ResizeDragState::default(),
+            root_pointer: crate::root_pointer::RootPointerQuery::default(),
             last_tick: None,
             content_insets: None,
             pending_fit_size: None,
@@ -1821,7 +1824,10 @@ impl eframe::App for GuiApp {
             )
             .scale
         });
-        titlebar_panel(ui, &mut self.titlebar_drag);
+        let root_pointer = self
+            .root_pointer
+            .pointer(ui.ctx().input(|input| input.pixels_per_point()));
+        titlebar_panel(ui, &mut self.titlebar_drag, root_pointer);
         // The toolbar strip at the top of the window, constant height in
         // every state so the board never resizes between screens; the
         // board fills everything below it. Icons per screen; while
@@ -2111,6 +2117,12 @@ pub(crate) struct TitlebarDragState {
     /// Last outer-position command sent for this drag, used to avoid
     /// duplicate requests while the platform reports a stable position.
     last_requested_position: Option<egui::Pos2>,
+    /// Whether the drag was anchored to an exact root pointer. Mixing that
+    /// anchor with a reconstructed pointer would reintroduce a jump.
+    absolute_pointer: bool,
+    /// Root pointer captured while the press began, before egui classifies
+    /// the gesture as a drag. Keeps the press point as the drag anchor.
+    pressed_root_pointer: Option<egui::Pos2>,
 }
 
 #[derive(Default)]
@@ -2291,20 +2303,32 @@ fn resize_grip_panel_inner(
 }
 
 /// Shared fixed-height titlebar and its right-aligned native controls.
-pub(crate) fn titlebar_panel(ui: &mut Ui, drag_state: &mut TitlebarDragState) {
-    titlebar_panel_for_platform(ui, drag_state, current_gesture_platform());
+pub(crate) fn titlebar_panel(
+    ui: &mut Ui,
+    drag_state: &mut TitlebarDragState,
+    root_pointer: Option<egui::Pos2>,
+) {
+    titlebar_panel_for_platform(
+        ui,
+        drag_state,
+        current_gesture_platform(),
+        root_pointer,
+    );
 }
 
 fn titlebar_panel_for_platform(
     ui: &mut Ui,
     drag_state: &mut TitlebarDragState,
     platform: GesturePlatform,
+    root_pointer: Option<egui::Pos2>,
 ) {
     egui::Panel::top("titlebar")
         .exact_size(style::TITLEBAR_HEIGHT_PX)
         .frame(titlebar_frame())
         .show_separator_line(false)
-        .show(ui, |ui| titlebar_ui(ui, drag_state, platform));
+        .show(ui, |ui| {
+            titlebar_ui(ui, drag_state, platform, root_pointer)
+        });
 }
 
 fn titlebar_frame() -> Frame {
@@ -2335,7 +2359,15 @@ fn reported_global_pointer(
 }
 
 /// Render the draggable title surface and the two native-window controls.
-fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: GesturePlatform) {
+/// `root_pointer` is the exact screen pointer in logical points when the
+/// platform can provide it; app-managed drags prefer it over reconstructing
+/// a pointer from lagging viewport geometry.
+fn titlebar_ui(
+    ui: &mut Ui,
+    drag_state: &mut TitlebarDragState,
+    platform: GesturePlatform,
+    root_pointer: Option<egui::Pos2>,
+) {
     let titlebar_rect = ui.max_rect();
     let regions = titlebar_regions(titlebar_rect.width());
     ui.with_layout(
@@ -2407,10 +2439,19 @@ fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: Gestur
                     },
                 )
                 .inner;
+        if platform == GesturePlatform::Linux
+            && drag_response.is_pointer_button_down_on()
+            && drag_state.start_position.is_none()
+            && drag_state.pressed_root_pointer.is_none()
+        {
+            drag_state.pressed_root_pointer = root_pointer;
+        }
         if titlebar_drag_action(drag_response.drag_started()).is_some() {
             match route_window_gesture(platform, WindowGesture::TitlebarMove) {
                 GestureRoute::Native(command) => ui.ctx().send_viewport_cmd(command),
                 GestureRoute::AppManagedGeometry => {
+                    let anchor_root_pointer =
+                        drag_state.pressed_root_pointer.or(root_pointer);
                     let start = ui.ctx().input(|input| {
                         let viewport = input.viewport();
                         let outer_position = viewport.outer_rect?.min;
@@ -2418,13 +2459,15 @@ fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: Gestur
                             .pointer
                             .press_origin()
                             .or_else(|| input.pointer.interact_pos());
-                        let global_pointer = reported_global_pointer(viewport, pointer)?;
+                        let global_pointer = anchor_root_pointer
+                            .or_else(|| reported_global_pointer(viewport, pointer))?;
                         Some((outer_position, global_pointer))
                     });
                     if let Some((outer_position, global_pointer)) = start {
                         drag_state.start_position = Some(outer_position);
                         drag_state.start_pointer = Some(global_pointer);
                         drag_state.last_requested_position = Some(outer_position);
+                        drag_state.absolute_pointer = anchor_root_pointer.is_some();
                     }
                 }
             }
@@ -2434,15 +2477,21 @@ fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: Gestur
             && let (Some(start_position), Some(start_pointer)) =
                 (drag_state.start_position, drag_state.start_pointer)
         {
-            // Reconstruct the screen pointer from the reported current
-            // geometry: a requested move may not have been applied yet, so an
-            // optimistically advanced origin would feed that lag back in.
-            let global_pointer = ui.ctx().input(|input| {
-                reported_global_pointer(
-                    input.viewport(),
-                    input.pointer.interact_pos(),
-                )
-            });
+            // Prefer the exact root pointer; it shares the coordinate space
+            // of `OuterPosition` and does not depend on late move feedback.
+            // Without it, reconstruct from reported geometry: a requested
+            // move may not have been applied yet, so an optimistically
+            // advanced origin would feed that lag back in.
+            let global_pointer = if drag_state.absolute_pointer {
+                root_pointer
+            } else {
+                ui.ctx().input(|input| {
+                    reported_global_pointer(
+                        input.viewport(),
+                        input.pointer.interact_pos(),
+                    )
+                })
+            };
             if let Some(global_pointer) = global_pointer {
                 let next_position = start_position + (global_pointer - start_pointer);
                 if drag_state.last_requested_position != Some(next_position)
@@ -2459,6 +2508,13 @@ fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: Gestur
             drag_state.start_position = None;
             drag_state.start_pointer = None;
             drag_state.last_requested_position = None;
+            drag_state.absolute_pointer = false;
+            drag_state.pressed_root_pointer = None;
+        } else if platform == GesturePlatform::Linux
+            && drag_state.start_position.is_none()
+            && !drag_response.is_pointer_button_down_on()
+        {
+            drag_state.pressed_root_pointer = None;
         }
         },
     );
@@ -2912,6 +2968,24 @@ mod tests {
         drag_state: &mut TitlebarDragState,
         platform: GesturePlatform,
     ) -> egui::FullOutput {
+        run_chrome_frame_with_root_pointer(
+            ctx,
+            events,
+            outer_position,
+            drag_state,
+            platform,
+            None,
+        )
+    }
+
+    fn run_chrome_frame_with_root_pointer(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        outer_position: egui::Pos2,
+        drag_state: &mut TitlebarDragState,
+        platform: GesturePlatform,
+        root_pointer: Option<egui::Pos2>,
+    ) -> egui::FullOutput {
         let mut viewports = egui::ViewportIdMap::default();
         viewports.insert(
             egui::ViewportId::ROOT,
@@ -2939,7 +3013,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                titlebar_panel_for_platform(ui, drag_state, platform);
+                titlebar_panel_for_platform(ui, drag_state, platform, root_pointer);
                 resize_grip_panel(ui);
                 egui::CentralPanel::default().show(ui, |_| {});
             },
@@ -3302,6 +3376,130 @@ mod tests {
         assert_eq!(drag_state.start_position, None);
         assert_eq!(drag_state.start_pointer, None);
         assert_eq!(drag_state.last_requested_position, None);
+    }
+
+    #[test]
+    fn linux_titlebar_drag_follows_root_pointer_while_reported_origin_lags() {
+        let ctx = egui::Context::default();
+        let initial_position = egui::pos2(100.0, 200.0);
+        let start_local_pointer = egui::pos2(200.0, 20.0);
+        let start_root_pointer = egui::pos2(300.0, 220.0);
+        let mut drag_state = TitlebarDragState::default();
+
+        let mut hover = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerMoved(start_local_pointer)],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(start_root_pointer),
+        );
+        hover.textures_delta.clear();
+        let mut press = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: start_local_pointer,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(start_root_pointer),
+        );
+        press.textures_delta.clear();
+        assert_eq!(drag_state.pressed_root_pointer, Some(start_root_pointer));
+
+        // The X server reports the moved pointer exactly while the window
+        // geometry and local pointer still describe the old origin.
+        let mut first = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(220.0, 40.0))],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(egui::pos2(320.0, 240.0)),
+        );
+        let first_commands: Vec<_> = first
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        first.textures_delta.clear();
+        assert!(first_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(position)
+                if *position == egui::pos2(120.0, 220.0)
+        )));
+        assert_eq!(
+            drag_state.last_requested_position,
+            Some(egui::pos2(120.0, 220.0))
+        );
+
+        // A second motion frame with the origin still lagging and the local
+        // pointer unchanged advances by the root-pointer delta only.
+        let mut second = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(220.0, 40.0))],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(egui::pos2(330.0, 250.0)),
+        );
+        let second_commands: Vec<_> = second
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        second.textures_delta.clear();
+        assert!(second_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(position)
+                if *position == egui::pos2(130.0, 230.0)
+        )));
+
+        // The window catches up; the unchanged root pointer emits nothing
+        // even though the local pointer shifts with the new origin.
+        let caught_up_position = egui::pos2(130.0, 230.0);
+        let caught_up_local = egui::pos2(200.0, 20.0);
+        let mut catch_up = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerMoved(caught_up_local)],
+            caught_up_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(egui::pos2(330.0, 250.0)),
+        );
+        let catch_up_commands: Vec<_> = catch_up
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        catch_up.textures_delta.clear();
+        assert!(!catch_up_commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::OuterPosition(_))));
+
+        let mut release = run_chrome_frame_with_root_pointer(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: caught_up_local,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            caught_up_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+            Some(egui::pos2(330.0, 250.0)),
+        );
+        release.textures_delta.clear();
+        assert_eq!(drag_state.start_position, None);
+        assert_eq!(drag_state.start_pointer, None);
+        assert_eq!(drag_state.last_requested_position, None);
+        assert!(!drag_state.absolute_pointer);
+        assert_eq!(drag_state.pressed_root_pointer, None);
     }
 
     #[test]
