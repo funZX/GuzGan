@@ -13,9 +13,8 @@
 //!   `.game-btn` look, selection (chosen time controls, selected tiles)
 //!   in the accent. Called once at boot; per-widget styling below
 //!   covers what a context-wide style cannot express.
-//! * [`popup_frame`]/[`title_frame`]/[`game_button`] — explicit looks
-//!   for the popups: framed containers matching the `.game-window`
-//!   style and the tactile text buttons.
+//! * [`popup_frame`]/[`game_button`] — explicit looks for popups:
+//!   framed containers matching `.game-window` and tactile text buttons.
 //!
 //! The CSS inset-shadow tactility is approximated with plain egui
 //! stroke/fill/rounding (stroke + fill already read as "pressed card"
@@ -35,6 +34,9 @@ pub const BG_HOVER: Color32 = Color32::from_rgb(0xfb, 0xf9, 0xf5);
 /// Accent fill — the mock's `#e2dacb` (headers, inner shadows, selected
 /// time controls, the active clock tile).
 pub const ACCENT: Color32 = Color32::from_rgb(0xe2, 0xda, 0xcb);
+/// Board's dark-square color, reused as the toolbar background for
+/// contrast with both clock readouts.
+pub const BOARD_DARK: Color32 = Color32::from_rgb(0x83, 0x7b, 0x6a);
 /// Border/strong-ink color — the mock's `#231f1e`.
 pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x1f, 0x1e);
 /// Body text — the mock's `#403531`.
@@ -108,13 +110,6 @@ pub fn popup_frame() -> Frame {
         .inner_margin(POPUP_MARGIN)
 }
 
-/// The popup's title strip — the mock's `.game-window-header`: accent
-/// fill on the paper window. (The CSS bottom-only border is approximated
-/// by the fill change itself — no per-side strokes exist in egui.)
-pub fn title_frame() -> Frame {
-    Frame::new().fill(ACCENT).corner_radius(WINDOW_ROUNDING)
-}
-
 /// One `.game-btn` text button: paper fill, 3px ink stroke, 12px
 /// rounding, bold body ink. A selected variant (the chosen time
 /// control) re-fills with the accent — the explicit builder values
@@ -183,18 +178,15 @@ mod tests {
     fn popup_and_button_frames_carry_the_window_and_btn_look() {
         // Act — the explicit per-widget looks.
         let popup = popup_frame();
-        let title = title_frame();
 
         // Assert — the `.game-window` container: paper fill, 4px ink
-        // border, 20px rounding, a body margin; the header strip: the
-        // accent fill. (The `.game-btn` builder is exercised by the
+        // border, 20px rounding, a body margin. (The `.game-btn` builder is exercised by the
         // popup rendering; its tokens are pinned by the theme test
         // below, which covers what plain buttons paint with.)
         assert_eq!(popup.fill, BG);
         assert_eq!(popup.stroke, Stroke::new(WINDOW_BORDER_PX, BORDER));
         assert_eq!(popup.corner_radius, CornerRadius::same(WINDOW_ROUNDING));
         assert_eq!(popup.inner_margin.left, POPUP_MARGIN);
-        assert_eq!(title.fill, ACCENT);
     }
 
     #[test]

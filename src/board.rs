@@ -66,6 +66,9 @@ pub const MAX_SQUARE_PX: f32 = 96.0;
 /// has tall pieces slightly overhanging the square above. The glyphs
 /// stay centered and the square mapping is untouched.
 const PIECE_SCALE: f32 = 1.2;
+/// Fraction of the arrow SVG's viewBox occupied by its visible shaft,
+/// from the stroked tail at y=242.375 to the stroked tip at y=13.625.
+const ARROW_VISIBLE_SPAN: f32 = (242.0 + 0.375 - (14.0 - 0.375)) / 256.0;
 /// Selection tint, drawn under the pieces on the selected square.
 const SELECTED_TINT: Color32 = Color32::from_rgba_unmultiplied_const(155, 199, 0, 110);
 /// Edge of one promotion badge in the picker row, in px.
@@ -483,12 +486,13 @@ fn checked_king(position: &Chess) -> Option<Square> {
     }
 }
 
-/// Where the up-oriented last-move arrow sprite paints so that it
-/// stretches from `from_center` to `to_center`: a square-wide rect
-/// centered on the move's midpoint, long enough to reach half a square
-/// beyond each center, rotated so the sprite's authored up pose aims at
-/// the move direction. egui rotates with [cos, -sin; sin, cos], so
-/// R(angle) * (0, -1) = (sin, -cos) — the rotation is atan2(dx, -dy).
+/// Where the up-oriented last-move arrow sprite paints so its visible
+/// tail and tip land exactly at `from_center` and `to_center`: the
+/// viewBox rect is centered on the move midpoint and expanded to
+/// compensate for transparent end margins, then rotated so the authored
+/// up pose aims at the move direction. egui rotates with
+/// [cos, -sin; sin, cos], so R(angle) * (0, -1) = (sin, -cos) — the
+/// rotation is atan2(dx, -dy).
 fn arrow_placement(from_center: Pos2, to_center: Pos2, side: f32) -> (Rect, f32) {
     let direction = to_center - from_center;
     let angle = direction.x.atan2(-direction.y);
@@ -496,7 +500,7 @@ fn arrow_placement(from_center: Pos2, to_center: Pos2, side: f32) -> (Rect, f32)
         x: (from_center.x + to_center.x) / 2.0,
         y: (from_center.y + to_center.y) / 2.0,
     };
-    let length = direction.length() + side;
+    let length = direction.length() / ARROW_VISIBLE_SPAN;
     (
         Rect::from_center_size(midpoint, Vec2::new(side, length)),
         angle,
@@ -595,10 +599,12 @@ fn paint_board(
         pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(drag_square, piece.role));
     }
 
-    // Cursor feedback: the picking hand over liftable pieces, the
-    // closed hand while one is actually held (the board paints after
-    // the toolbar, so its choice is the frame's last word).
-    if lifted.is_some() {
+    // Cursor feedback: once a player's piece is lifted, keep the closed
+    // hand until the primary button is released—even outside the board
+    // or window, where `lifted` is intentionally None and the piece has
+    // visually returned home.
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    if drag_cursor(*state, primary_down).is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if response.hovered() {
         let liftable = response
@@ -628,6 +634,14 @@ fn paint_board(
         Some(square) => BoardRelease::Drop(square),
         None => BoardRelease::Cancelled,
     })
+}
+
+/// Cursor override for an active piece drag. `None` means egui's normal
+/// per-frame cursor reset should restore the arrow; a held selected piece
+/// keeps the grabbing hand even when the pointer is outside the board.
+fn drag_cursor(state: InteractionState, primary_down: bool) -> Option<CursorIcon> {
+    (primary_down && matches!(state, InteractionState::PieceSelected { .. }))
+        .then_some(CursorIcon::Grabbing)
 }
 
 /// Keep the stored selection available to resolve the drop this frame,
@@ -748,12 +762,11 @@ fn piece_rect(square: Rect, role: Role) -> Rect {
     Rect::from_center_size(center, size)
 }
 
-/// The tapered last-move arrow stretched over the move itself: tail at
-/// the piece's origin square, tip at its destination (the sprite is
-/// authored pointing up; [`arrow_placement`] rotates and sizes the
-/// square-wide rect between the two centers). `from_to` is the viewed
-/// ply's squares in king-from → king-landing terms; `None` draws
-/// nothing.
+/// The tapered last-move arrow spans the move itself: visible tail at the
+/// origin square center, visible tip at the destination square center
+/// (the sprite is authored pointing up; [`arrow_placement`] compensates
+/// for its transparent end margins). `from_to` is the viewed ply's
+/// squares in king-from → king-landing terms; `None` draws nothing.
 fn paint_last_move_arrow(
     ui: &Ui,
     board: Rect,
@@ -845,6 +858,18 @@ mod tests {
             selected,
             "while dragging, selection and legal-target dots remain visible"
         );
+    }
+
+    #[test]
+    fn grabbing_cursor_persists_while_a_selected_piece_is_held() {
+        let selected = InteractionState::PieceSelected { from: Square::E2 };
+        assert_eq!(
+            drag_cursor(selected, true),
+            Some(CursorIcon::Grabbing),
+            "held drag keeps the grabbing hand, including outside the board"
+        );
+        assert_eq!(drag_cursor(selected, false), None);
+        assert_eq!(drag_cursor(InteractionState::Idle, true), None);
     }
 
     /// Italian-style opening that clears f1/g1 so White may castle kingside
@@ -1062,8 +1087,9 @@ mod tests {
         // Act + Assert — rotating the glyph's tip by the produced angle
         // must land exactly on the move's direction: egui rotates with
         // [cos, -sin; sin, cos], so R(angle) * (0, -1) = (sin, -cos).
-        // The rect must be centered on the move's midpoint, square
-        // wide, and reach half a square beyond both centers.
+        // The rect must be centered on the move's midpoint and square
+        // wide; after accounting for the SVG's transparent end margins,
+        // its visible endpoints must be the two square centers.
         for direction in directions {
             let (rect, angle) = arrow_placement(origin, origin + direction, side);
             let aimed = Vec2::new(angle.sin(), -angle.cos());
@@ -1083,12 +1109,24 @@ mod tests {
                 rect.center()
             );
             assert_eq!(rect.width(), side, "the arrow stays one square wide");
-            let expected_length = direction.length() + side;
+            let expected_length = direction.length() / ARROW_VISIBLE_SPAN;
             assert!(
                 (rect.height() - expected_length).abs() < 1e-3,
-                "the arrow spans from the origin square to the destination: \
+                "the viewBox compensates for transparent end margins: \
                  want {expected_length}, got {}",
                 rect.height()
+            );
+            let visible_half = rect.height() * ARROW_VISIBLE_SPAN / 2.0;
+            let visible_tip = rect.center() + vec2(angle.sin(), -angle.cos()) * visible_half;
+            let visible_tail = rect.center() - vec2(angle.sin(), -angle.cos()) * visible_half;
+            assert!(
+                (visible_tip - (origin + direction)).length() < 1e-3,
+                "visible arrow tip must land at destination {:?}, got {visible_tip:?}",
+                origin + direction
+            );
+            assert!(
+                (visible_tail - origin).length() < 1e-3,
+                "visible arrow tail must start at origin {origin:?}, got {visible_tail:?}"
             );
         }
     }

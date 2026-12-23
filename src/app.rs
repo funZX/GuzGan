@@ -118,10 +118,8 @@ const POPUP_GAP: f32 = 12.0;
 const KING_TILE_PX: f32 = 96.0;
 /// Inset keeping the king art off its tile's border, in px.
 const KING_TILE_INSET: f32 = 8.0;
-/// Toolbar strip height — the same in every state so the board never
-/// resizes between screens: icons only in Start/Review; while playing
-/// the clock readout rides the same row, right of the icons.
-const TOOLBAR_PX: f32 = style::ICON_BUTTON_PX + 24.0;
+/// Toolbar strip height matches the SVG icon buttons exactly.
+const TOOLBAR_PX: f32 = style::ICON_BUTTON_PX;
 /// Gap between the two clock tiles and before them after the icons, px.
 const CLOCK_GAP: f32 = 8.0;
 /// The board size the window hugs: the 96-px square cap, all 8 ranks.
@@ -1430,15 +1428,23 @@ impl eframe::App for GuiApp {
         // playing, the minimal clock readout rides the same row, right
         // of the icons.
         let mut toolbar: Option<ToolbarAction> = None;
-        egui::Panel::top("toolbar").exact_size(TOOLBAR_PX).show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                toolbar = toolbar_row_ui(ui, &self.flow.screen);
-                if let Screen::Playing(session) = &self.flow.screen {
-                    ui.add_space(CLOCK_GAP);
-                    clock_readout_ui(ui, session);
-                }
+        egui::Panel::top("toolbar")
+            .exact_size(TOOLBAR_PX)
+            .frame(
+                Frame::new()
+                    .fill(style::BOARD_DARK)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    toolbar = toolbar_row_ui(ui, &self.flow.screen);
+                    if let Screen::Playing(session) = &self.flow.screen {
+                        ui.add_space(CLOCK_GAP);
+                        clock_readout_ui(ui, session);
+                    }
+                });
             });
-        });
 
         // The board — CentralPanel goes last. Keep its available size
         // for the window auto-fit: horizontal and vertical chrome differ
@@ -1474,11 +1480,21 @@ impl eframe::App for GuiApp {
         }
         if let Some(m) = played
             && let Some(session) = self.playing_session_mut()
-            && let Err(error) = session.on_player_move(m)
         {
-            // The board only emits legal moves; a rejection is a bug
-            // we surface, not panic on.
-            session.status = Some(format!("move rejected: {error}"));
+            match session.on_player_move(m) {
+                Ok(()) => {
+                    // The board for the release frame was painted from
+                    // the pre-move position. Wake eframe immediately so
+                    // the legal destination appears now, not on the
+                    // next 100ms live-clock repaint.
+                    ui.ctx().request_repaint();
+                }
+                Err(error) => {
+                    // The board only emits legal moves; a rejection is
+                    // a bug we surface, not panic on.
+                    session.status = Some(format!("move rejected: {error}"));
+                }
+            }
         }
         // A game that just ended (board move, resign, draw, a flag)
         // persists NOW — before the popups render, so the result popup
@@ -1607,19 +1623,17 @@ enum PopupClick {
 /// transparent), a tooltip per icon.
 fn toolbar_row_ui(ui: &mut Ui, screen: &Screen) -> Option<ToolbarAction> {
     let mut clicked = None;
-    ui.horizontal(|ui| {
-        for action in toolbar_offers(screen) {
-            let tooltip = action.tooltip();
-            let widget = icon_image(*action)
-                .fit_to_exact_size(Vec2::splat(style::ICON_BUTTON_PX))
-                .sense(Sense::click())
-                .alt_text(tooltip);
-            let enabled = action_available(*action, screen);
-            if ui.add_enabled(enabled, widget).on_hover_text(tooltip).clicked() {
-                clicked = Some(*action);
-            }
+    for action in toolbar_offers(screen) {
+        let tooltip = action.tooltip();
+        let widget = icon_image(*action)
+            .fit_to_exact_size(Vec2::splat(style::ICON_BUTTON_PX))
+            .sense(Sense::click())
+            .alt_text(tooltip);
+        let enabled = action_available(*action, screen);
+        if ui.add_enabled(enabled, widget).on_hover_text(tooltip).clicked() {
+            clicked = Some(*action);
         }
-    });
+    }
     clicked
 }
 
@@ -1653,25 +1667,38 @@ fn clock_readout_ui(ui: &mut Ui, session: &GameSession) {
 /// side's is accent-filled with strong ink, the resting side's plain.
 fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color) {
     let running = session.outcome.is_none() && session.clock.active() == color;
-    let text = RichText::new(clock_display(&session.clock.remaining(color))).size(CLOCK_TEXT_PX);
-    let text = if running {
-        text.strong().color(style::TEXT_STRONG)
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(CLOCK_TILE_PX, style::ICON_BUTTON_PX),
+        Sense::hover(),
+    );
+    let (fill, stroke, text) = if running {
+        (
+            style::ACCENT,
+            Stroke::new(2.0, style::BORDER),
+            style::TEXT_STRONG,
+        )
     } else {
-        text.weak()
+        (
+            style::BOARD_DARK,
+            Stroke::new(1.0, style::ACCENT),
+            style::BG,
+        )
     };
-    let frame = if running {
-        Frame::new()
-            .fill(style::ACCENT)
-            .stroke(Stroke::new(2.0, style::BORDER))
-            .corner_radius(style::BUTTON_ROUNDING)
-            .inner_margin(egui::Margin::symmetric(10, 3))
-    } else {
-        Frame::new().inner_margin(egui::Margin::symmetric(10, 3))
-    };
-    frame.show(ui, |ui| {
-        ui.set_min_width(CLOCK_TILE_PX);
-        ui.label(text);
-    });
+    let painter = ui.painter();
+    painter.rect_filled(rect, style::BUTTON_ROUNDING, fill);
+    painter.rect_stroke(
+        rect,
+        style::BUTTON_ROUNDING,
+        stroke,
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        clock_display(&session.clock.remaining(color)),
+        egui::FontId::proportional(CLOCK_TEXT_PX),
+        text,
+    );
 }
 
 /// The Setup popup: the `.game-window`-framed New Game form over the
@@ -1683,21 +1710,12 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
     egui::Modal::new(egui::Id::unique("guzgan-setup"))
         .frame(style::popup_frame())
         .show(ui.ctx(), |ui| {
-            ui.set_min_width(SETUP_POPUP_PX);
-            // The title strip — the .game-window-header look.
-            style::title_frame().show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("New game")
-                            .strong()
-                            .color(style::TEXT_STRONG),
-                    );
-                });
-            });
-            ui.add_space(POPUP_GAP);
-
-            ui.label("Time control");
-            ui.horizontal(|ui| {
+            // Constrain the modal content to the setup-card width.
+            // A minimum alone lets horizontal row spacers measure against
+            // the whole monitor, expanding the popup to full-window size.
+            ui.set_width(SETUP_POPUP_PX);
+            let item_spacing = ui.spacing().item_spacing.x;
+            centered_popup_row(ui, 3.0 * 96.0 + 2.0 * item_spacing, |ui| {
                 for tc in TimeControl::ALL {
                     // The chosen control paints as the accent tile — the
                     // explicit builder fill would otherwise override the
@@ -1711,8 +1729,7 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
             });
             ui.add_space(POPUP_GAP);
 
-            ui.label("Play as");
-            ui.horizontal(|ui| {
+            centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |ui| {
                 for color in [Color::White, Color::Black] {
                     if king_tile(ui, color, setup.player_color == color).clicked() {
                         setup.player_color = color;
@@ -1722,7 +1739,26 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
             ui.add_space(POPUP_GAP);
 
             let (min, max) = setup.elo_bounds;
-            ui.add(egui::Slider::new(&mut setup.max_elo, min..=max).text("Max engine rating"));
+            ui.vertical(|column| {
+                column.set_width(SETUP_POPUP_PX);
+                let slider_width = SETUP_POPUP_PX - 20.0;
+                column.add_sized(
+                    Vec2::new(SETUP_POPUP_PX, 20.0),
+                    egui::Label::new(setup.max_elo.to_string()).halign(egui::Align::Center),
+                );
+                column.horizontal(|row| {
+                    row.add_space(10.0);
+                    // Slider::desired_size uses spacing.slider_width;
+                    // add_sized only caps its size and cannot widen the
+                    // slider by itself.
+                    row.spacing_mut().slider_width = slider_width;
+                    row.add_sized(
+                        Vec2::new(slider_width, 24.0),
+                        egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
+                    );
+                    row.add_space(10.0);
+                });
+            });
             ui.add_space(POPUP_GAP);
 
             if let Some(error) = setup.error.as_deref() {
@@ -1730,20 +1766,33 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                 ui.add_space(POPUP_GAP);
             }
 
-            ui.horizontal(|ui| {
-                let starting = setup.starting;
+            let starting = setup.starting;
+            centered_popup_row(ui, 2.0 * 96.0 + item_spacing, |ui| {
                 if ui.add_enabled(!starting, style::game_button("Cancel")).clicked() {
                     click = PopupClick::Cancel;
                 }
                 if ui.add_enabled(!starting, style::game_button("Play")).clicked() {
                     click = PopupClick::Play;
                 }
-                if starting {
-                    ui.label(RichText::new("Starting…").weak());
-                }
             });
+            if starting {
+                centered_popup_row(ui, 90.0, |row| {
+                    row.label(RichText::new("Starting…").weak());
+                });
+            }
         });
     click
+}
+
+/// Place a normal horizontal row at the horizontal center of the popup.
+/// `horizontal_centered` is intentionally avoided here: egui 0.38 gives
+/// it the full remaining vertical height, causing a popup row to consume
+/// the modal and push following controls off-screen.
+fn centered_popup_row(ui: &mut Ui, content_width: f32, add_contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|row| {
+        row.add_space(((row.available_width() - content_width).max(0.0)) * 0.5);
+        add_contents(row);
+    });
 }
 
 /// One selectable king tile — the color choice shown as the two king
