@@ -29,10 +29,10 @@
     <rect x="8" y="8" width="240" height="240" rx="18" fill="url(#check-glow)"/>
   </g>
 
-  <!-- Col 3 (x: 768): Tapered Point-Tail Last-Move Arrow -->
+  <!-- Col 3 (x: 768): Extended Hairline Tapered Last-Move Arrow -->
   <g transform="translate(768, 0)">
-    <path d="M 128 34 L 182 110 L 147 110 L 128 222 L 109 110 L 74 110 Z"
+    <path d="M 128 14 L 133 26 L 129.6 26 L 128 242 L 126.4 26 L 123 26 Z"
           fill="#cb973a" fill-opacity="0.92"
-          stroke="#231f1e" stroke-width="4" stroke-linejoin="round"/>
+          stroke="#231f1e" stroke-width="0.75" stroke-linejoin="round"/>
   </g>
 </svg>

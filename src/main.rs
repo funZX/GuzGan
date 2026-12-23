@@ -19,16 +19,17 @@ mod game;
 mod pieces;
 mod pgn;
 mod rating;
+mod style;
 
 use eframe::egui;
 
-use app::{boot_load, engine_display_name, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
+use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
 use engine::UciEngine;
 
-/// Initial window size: fits an 8x8 board plus a clock/info side panel.
-const WINDOW_INNER_SIZE: [f32; 2] = [1000.0, 700.0];
-/// Smallest usable window: the board stays readable, the side panel wraps.
-const WINDOW_MIN_SIZE: [f32; 2] = [640.0, 480.0];
+/// Initial size close to the fitted board (768 px board, toolbar and
+/// window chrome). The app measures its actual panel margins and fits
+/// exactly on the first frame.
+const WINDOW_INNER_SIZE: [f32; 2] = [784.0, 860.0];
 
 fn main() -> eframe::Result {
     // Framework diagnostics on demand: `RUST_LOG=eframe=debug,winit=debug`
@@ -44,7 +45,7 @@ fn main() -> eframe::Result {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_INNER_SIZE)
-            .with_min_inner_size(WINDOW_MIN_SIZE)
+            .with_resizable(false)
             .with_title("GuzGan"),
         ..Default::default()
     };
@@ -109,18 +110,23 @@ fn prepare_boot() -> Boot {
         Ok(engine) => engine,
         Err(error) => return Boot::Failed(error.to_string()),
     };
+    // The engine's `id name` is not carried into the app: the PGN
+    // headers take it from each session, where `start_session` records
+    // it fresh at game start.
     Boot::Ready(Box::new(ReadyBoot {
         config: data.config,
         ratings: data.ratings,
-        engine_name: engine_display_name(engine.engine_name()),
         engine,
         paths,
     }))
 }
 
 /// Pick the app the window runs: the real state machine on a fully
-/// successful boot, otherwise the error UI carrying the message.
+/// successful boot, otherwise the error UI carrying the message. The
+/// GuzGan theme (`style.rs` — the `data/style.html` tokens) is applied
+/// once here, before either app paints.
 fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
+    style::apply(&cc.egui_ctx);
     match boot {
         Boot::Ready(ready) => Box::new(GuiApp::new(*ready, cc)),
         Boot::Failed(message) => Box::new(ErrorApp::new(message)),

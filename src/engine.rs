@@ -508,7 +508,12 @@ impl UciEngine {
         self.send("ucinewgame")?;
         self.wait_ready()?;
         for option in config_options {
-            self.send(&setoption_line(&option.name, &option.value))?;
+            // Values may be hand-edited home-relative paths; the engine
+            // receives them expanded (the kernel never expands `~`).
+            self.send(&setoption_line(
+                &option.name,
+                &crate::config::expand_tilde(&option.value),
+            ))?;
         }
         self.send(&setoption_line("UCI_LimitStrength", "true"))?;
         self.send(&setoption_line(
@@ -664,9 +669,9 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
         command: command.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "the engine command is empty"),
     })?;
-    let mut process = Command::new(program);
+    let mut process = Command::new(crate::config::expand_tilde(program));
     process
-        .args(words)
+        .args(words.map(crate::config::expand_tilde))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

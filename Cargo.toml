@@ -13,8 +13,10 @@ description = "GuzGan: a minimal chess training app for rated games against a UC
 # - `winit/default` (eframe internal passthrough) is not referenceable from
 #   a dependency features list; transitive deps enable what winit needs.
 # - `accesskit` is dropped: accesskit_winit's defaults force-enable
-#   `winit/wayland`, which would reintroduce the crash. (Accessibility
-#   tooling is traded away for the X11-only guarantee.)
+#   `winit/wayland`, which would reintroduce the crash.
+# - `wgpu` (not `glow`): the glow/glutin path cannot find a GL config on
+#   VcXsrv at all (`NoGlutinConfigs ... BadConfig`). wgpu's EGL surface
+#   works there; a separate display-update investigation is ongoing.
 eframe = { version = "=0.38.1", default-features = false, features = [
     "clipboard",
     "default_fonts",

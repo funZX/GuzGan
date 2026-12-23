@@ -1,6 +1,6 @@
 //! Embedded vector asset registry — the app's entire visual set.
 //!
-//! All 32 user-authored SVGs of `assets/vector/` are embedded at compile
+//! All 35 user-authored SVGs of `assets/vector/` are embedded at compile
 //! time with [`include_bytes!`]; nothing is ever read from disk at
 //! runtime, keeping the executable fully self-contained. The files are
 //! pure viewBox crops of the hand-authored sheets in `data/`
@@ -16,7 +16,7 @@
 //! out — no context, no filesystem, no GPU work here. The unit tests pin
 //! every mapping to its file-name constant, re-derive every crop
 //! byte-for-byte from the user sheets in `data/` (a stale embed fails
-//! loudly), and rasterize all 32 SVGs headlessly (visible-pixel floors
+//! loudly), and rasterize all 35 SVGs headlessly (visible-pixel floors
 //! as fractions of the rasterization cell, the last-move arrow's
 //! intrinsic downward pose, and the board image's pattern/texture
 //! visibility), so a broken asset fails `cargo test` instead of
@@ -28,11 +28,13 @@
 //!   [`pieces::piece`] as `(color, role)`.
 //! * `highlight_{dot,capture,check,lastmove}.svg` — legal-move dot,
 //!   capture brackets, king-in-check glow, last-move arrow.
-//! * `icon_{flip,takeback,resign,draw}.svg` — the side-panel buttons
-//!   (consumed by the game-flow subtask's icon row).
-//! * `result_{mate,stalemate,timeout}.svg` — GameOver symbols (consumed
-//!   by the game-flow subtask's result screen; other outcomes stay
-//!   text).
+//! * `icon_{flip,takeback,resign,draw}.svg` — the in-game toolbar
+//!   buttons (row 0 of the icons sheet).
+//! * `icon_{new,prev,next}.svg` — the Start/Review toolbar buttons
+//!   (row 1 of the icons sheet): New Game and the position-browser
+//!   arrows.
+//! * `result_{mate,stalemate,timeout}.svg` — the result popup symbols
+//!   (other outcomes stay text).
 //! * `promo_{w,b}{q,n,r,b}.svg` — promotion badges, USER-CONFIRMED
 //!   mapping: row 0 = white, row 1 = black; columns Q, N, R, B.
 //! * `board.svg` — the whole-board background image (64 squares as a
@@ -43,7 +45,7 @@ use eframe::egui::Image;
 use shakmaty::{Color, Role};
 
 // ---------------------------------------------------------------------------
-// Embedded SVGs (the 32-file set of assets/vector)
+// Embedded SVGs (the 35-file set of assets/vector)
 // ---------------------------------------------------------------------------
 
 /// White pieces: `piece_w{k,q,r,b,n,p}.svg`.
@@ -67,11 +69,17 @@ const HIGHLIGHT_CAPTURE: &[u8] = include_bytes!("../assets/vector/highlight_capt
 const HIGHLIGHT_CHECK: &[u8] = include_bytes!("../assets/vector/highlight_check.svg");
 const HIGHLIGHT_LASTMOVE: &[u8] = include_bytes!("../assets/vector/highlight_lastmove.svg");
 
-/// Side-panel button icons: `icon_{flip,takeback,resign,draw}.svg`.
+/// Toolbar button icons: `icon_{flip,takeback,resign,draw}.svg` (icons
+/// sheet row 0 — the in-game controls).
 const ICON_FLIP: &[u8] = include_bytes!("../assets/vector/icon_flip.svg");
 const ICON_TAKEBACK: &[u8] = include_bytes!("../assets/vector/icon_takeback.svg");
 const ICON_RESIGN: &[u8] = include_bytes!("../assets/vector/icon_resign.svg");
 const ICON_DRAW: &[u8] = include_bytes!("../assets/vector/icon_draw.svg");
+/// Toolbar button icons: `icon_{new,prev,next}.svg` (icons sheet row 1 —
+/// the Start/Review controls: New Game and the position arrows).
+const ICON_NEW: &[u8] = include_bytes!("../assets/vector/icon_new.svg");
+const ICON_PREV: &[u8] = include_bytes!("../assets/vector/icon_prev.svg");
+const ICON_NEXT: &[u8] = include_bytes!("../assets/vector/icon_next.svg");
 
 /// GameOver symbols: `result_{mate,stalemate,timeout}.svg`.
 const RESULT_MATE: &[u8] = include_bytes!("../assets/vector/result_mate.svg");
@@ -135,6 +143,28 @@ fn piece_asset(color: Color, role: Role) -> (&'static str, &'static [u8]) {
 /// single lookup.
 pub fn piece(color: Color, role: Role) -> Image<'static> {
     from_asset(piece_asset(color, role))
+}
+
+/// Vertical center of one role's ink in its 256-cell. Values are pixel
+/// bounds measured from resvg's 256x256 rasterization of the authored
+/// sheets, including strokes: king 115.5/256, queen 133/256, rook
+/// 135/256, bishop 128/256, knight 130/256, pawn 130.5/256. The renderer
+/// centers this visible ink on the square, not the transparent cell.
+/// Both colors share geometry; a test pins all 12 rendered bounds.
+pub fn ink_center_y(role: Role) -> f32 {
+    const INK_CENTERS: [(Role, f32); 6] = [
+        (Role::King, 115.5 / 256.0),
+        (Role::Queen, 133.0 / 256.0),
+        (Role::Rook, 135.0 / 256.0),
+        (Role::Bishop, 128.0 / 256.0),
+        (Role::Knight, 130.0 / 256.0),
+        (Role::Pawn, 130.5 / 256.0),
+    ];
+    INK_CENTERS
+        .into_iter()
+        .find(|(r, _)| *r == role)
+        .map(|(_, y)| y)
+        .unwrap_or(0.5)
 }
 
 /// The `(loader URI, embedded bytes)` pair of a promotion badge — row 0 =
@@ -207,7 +237,7 @@ pub fn highlight_lastmove() -> Image<'static> {
     from_asset(highlight_asset(Highlight::LastMove))
 }
 
-/// The side-panel button icons cropped from `data/icons.svg`.
+/// The toolbar button icons cropped from `data/icons.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Icon {
     /// Flip Board (orientation toggle).
@@ -218,6 +248,12 @@ enum Icon {
     Resign,
     /// Offer Draw.
     Draw,
+    /// New Game (opens the setup popup).
+    New,
+    /// Previous position (the Review browser).
+    Prev,
+    /// Next position (the Review browser).
+    Next,
 }
 
 /// The `(loader URI, embedded bytes)` pair of a button icon.
@@ -227,6 +263,9 @@ fn icon_asset(icon: Icon) -> (&'static str, &'static [u8]) {
         Icon::Takeback => ("bytes://icon_takeback.svg", ICON_TAKEBACK),
         Icon::Resign => ("bytes://icon_resign.svg", ICON_RESIGN),
         Icon::Draw => ("bytes://icon_draw.svg", ICON_DRAW),
+        Icon::New => ("bytes://icon_new.svg", ICON_NEW),
+        Icon::Prev => ("bytes://icon_prev.svg", ICON_PREV),
+        Icon::Next => ("bytes://icon_next.svg", ICON_NEXT),
     }
 }
 
@@ -250,8 +289,23 @@ pub fn icon_draw() -> Image<'static> {
     from_asset(icon_asset(Icon::Draw))
 }
 
-/// The GameOver symbols cropped from `data/result.svg` (row 1); every
-/// other outcome falls back to text.
+/// The New Game button icon.
+pub fn icon_new() -> Image<'static> {
+    from_asset(icon_asset(Icon::New))
+}
+
+/// The Previous-position button icon (the Review browser).
+pub fn icon_prev() -> Image<'static> {
+    from_asset(icon_asset(Icon::Prev))
+}
+
+/// The Next-position button icon (the Review browser).
+pub fn icon_next() -> Image<'static> {
+    from_asset(icon_asset(Icon::Next))
+}
+
+/// The result popup symbols cropped from `data/result.svg` (row 1);
+/// every other outcome falls back to text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultSymbol {
     /// Checkmate crown.
@@ -271,17 +325,17 @@ fn result_asset(symbol: ResultSymbol) -> (&'static str, &'static [u8]) {
     }
 }
 
-/// The checkmate crown for the GameOver screen.
+/// The checkmate crown for the result popup.
 pub fn result_mate() -> Image<'static> {
     from_asset(result_asset(ResultSymbol::Mate))
 }
 
-/// The stalemate symbol for the GameOver screen.
+/// The stalemate symbol for the result popup.
 pub fn result_stalemate() -> Image<'static> {
     from_asset(result_asset(ResultSymbol::Stalemate))
 }
 
-/// The timeout clock for the GameOver screen.
+/// The timeout clock for the result popup.
 pub fn result_timeout() -> Image<'static> {
     from_asset(result_asset(ResultSymbol::Timeout))
 }
@@ -310,7 +364,7 @@ mod tests {
     use super::*;
     use eframe::egui::SizeHint;
 
-    /// The complete embedded set as `(file name, bytes)` — 32 SVGs.
+    /// The complete embedded set as `(file name, bytes)` — 35 SVGs.
     fn all_svgs() -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("piece_wk.svg", PIECE_WK),
@@ -333,6 +387,9 @@ mod tests {
             ("icon_takeback.svg", ICON_TAKEBACK),
             ("icon_resign.svg", ICON_RESIGN),
             ("icon_draw.svg", ICON_DRAW),
+            ("icon_new.svg", ICON_NEW),
+            ("icon_prev.svg", ICON_PREV),
+            ("icon_next.svg", ICON_NEXT),
             ("result_mate.svg", RESULT_MATE),
             ("result_stalemate.svg", RESULT_STALEMATE),
             ("result_timeout.svg", RESULT_TIMEOUT),
@@ -377,11 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_embeds_exactly_32_assets() {
+    fn the_registry_embeds_exactly_35_assets() {
         // Act
         let all = all_svgs();
         // Assert — the documented set size; new assets extend this list.
-        assert_eq!(all.len(), 32);
+        assert_eq!(all.len(), 35);
     }
 
     #[test]
@@ -413,7 +470,7 @@ mod tests {
     /// Edge of one cell in the sheets' authoring grid.
     const CELL: u32 = 256;
 
-    /// The 31 cell crops as `(sheet, registry file, x0, y0)` — the exact
+    /// The 34 cell crops as `(sheet, registry file, x0, y0)` — the exact
     /// slice table `tools/split_sheets.py` derives (mirrored here so the
     /// test can re-derive every registry file from the sheets).
     fn sheet_slices() -> Vec<(&'static str, String, u32, u32)> {
@@ -431,8 +488,13 @@ mod tests {
         for (name, ci) in [("dot", 0), ("capture", 1), ("check", 2), ("lastmove", 3)] {
             slices.push(("highlights.svg", format!("highlight_{name}.svg"), ci * CELL, 0));
         }
+        // Icons sheet row 0: the in-game controls.
         for (name, ci) in [("flip", 0), ("takeback", 1), ("resign", 2), ("draw", 3)] {
             slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, 0));
+        }
+        // Icons sheet row 1: New Game and the position-browser arrows.
+        for (name, ci) in [("new", 0), ("prev", 1), ("next", 2)] {
+            slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, CELL));
         }
         for (name, ci) in [("mate", 0), ("stalemate", 1), ("timeout", 2)] {
             slices.push((
@@ -550,6 +612,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn piece_ink_centers_match_rasterized_bounds_for_both_colors() {
+        for (name, bytes, role) in [
+            ("white king", PIECE_WK, Role::King),
+            ("black king", PIECE_BK, Role::King),
+            ("white queen", PIECE_WQ, Role::Queen),
+            ("black queen", PIECE_BQ, Role::Queen),
+            ("white rook", PIECE_WR, Role::Rook),
+            ("black rook", PIECE_BR, Role::Rook),
+            ("white bishop", PIECE_WB, Role::Bishop),
+            ("black bishop", PIECE_BB, Role::Bishop),
+            ("white knight", PIECE_WN, Role::Knight),
+            ("black knight", PIECE_BN, Role::Knight),
+            ("white pawn", PIECE_WP, Role::Pawn),
+            ("black pawn", PIECE_BP, Role::Pawn),
+        ] {
+            let image = rasterize(bytes);
+            let mut min_x = image.width();
+            let mut max_x = 0;
+            let mut min_y = image.height();
+            let mut max_y = 0;
+            for (index, pixel) in image.pixels().iter().enumerate() {
+                if pixel.a() > 0 {
+                    let x = index % image.width();
+                    let y = index / image.width();
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            let ink_center_x = (min_x + max_x + 1) as f32 / (2.0 * image.width() as f32);
+            let measured_center_y =
+                (min_y + max_y + 1) as f32 / (2.0 * image.height() as f32);
+            assert!(
+                (ink_center_x - 0.5).abs() <= 1.0 / image.width() as f32,
+                "{name} visible ink should be horizontally centered, got {ink_center_x}"
+            );
+            assert!(
+                (measured_center_y - ink_center_y(role)).abs() <= 1.0 / image.height() as f32,
+                "{name} measured center {measured_center_y} disagrees with role offset {}",
+                ink_center_y(role)
+            );
+        }
+    }
+
     /// Pixel area of the 256x256 rasterization cell every guard measures
     /// against; floors are fractions of it, not magic pixel counts.
     const CELL_PIXELS: usize = 256 * 256;
@@ -569,15 +677,15 @@ mod tests {
             | "piece_br.svg" | "piece_bb.svg" | "piece_bn.svg" | "piece_bp.svg" => {
                 fraction_of_cell(4)
             }
-            // The dot measures 11%, the capture brackets 12%, and the
-            // arrow 11% with the final thinner contour.
-            "highlight_dot.svg" | "highlight_capture.svg" | "highlight_lastmove.svg" => {
-                fraction_of_cell(2)
-            }
+            // The dot measures 11%, capture wedges 12%, and the latest
+            // hairline arrow is intentionally very thin (~1.3%).
+            "highlight_dot.svg" | "highlight_capture.svg" => fraction_of_cell(2),
+            "highlight_lastmove.svg" => fraction_of_cell(1),
             // The full-cell check glow rect measures 87%.
             "highlight_check.svg" => fraction_of_cell(25),
             // The ui-tile badges (icons and result symbols) measure 80%.
             "icon_flip.svg" | "icon_takeback.svg" | "icon_resign.svg" | "icon_draw.svg"
+            | "icon_new.svg" | "icon_prev.svg" | "icon_next.svg"
             | "result_mate.svg" | "result_stalemate.svg" | "result_timeout.svg" => {
                 fraction_of_cell(40)
             }
@@ -593,12 +701,11 @@ mod tests {
     }
 
     #[test]
-    fn the_last_move_arrow_is_authored_pointing_down() {
+    fn the_last_move_arrow_is_authored_pointing_up() {
         // Arrange — the new arrow glyph, rasterized headlessly. The glyph
-        // is a wide tail fanning out below its top point and tapering to
-        // a spike, so a DOWN-pointing pose carries clearly more visible
-        // mass above the midline than below it (an up-pointing glyph
-        // would reverse the ratio).
+        // is a hairline shaft with its arrowhead at the top. The head's
+        // two wings make the upper half measurably broader than the lower
+        // half, pinning the UP-pointing base pose.
         let image = rasterize(HIGHLIGHT_LASTMOVE);
 
         // Act — visible mass per vertical half.
@@ -615,11 +722,11 @@ mod tests {
         }
 
         // Assert — the intrinsic base pose the board's rotation math
-        // relies on (arrow_angle aims a down glyph); a re-authored
-        // flipped glyph fails here and the math must be revisited.
+        // relies on (arrow_placement aims an up glyph); a flipped glyph
+        // fails here and the math must be revisited.
         assert!(
-            top > bottom * 2,
-            "the arrow must be tail-heavy above the midline (pointing down), \
+            top > bottom,
+            "the arrowhead should make the top half broader (pointing up), \
              got top {top} vs bottom {bottom}"
         );
     }
@@ -759,6 +866,9 @@ mod tests {
             (Icon::Takeback, "bytes://icon_takeback.svg", ICON_TAKEBACK),
             (Icon::Resign, "bytes://icon_resign.svg", ICON_RESIGN),
             (Icon::Draw, "bytes://icon_draw.svg", ICON_DRAW),
+            (Icon::New, "bytes://icon_new.svg", ICON_NEW),
+            (Icon::Prev, "bytes://icon_prev.svg", ICON_PREV),
+            (Icon::Next, "bytes://icon_next.svg", ICON_NEXT),
         ];
         for (kind, uri, bytes) in icons {
             let (found_uri, found_bytes) = icon_asset(kind);
@@ -780,7 +890,7 @@ mod tests {
 
     #[test]
     fn board_resolves_the_whole_board_image() {
-        // Act + Assert — the 32nd asset: the board background image.
+        // Act + Assert — the 35th asset: the board background image.
         let (uri, bytes) = board_asset();
         assert_eq!(uri, "bytes://board.svg");
         assert_eq!(bytes, BOARD);

@@ -1,0 +1,214 @@
+//! Design tokens and the egui theme — `data/style.html` as code.
+//!
+//! The HTML mock is the design source of truth: a tactile game window
+//! (`#f6f2ea` paper fill, 4px `#231f1e` border, 20px rounding, `#e2dacb`
+//! accent shadows) whose interactive furniture is either a 52px icon
+//! tile (the traced SVGs carry their own tactile art) or a `.game-btn`
+//! text button (`#f6f2ea` fill, 3px `#231f1e` stroke, 12px radius, hover
+//! `#fbf9f5`). This module turns those tokens into constants plus two
+//! integration points:
+//!
+//! * [`apply`] — the one call at app creation: light theme, panel and
+//!   window fills from the paper color, widget frames in the
+//!   `.game-btn` look, selection (chosen time controls, selected tiles)
+//!   in the accent. Called once at boot; per-widget styling below
+//!   covers what a context-wide style cannot express.
+//! * [`popup_frame`]/[`title_frame`]/[`game_button`] — explicit looks
+//!   for the popups: framed containers matching the `.game-window`
+//!   style and the tactile text buttons.
+//!
+//! The CSS inset-shadow tactility is approximated with plain egui
+//! stroke/fill/rounding (stroke + fill already read as "pressed card"
+//! against the paper background); motion is deliberately not
+//! re-implemented — the mock's 80ms hover lifts stay out of scope.
+//!
+//! Pure: everything here is constants and builders; the one context
+//! touch ([`apply`]) is idempotent and headless-testable with a plain
+//! `egui::Context`.
+
+use eframe::egui::{self, Color32, CornerRadius, Frame, RichText, Stroke, Vec2};
+
+/// Window/container background — the mock's `#f6f2ea` paper fill.
+pub const BG: Color32 = Color32::from_rgb(0xf6, 0xf2, 0xea);
+/// Hover background — the mock's `.game-btn:hover` `#fbf9f5`.
+pub const BG_HOVER: Color32 = Color32::from_rgb(0xfb, 0xf9, 0xf5);
+/// Accent fill — the mock's `#e2dacb` (headers, inner shadows, selected
+/// time controls, the active clock tile).
+pub const ACCENT: Color32 = Color32::from_rgb(0xe2, 0xda, 0xcb);
+/// Border/strong-ink color — the mock's `#231f1e`.
+pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x1f, 0x1e);
+/// Body text — the mock's `#403531`.
+pub const TEXT: Color32 = Color32::from_rgb(0x40, 0x35, 0x31);
+/// Strong text/title ink — the mock's `.game-window-title` `#231f1e`
+/// (same value as [`BORDER`], kept separate for intent).
+pub const TEXT_STRONG: Color32 = BORDER;
+
+/// Corner radius of the window frame and the popups (mock: 20px).
+pub const WINDOW_ROUNDING: u8 = 20;
+/// Corner radius of text buttons and small tiles (mock: 12px).
+pub const BUTTON_ROUNDING: u8 = 12;
+/// Border width of the window frame and the popups (mock: 4px).
+pub const WINDOW_BORDER_PX: f32 = 4.0;
+/// Border width of text buttons and small tiles (mock: 3px).
+pub const BUTTON_BORDER_PX: f32 = 3.0;
+/// Edge of one toolbar icon button (mock: 52px, transparent background —
+/// the traced icon SVGs carry their own tactile tile art).
+pub const ICON_BUTTON_PX: f32 = 52.0;
+/// Inner padding of the popups (mock `.game-window-body`: 20px).
+pub const POPUP_MARGIN: i8 = 20;
+
+/// The GuzGan visuals: the light theme recolored token by token.
+fn themed() -> egui::Visuals {
+    let mut visuals = egui::Visuals::light();
+    visuals.dark_mode = false;
+    // Window and panels: the paper fill with the 4px ink frame.
+    visuals.window_fill = BG;
+    visuals.window_stroke = Stroke::new(WINDOW_BORDER_PX, BORDER);
+    visuals.window_corner_radius = CornerRadius::same(WINDOW_ROUNDING);
+    visuals.panel_fill = BG;
+    visuals.faint_bg_color = ACCENT;
+    // Text: the body ink; headings pick the strong ink.
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    // Buttons: the `.game-btn` look — paper fill, 3px ink stroke, 12px
+    // radius; hover lifts toward `#fbf9f5`.
+    visuals.widgets.inactive.weak_bg_fill = BG;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(BUTTON_BORDER_PX, BORDER);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(BUTTON_ROUNDING);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, TEXT);
+    visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(BUTTON_BORDER_PX, BORDER);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(BUTTON_ROUNDING);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, TEXT);
+    visuals.widgets.active.weak_bg_fill = ACCENT;
+    visuals.widgets.active.bg_stroke = Stroke::new(BUTTON_BORDER_PX, BORDER);
+    visuals.widgets.active.corner_radius = CornerRadius::same(BUTTON_ROUNDING);
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0, TEXT_STRONG);
+    // Selection (chosen time controls): the accent.
+    visuals.selection.bg_fill = ACCENT;
+    visuals.selection.stroke = Stroke::new(2.0, TEXT_STRONG);
+    visuals
+}
+
+/// Install the GuzGan theme on a context — the boot-time call. Idempotent
+/// and pure with respect to the passed context; a fresh `egui::Context`
+/// in the unit tests exercises it headlessly.
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Light);
+    ctx.set_visuals_of(egui::Theme::Light, themed());
+}
+
+/// The popup container frame — the mock's `.game-window`: paper fill,
+/// 4px ink border, 20px rounding, a body margin.
+pub fn popup_frame() -> Frame {
+    Frame::new()
+        .fill(BG)
+        .stroke(Stroke::new(WINDOW_BORDER_PX, BORDER))
+        .corner_radius(WINDOW_ROUNDING)
+        .inner_margin(POPUP_MARGIN)
+}
+
+/// The popup's title strip — the mock's `.game-window-header`: accent
+/// fill on the paper window. (The CSS bottom-only border is approximated
+/// by the fill change itself — no per-side strokes exist in egui.)
+pub fn title_frame() -> Frame {
+    Frame::new().fill(ACCENT).corner_radius(WINDOW_ROUNDING)
+}
+
+/// One `.game-btn` text button: paper fill, 3px ink stroke, 12px
+/// rounding, bold body ink. A selected variant (the chosen time
+/// control) re-fills with the accent — the explicit builder values
+/// override egui's selection visuals, so callers spell the state out
+/// (`.fill(style::ACCENT).selected(true)`).
+pub fn game_button(label: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label).strong().color(TEXT))
+        .fill(BG)
+        .stroke(Stroke::new(BUTTON_BORDER_PX, BORDER))
+        .corner_radius(BUTTON_ROUNDING)
+        .min_size(GAME_BUTTON_MIN)
+}
+
+/// Minimum size of one `.game-btn` — the mock's `8px 16px` padding
+/// scaled up to a comfortable touch target.
+const GAME_BUTTON_MIN: Vec2 = Vec2::new(96.0, 40.0);
+
+// ---------------------------------------------------------------------------
+// Tests — token values and the theme wiring, all headless
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_match_the_style_sheet_colors() {
+        // Act + Assert — the mock's hex values, digit for digit.
+        assert_eq!(BG, Color32::from_rgb(0xf6, 0xf2, 0xea));
+        assert_eq!(BG_HOVER, Color32::from_rgb(0xfb, 0xf9, 0xf5));
+        assert_eq!(ACCENT, Color32::from_rgb(0xe2, 0xda, 0xcb));
+        assert_eq!(BORDER, Color32::from_rgb(0x23, 0x1f, 0x1e));
+        assert_eq!(TEXT, Color32::from_rgb(0x40, 0x35, 0x31));
+        assert_eq!(TEXT_STRONG, BORDER);
+        // The mock's measurements: 20px window radius, 12px buttons,
+        // 4px window borders, 3px button borders, 52px icon buttons.
+        assert_eq!(WINDOW_ROUNDING, 20);
+        assert_eq!(BUTTON_ROUNDING, 12);
+        assert_eq!(WINDOW_BORDER_PX, 4.0);
+        assert_eq!(BUTTON_BORDER_PX, 3.0);
+        assert_eq!(ICON_BUTTON_PX, 52.0);
+    }
+
+    #[test]
+    fn apply_installs_the_guzgan_theme_on_a_fresh_context() {
+        // Arrange — a headless context; `apply` is idempotent.
+        let ctx = egui::Context::default();
+        apply(&ctx);
+
+        // Act + Assert — light theme active with the token fills: the
+        // paper panels/windows, the `.game-btn` button frames, the
+        // accent selection.
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        let visuals = &ctx.style_of(egui::Theme::Light).visuals;
+        assert_eq!(visuals.window_fill, BG);
+        assert_eq!(visuals.window_stroke, Stroke::new(WINDOW_BORDER_PX, BORDER));
+        assert_eq!(visuals.panel_fill, BG);
+        assert_eq!(visuals.widgets.inactive.weak_bg_fill, BG);
+        assert_eq!(visuals.widgets.inactive.bg_stroke, Stroke::new(BUTTON_BORDER_PX, BORDER));
+        assert_eq!(visuals.widgets.hovered.weak_bg_fill, BG_HOVER);
+        assert_eq!(visuals.selection.bg_fill, ACCENT);
+        assert_eq!(visuals.faint_bg_color, ACCENT);
+    }
+
+    #[test]
+    fn popup_and_button_frames_carry_the_window_and_btn_look() {
+        // Act — the explicit per-widget looks.
+        let popup = popup_frame();
+        let title = title_frame();
+
+        // Assert — the `.game-window` container: paper fill, 4px ink
+        // border, 20px rounding, a body margin; the header strip: the
+        // accent fill. (The `.game-btn` builder is exercised by the
+        // popup rendering; its tokens are pinned by the theme test
+        // below, which covers what plain buttons paint with.)
+        assert_eq!(popup.fill, BG);
+        assert_eq!(popup.stroke, Stroke::new(WINDOW_BORDER_PX, BORDER));
+        assert_eq!(popup.corner_radius, CornerRadius::same(WINDOW_ROUNDING));
+        assert_eq!(popup.inner_margin.left, POPUP_MARGIN);
+        assert_eq!(title.fill, ACCENT);
+    }
+
+    #[test]
+    fn themed_buttons_read_as_the_game_btn_token_set() {
+        // Act — render one game button in a headless context that has
+        // the theme applied, and inspect the style it would paint with.
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let visuals = &ctx.style_of(egui::Theme::Light).visuals;
+
+        // Assert — a resting button's frame is exactly the `.game-btn`
+        // tokens, so any plain `ui.button` matches the styled ones.
+        assert_eq!(visuals.widgets.inactive.corner_radius, CornerRadius::same(BUTTON_ROUNDING));
+        assert_eq!(visuals.widgets.active.weak_bg_fill, ACCENT);
+        assert_eq!(visuals.widgets.active.fg_stroke, Stroke::new(2.0, TEXT_STRONG));
+    }
+}

@@ -57,6 +57,10 @@ mod pgn;
 #[path = "../src/rating.rs"]
 mod rating;
 
+#[path = "../src/style.rs"]
+#[allow(dead_code)]
+mod style;
+
 #[path = "../src/app.rs"]
 #[allow(dead_code)]
 mod app;

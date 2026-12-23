@@ -1,11 +1,18 @@
 //! Chess board widget: board.svg background, SVG pieces and overlays,
-//! click-click move entry, promotion picker.
+//! click-click move entry, promotion picker, view-only positions.
 //!
-//! [`show`] is the whole public surface: it renders one frame of the board
-//! from the current [`GameState`](crate::game::GameState) plus the current
-//! [`Orientation`] (the app layer owns the toggle) and reports what the
-//! player completed as a [`BoardAction`]. The app stays free of board
-//! geometry, hit-testing and promotion bookkeeping.
+//! Two public surfaces:
+//! * [`show`] — the interactive board: it renders one frame from the
+//!   current [`GameState`](crate::game::GameState) plus the current
+//!   [`Orientation`] (the app layer owns the toggle) and reports what
+//!   the player completed as a [`BoardAction`]. The app stays free of
+//!   board geometry, hit-testing and promotion bookkeeping.
+//! * [`show_position`] — the view-only board: the same background,
+//!   pieces, check glow and last-move arrow for an arbitrary position,
+//!   with no selection state, no click handling and no picker. The
+//!   Start screen's static board and the Review screen's position
+//!   browser render through it; clicks outside a live game land
+//!   nowhere.
 //!
 //! * Rendering follows the official painter + allocate pattern with the
 //!   egui 0.38 `Image::paint_at` extension for the SVG set: the square
@@ -38,12 +45,12 @@
 //!   skip the picker.
 //!
 //! All decisions run through pure helpers over plain geometry and game
-//! data — they carry the unit tests; `show` and its paint siblings are a
-//! thin egui shell over them (test-coverage.md: framework glue stays
-//! untested).
+//! data — they carry the unit tests; `show`, `show_position` and the
+//! paint siblings are a thin egui shell over them (test-coverage.md:
+//! framework glue stays untested).
 
-use eframe::egui::{Color32, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
-use shakmaty::{Color, File, Move, Position, Rank, Role, Square};
+use eframe::egui::{Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
+use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
 use crate::game::GameState;
 use crate::pieces;
@@ -51,7 +58,14 @@ use crate::pieces;
 /// Upper bound for one board square in px. The target range is ~72-96 px;
 /// the board shrinks below that only when the window is smaller than the
 /// app minimum — it always fits the available space instead of clipping.
-const MAX_SQUARE_PX: f32 = 96.0;
+/// Public so the app layer can size the window to fit the capped board
+/// exactly (see [`board_side`]).
+pub const MAX_SQUARE_PX: f32 = 96.0;
+/// Board pieces paint larger than their square by this factor: the
+/// traced SVGs carry generous transparent margins, and a real chess set
+/// has tall pieces slightly overhanging the square above. The glyphs
+/// stay centered and the square mapping is untouched.
+const PIECE_SCALE: f32 = 1.2;
 /// Selection tint, drawn under the pieces on the selected square.
 const SELECTED_TINT: Color32 = Color32::from_rgba_unmultiplied_const(155, 199, 0, 110);
 /// Edge of one promotion badge in the picker row, in px.
@@ -126,9 +140,11 @@ impl Orientation {
 /// move, if any.
 ///
 /// Immediate-mode glue: reads the persisted interaction state, paints the
-/// board image, the overlays and the SVG pieces, resolves the click of
-/// this frame through the pure [`click_outcome`] transition, renders the
-/// promotion picker when one is pending, and persists the resulting state.
+/// board image, the overlays and the SVG pieces with the drag-and-drop
+/// interaction (press lifts the player's piece, release drops it), and
+/// resolves the drop of this frame through the pure [`click_outcome`]
+/// transition, renders the promotion picker when one is pending, and
+/// persists the resulting state.
 pub fn show(
     ui: &mut Ui,
     game: &GameState,
@@ -138,15 +154,36 @@ pub fn show(
     let mut state = load_interaction(ui, game);
     let mut action = BoardAction::None;
 
-    if let Some(clicked) = paint_board(ui, game, orientation, state) {
-        match click_outcome(state, clicked, game, player_color) {
-            ClickOutcome::Selection(next) => state = next,
-            ClickOutcome::PromotionPending { from, to } => {
-                state = InteractionState::AwaitingPromotion { from, to };
-            }
-            ClickOutcome::Move(m) => {
-                state = InteractionState::Idle;
-                action = BoardAction::MovePlayed(m);
+    match paint_board(ui, game, player_color, orientation, &mut state) {
+        None => {}
+        Some(BoardRelease::Cancelled) => {
+            // A release that never hit the board — outside the window or
+            // beyond the board rect — returns the piece home and clears
+            // everything (session decision: drags never linger).
+            log::debug!("drop outcome: {state:?} released off-board -> cleared");
+            state = InteractionState::Idle;
+        }
+        Some(BoardRelease::Drop(dropped)) => {
+            match click_outcome(state, dropped, game, player_color) {
+                ClickOutcome::Selection(next) => {
+                    // Drag-only interaction: a drop never leaves a
+                    // selection behind — the next press re-derives it.
+                    log::debug!(
+                        "drop outcome: {state:?} + {dropped:?} -> {next:?}, cleared after release"
+                    );
+                    state = InteractionState::Idle;
+                }
+                ClickOutcome::PromotionPending { from, to } => {
+                    log::debug!(
+                        "drop outcome: {state:?} + {dropped:?} -> promotion {from:?}->{to:?}"
+                    );
+                    state = InteractionState::AwaitingPromotion { from, to };
+                }
+                ClickOutcome::Move(m) => {
+                    log::debug!("drop outcome: {state:?} + {dropped:?} -> move {m:?}");
+                    state = InteractionState::Idle;
+                    action = BoardAction::MovePlayed(m);
+                }
             }
         }
     }
@@ -160,6 +197,32 @@ pub fn show(
 
     store_interaction(ui, game, state);
     action
+}
+
+/// Renders one frame of the board in **view-only** mode: the background,
+/// pieces, check glow and last-move arrow of an arbitrary position, with
+/// no interaction state, no click handling and no promotion picker —
+/// the Start screen's static initial position and the Review screen's
+/// position browser render through this. `last_move` is the viewed
+/// ply's from/to squares (the arrow overlay); pass `None` when nothing
+/// led to the position.
+pub fn show_position(
+    ui: &mut Ui,
+    position: &Chess,
+    last_move: Option<(Square, Square)>,
+    orientation: Orientation,
+) {
+    let available = ui.available_size();
+    let shortest = available.x.min(available.y);
+    let side = square_edge(shortest);
+    let (board, _response) = ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::hover());
+
+    paint_board_background(ui, board, orientation);
+    if let Some(king) = checked_king(position) {
+        pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
+    }
+    paint_last_move_arrow(ui, board, last_move, orientation);
+    paint_pieces_at(ui, board, position, orientation, None);
 }
 
 /// Screen rect of `square` when the board covers `board`.
@@ -186,6 +249,13 @@ fn square_at(pos: Pos2, board: Rect, orientation: Orientation) -> Option<Square>
 /// Square edge in px for the shorter side of the available board area.
 fn square_edge(shortest_side: f32) -> f32 {
     (shortest_side / 8.0).min(MAX_SQUARE_PX)
+}
+
+/// The board side length in points for the given available area — what
+/// both render paths allocate. Public so the app layer can measure the
+/// frame's chrome and auto-fit the window to the board.
+pub fn board_side(available: Vec2) -> f32 {
+    square_edge(available.min_elem()) * 8.0
 }
 
 /// Click-click interaction state of the board widget.
@@ -405,8 +475,7 @@ fn last_move_squares(game: &GameState) -> Option<(Square, Square)> {
 
 /// The square of the checked king — the side to move when the position is
 /// in check; `None` when nobody is.
-fn checked_king(game: &GameState) -> Option<Square> {
-    let position = game.position();
+fn checked_king(position: &Chess) -> Option<Square> {
     if position.is_check() {
         position.board().king_of(position.turn())
     } else {
@@ -414,14 +483,24 @@ fn checked_king(game: &GameState) -> Option<Square> {
     }
 }
 
-/// Rotation (radians) that aims the authored arrow glyph — it points
-/// straight down, a pose pinned empirically by the rasterization test in
-/// `pieces.rs` — from `from` toward `to` on screen. egui rotates
-/// clockwise for positive angles, so deriving the angle from the
-/// screen-space direction keeps both orientations correct.
-fn arrow_angle(from: Pos2, to: Pos2) -> f32 {
-    let direction = to - from;
-    (-direction.x).atan2(direction.y)
+/// Where the up-oriented last-move arrow sprite paints so that it
+/// stretches from `from_center` to `to_center`: a square-wide rect
+/// centered on the move's midpoint, long enough to reach half a square
+/// beyond each center, rotated so the sprite's authored up pose aims at
+/// the move direction. egui rotates with [cos, -sin; sin, cos], so
+/// R(angle) * (0, -1) = (sin, -cos) — the rotation is atan2(dx, -dy).
+fn arrow_placement(from_center: Pos2, to_center: Pos2, side: f32) -> (Rect, f32) {
+    let direction = to_center - from_center;
+    let angle = direction.x.atan2(-direction.y);
+    let midpoint = Pos2 {
+        x: (from_center.x + to_center.x) / 2.0,
+        y: (from_center.y + to_center.y) / 2.0,
+    };
+    let length = direction.length() + side;
+    (
+        Rect::from_center_size(midpoint, Vec2::new(side, length)),
+        angle,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -430,12 +509,23 @@ fn arrow_angle(from: Pos2, to: Pos2) -> f32 {
 
 /// Paints the board into a freshly allocated square rect and resolves
 /// the click of this frame, if any, to a square.
+/// What the pointer did to the board this frame.
+enum BoardRelease {
+    /// Press-drag-release that ended on `square`.
+    Drop(Square),
+    /// The button came up without the pointer over the board — outside
+    /// the window or beyond the board rect: the piece returns home and
+    /// nothing is selected.
+    Cancelled,
+}
+
 fn paint_board(
     ui: &mut Ui,
     game: &GameState,
+    player_color: Color,
     orientation: Orientation,
-    state: InteractionState,
-) -> Option<Square> {
+    state: &mut InteractionState,
+) -> Option<BoardRelease> {
     // Hold the picker row's space under the board while it is open.
     let picker_reserve = if matches!(state, InteractionState::AwaitingPromotion { .. }) {
         PICKER_RESERVE_PX
@@ -445,20 +535,124 @@ fn paint_board(
     let available = ui.available_size();
     let shortest = available.x.min((available.y - picker_reserve).max(0.0));
     let side = square_edge(shortest);
-    let (board, response) = ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::click());
+    let (board, response) =
+        ui.allocate_exact_size(Vec2::splat(side * 8.0), Sense::click_and_drag());
+
+    // While the button is held AND the pointer stays over the board, the
+    // press origin governs: the player's piece there is lifted — the
+    // ghost follows the pointer until release. When the pointer leaves
+    // the window mid-drag, egui's button-down flag stays latched, so the
+    // gate is `contains_pointer`: the piece visibly returns home the
+    // moment the mouse exits (session decision), and lifts again on
+    // re-entry. The release frame is NOT a held frame: the stored
+    // selection survives it and resolves the drop — pulling the
+    // derivation in here would see `press_origin == None` and clobber
+    // the state before the move lands. Pressing anything else cancels
+    // stale selections, including a pending promotion picker.
+    let pointer_on_board =
+        response.contains_pointer() && ui.input(|i| i.pointer.primary_down());
+    let lifted = if pointer_on_board {
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .and_then(|pos| square_at(pos, board, orientation));
+        match origin.filter(|sq| player_piece_at(game, *sq, player_color)) {
+            Some(from) => {
+                *state = InteractionState::PieceSelected { from };
+                Some(from)
+            }
+            None => {
+                *state = InteractionState::Idle;
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let painter = ui.painter_at(board);
     paint_board_background(ui, board, orientation);
-    paint_highlights(ui, &painter, board, game, orientation, state);
-    paint_pieces(ui, board, game, orientation);
-    paint_last_move(ui, board, game, orientation);
+    // The release frame still carries the stored selection so the drop
+    // resolves below, but suppress its legal-target dots immediately.
+    // Otherwise one stale frame paints them after the piece is released.
+    let visual_state = release_highlight_state(
+        *state,
+        ui.input(|i| i.pointer.primary_released()),
+    );
+    paint_highlights(ui, &painter, board, game, orientation, visual_state);
+    paint_last_move_arrow(ui, board, last_move_squares(game), orientation);
+    // The lifted piece is not painted on its origin square — it rides
+    // the pointer below.
+    paint_pieces_at(ui, board, game.position(), orientation, lifted);
+    if let Some(from) = lifted
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let piece = game
+            .position()
+            .board()
+            .piece_at(from)
+            .expect("a lifted square always holds the player's piece");
+        let drag_square = Rect::from_center_size(pos, Vec2::splat(side));
+        pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(drag_square, piece.role));
+    }
 
-    if !response.clicked() {
+    // Cursor feedback: the picking hand over liftable pieces, the
+    // closed hand while one is actually held (the board paints after
+    // the toolbar, so its choice is the frame's last word).
+    if lifted.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if response.hovered() {
+        let liftable = response
+            .hover_pos()
+            .and_then(|pos| square_at(pos, board, orientation))
+            .is_some_and(|sq| player_piece_at(game, sq, player_color));
+        if liftable {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+
+    // Release — with or without movement — drops the held piece: the
+    // drop square runs through the same pure transition that a second
+    // click used to; a release outside the board is an explicit cancel.
+    if !(response.clicked() || response.drag_stopped()) {
         return None;
     }
-    response
+    let release = response
         .interact_pointer_pos()
-        .and_then(|pos| square_at(pos, board, orientation))
+        .and_then(|pos| square_at(pos, board, orientation));
+    log::debug!(
+        "board release: pos={:?} board={:?} state={state:?} -> {release:?}",
+        response.interact_pointer_pos(),
+        board
+    );
+    Some(match release {
+        Some(square) => BoardRelease::Drop(square),
+        None => BoardRelease::Cancelled,
+    })
+}
+
+/// Keep the stored selection available to resolve the drop this frame,
+/// but hide its legal-target highlights on the release frame itself.
+fn release_highlight_state(
+    state: InteractionState,
+    primary_released: bool,
+) -> InteractionState {
+    if primary_released {
+        InteractionState::Idle
+    } else {
+        state
+    }
+}
+
+/// Whether the player may lift the piece on `square` right now: their
+/// own color, on their own turn — the same gate the pure drop
+/// transition enforces.
+fn player_piece_at(game: &GameState, square: Square, player_color: Color) -> bool {
+    game.turn() == player_color
+        && game
+            .position()
+            .board()
+            .piece_at(square)
+            .is_some_and(|piece| piece.color == player_color)
 }
 
 /// The board background: the user's `board.svg` image, stretched
@@ -493,7 +687,7 @@ fn paint_highlights(
     orientation: Orientation,
     state: InteractionState,
 ) {
-    if let Some(king) = checked_king(game) {
+    if let Some(king) = checked_king(game.position()) {
         pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
     }
 
@@ -512,29 +706,70 @@ fn paint_highlights(
     }
 }
 
-/// Overlays every piece of the position with its registry SVG, scaled to
+/// Overlays every piece of a position with its registry SVG, scaled to
 /// its square (resvg rasterizes at the rect's pixel size — crisp at any
 /// window size).
-fn paint_pieces(ui: &Ui, board: Rect, game: &GameState, orientation: Orientation) {
+fn paint_pieces_at(
+    ui: &Ui,
+    board: Rect,
+    position: &Chess,
+    orientation: Orientation,
+    skip: Option<Square>,
+) {
     for square in Square::ALL {
-        if let Some(piece) = game.position().board().piece_at(square) {
-            pieces::piece(piece.color, piece.role)
-                .paint_at(ui, square_rect(square, board, orientation));
+        if Some(square) == skip {
+            // The lifted piece is painted at the pointer instead.
+            continue;
+        }
+        if let Some(piece) = position.board().piece_at(square) {
+            let rect = square_rect(square, board, orientation);
+            pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(rect, piece.role));
         }
     }
 }
 
-/// The tapered last-move arrow over the destination square, rotated to
-/// aim from the move's origin at its destination in the current view.
-fn paint_last_move(ui: &Ui, board: Rect, game: &GameState, orientation: Orientation) {
-    let Some((from, to)) = last_move_squares(game) else {
+/// Scale a role's SVG slightly beyond the square, then offset its image
+/// rect so the artwork's measured ink center aligns with the square
+/// center. A small role-specific optical correction accounts for how
+/// pointed crowns look against the plinth: king 5% up; queen and rook 2%
+/// down.
+fn piece_rect(square: Rect, role: Role) -> Rect {
+    let size = square.size() * PIECE_SCALE;
+    let optical_y = match role {
+        Role::King => -0.05,
+        Role::Queen | Role::Rook => 0.02,
+        _ => 0.0,
+    };
+    let center = square.center()
+        + Vec2::new(
+            0.0,
+            (0.5 - pieces::ink_center_y(role)) * size.y + optical_y * square.height(),
+        );
+    Rect::from_center_size(center, size)
+}
+
+/// The tapered last-move arrow stretched over the move itself: tail at
+/// the piece's origin square, tip at its destination (the sprite is
+/// authored pointing up; [`arrow_placement`] rotates and sizes the
+/// square-wide rect between the two centers). `from_to` is the viewed
+/// ply's squares in king-from → king-landing terms; `None` draws
+/// nothing.
+fn paint_last_move_arrow(
+    ui: &Ui,
+    board: Rect,
+    from_to: Option<(Square, Square)>,
+    orientation: Orientation,
+) {
+    let Some((from, to)) = from_to else {
         return;
     };
     let from_center = square_rect(from, board, orientation).center();
     let to_center = square_rect(to, board, orientation).center();
+    let side = board.width() / 8.0;
+    let (rect, angle) = arrow_placement(from_center, to_center, side);
     pieces::highlight_lastmove()
-        .rotate(arrow_angle(from_center, to_center), Vec2::splat(0.5))
-        .paint_at(ui, square_rect(to, board, orientation));
+        .rotate(angle, Vec2::splat(0.5))
+        .paint_at(ui, rect);
 }
 
 /// Renders the promotion role picker row under the board — the registry's
@@ -571,6 +806,46 @@ fn promotion_picker(
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    #[test]
+    fn piece_ink_center_has_the_role_specific_optical_alignment() {
+        let square = Rect::from_min_size(pos2(20.0, 40.0), Vec2::splat(96.0));
+
+        for role in Role::ALL {
+            let image = piece_rect(square, role);
+            let ink_center = image.min.y + pieces::ink_center_y(role) * image.height();
+            let optical_y = match role {
+                Role::King => -0.05,
+                Role::Queen | Role::Rook => 0.02,
+                _ => 0.0,
+            };
+            assert!(
+                (ink_center - square.center().y - optical_y * square.height()).abs() < 1e-4,
+                "{role:?} ink center {ink_center} should have offset {optical_y} from square center {}",
+                square.center().y,
+            );
+            assert!(
+                (image.width() - square.width() * PIECE_SCALE).abs() < 1e-4,
+                "{role:?} image should retain the configured scale"
+            );
+        }
+    }
+
+    #[test]
+    fn legal_move_highlights_clear_on_release_without_losing_drop_state() {
+        let selected = InteractionState::PieceSelected { from: Square::E2 };
+
+        assert_eq!(
+            release_highlight_state(selected, true),
+            InteractionState::Idle,
+            "release frame hides the legal-target dots"
+        );
+        assert_eq!(
+            release_highlight_state(selected, false),
+            selected,
+            "while dragging, selection and legal-target dots remain visible"
+        );
+    }
 
     /// Italian-style opening that clears f1/g1 so White may castle kingside
     /// (the same script the game.rs castling test uses).
@@ -768,31 +1043,52 @@ mod tests {
     }
 
     #[test]
-    fn arrow_angle_aims_the_down_glyph_at_every_direction() {
-        // Arrange — the eight screen directions around a fixed origin.
+    fn arrow_placement_aims_the_up_glyph_and_stretches_between_squares() {
+        // Arrange — the eight screen directions around a fixed origin,
+        // with squares `side` wide and centers 24 px apart.
         let origin = pos2(40.0, 40.0);
+        let side = 32.0;
         let directions = [
-            vec2(0.0, 8.0),     // down: the authored base pose
-            vec2(8.0, 0.0),     // right
-            vec2(0.0, -8.0),   // up
-            vec2(-8.0, 0.0),   // left
-            vec2(8.0, 8.0),    // down-right
-            vec2(-8.0, 8.0),   // down-left
-            vec2(8.0, -8.0),   // up-right
-            vec2(-8.0, -8.0),  // up-left
+            vec2(0.0, 24.0),    // down
+            vec2(24.0, 0.0),    // right
+            vec2(0.0, -24.0),  // up: the authored base pose
+            vec2(-24.0, 0.0),  // left
+            vec2(24.0, 24.0),   // down-right
+            vec2(-24.0, 24.0),  // down-left
+            vec2(24.0, -24.0),  // up-right
+            vec2(-24.0, -24.0), // up-left
         ];
 
         // Act + Assert — rotating the glyph's tip by the produced angle
-        // must land exactly on the move's direction (egui rotates with
-        // [cos, -sin; sin, cos], so R(angle) * (0, 1) = (-sin, cos)).
+        // must land exactly on the move's direction: egui rotates with
+        // [cos, -sin; sin, cos], so R(angle) * (0, -1) = (sin, -cos).
+        // The rect must be centered on the move's midpoint, square
+        // wide, and reach half a square beyond both centers.
         for direction in directions {
-            let angle = arrow_angle(origin, origin + direction);
-            let aimed = Vec2::new(-angle.sin(), angle.cos());
+            let (rect, angle) = arrow_placement(origin, origin + direction, side);
+            let aimed = Vec2::new(angle.sin(), -angle.cos());
             let expected = direction / direction.length();
             assert!(
                 (aimed - expected).length() < 1e-5,
-                "direction {direction:?} must aim the glyph at {expected:?}, \
+                "direction {direction:?} must aim the up glyph at {expected:?}, \
                  got {aimed:?} from angle {angle}",
+            );
+            let midpoint = Pos2 {
+                x: origin.x + direction.x / 2.0,
+                y: origin.y + direction.y / 2.0,
+            };
+            assert!(
+                (rect.center() - midpoint).length() < 1e-5,
+                "rect must center on the move midpoint {midpoint:?}, got {:?}",
+                rect.center()
+            );
+            assert_eq!(rect.width(), side, "the arrow stays one square wide");
+            let expected_length = direction.length() + side;
+            assert!(
+                (rect.height() - expected_length).abs() < 1e-3,
+                "the arrow spans from the origin square to the destination: \
+                 want {expected_length}, got {}",
+                rect.height()
             );
         }
     }
@@ -826,9 +1122,11 @@ mod tests {
         let start = GameState::new();
         let mated = game_with(FOOLS_MATE_SCRIPT);
 
-        // Act + Assert — the glow targets the checked side's king.
-        assert_eq!(checked_king(&start), None);
-        assert_eq!(checked_king(&mated), Some(Square::E1));
+        // Act + Assert — the glow targets the checked side's king; the
+        // query works on any position, view-only boards included.
+        assert_eq!(checked_king(start.position()), None);
+        assert_eq!(checked_king(mated.position()), Some(Square::E1));
+        assert_eq!(checked_king(&Chess::default()), None);
         assert_eq!(mated.turn(), Color::White);
     }
 
@@ -1088,5 +1386,17 @@ mod tests {
         assert_eq!(refresh_interaction(stored, 3), InteractionState::Idle);
         assert_eq!(refresh_interaction(stored, 5), InteractionState::Idle);
         assert_eq!(refresh_interaction(None, 4), InteractionState::Idle);
+    }
+
+    #[test]
+    fn lifting_requires_the_players_own_piece_on_their_turn() {
+        // Arrange — the initial position, White to move.
+        let game = GameState::new();
+        // Act + Assert — White lifts a white piece; never a black one,
+        // an empty square, or anything as the other player.
+        assert!(player_piece_at(&game, Square::E2, Color::White));
+        assert!(!player_piece_at(&game, Square::E7, Color::White));
+        assert!(!player_piece_at(&game, Square::E4, Color::White));
+        assert!(!player_piece_at(&game, Square::E2, Color::Black));
     }
 }

@@ -38,6 +38,9 @@ const APP_DIR: &str = "guzgan";
 const CONFIG_FILE: &str = "config.toml";
 /// Subdirectory of the config dir that receives one PGN file per game.
 const GAMES_DIR: &str = "games";
+/// Rating persistence file name (inside the CACHE dir — regenerated
+/// state, not configuration).
+const RATING_FILE: &str = "rating.json";
 
 /// The default config file, written verbatim on first run. The comments are
 /// part of the file: they document every option for the user, which is the
@@ -208,6 +211,52 @@ pub fn config_dir() -> Result<PathBuf, ConfigError> {
         .ok_or(ConfigError::MissingHomeDir)
 }
 
+/// Pure: where GuzGan keeps mutable, regenerated data (PGN games and the
+/// rating file — session decision), per the XDG base-directory spec:
+/// `$XDG_CACHE_HOME` when set to a non-empty value, otherwise
+/// `$HOME/.cache` — plus the `guzgan` subdirectory.
+pub fn cache_dir() -> Result<PathBuf, ConfigError> {
+    resolve_xdg_cache_base()
+        .map(|base| base.join(APP_DIR))
+        .ok_or(ConfigError::MissingHomeDir)
+}
+
+/// Pure helper: the XDG cache root according to the environment.
+fn resolve_xdg_cache_base() -> Option<PathBuf> {
+    if let Some(xdg) = non_empty_var("XDG_CACHE_HOME") {
+        return Some(PathBuf::from(xdg));
+    }
+    non_empty_var("HOME").map(|home| PathBuf::from(home).join(".cache"))
+}
+
+/// Full path of the rating file: `cache_dir()/rating.json`.
+pub fn rating_file() -> Result<PathBuf, ConfigError> {
+    Ok(cache_dir()?.join(RATING_FILE))
+}
+
+/// Pure: expand a leading `~` (bare) or `~/` prefix to `home`. `~user`
+/// forms stay verbatim (documented behavior), as does everything else —
+/// no other shell-like expansion happens.
+fn expand_tilde_with(home: Option<&str>, path: &str) -> String {
+    if path == "~" {
+        return home.unwrap_or("~").to_owned();
+    }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = home
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_owned()
+}
+
+/// [`expand_tilde_with`] reading `$HOME`. The engine boundary applies
+/// this — spawn command tokens and `setoption` values — because the
+/// kernel never expands `~` and hand-edited config files naturally
+/// contain home-relative paths.
+pub fn expand_tilde(path: &str) -> String {
+    expand_tilde_with(std::env::var("HOME").ok().as_deref(), path)
+}
+
 /// Pure helper: the XDG config root according to the environment.
 fn resolve_xdg_base() -> Option<PathBuf> {
     if let Some(xdg) = non_empty_var("XDG_CONFIG_HOME") {
@@ -222,10 +271,11 @@ fn non_empty_var(key: &str) -> Option<OsString> {
     env::var_os(key).filter(|value| !value.is_empty())
 }
 
-/// Where each finished game is auto-saved as PGN: `config_dir()/games`.
+/// Where each finished game is auto-saved as PGN: `cache_dir()/games`
+/// (session decision — regenerated data lives under the XDG cache root).
 /// Pure path computation; the PGN writer creates the directory on first save.
 pub fn games_dir() -> Result<PathBuf, ConfigError> {
-    Ok(config_dir()?.join(GAMES_DIR))
+    Ok(cache_dir()?.join(GAMES_DIR))
 }
 
 /// Full path of the config file: `config_dir()/config.toml`.
@@ -510,29 +560,41 @@ mod tests {
     // ---- XDG path resolution (the only env-mutating test; see note) ----
 
     #[test]
-    fn config_dir_and_games_dir_follow_xdg_environment() {
+    fn config_cache_and_games_dirs_follow_xdg_environment() {
         // The environment is process-global and Rust runs tests in parallel,
         // so this is the single env-mutating test of the module: all env
         // scenarios run serially in here and the ambient values are restored
         // at the end. Other tests inject paths instead of reading the env.
         // Arrange – capture the ambient environment for restoration.
         let saved_xdg = env::var_os("XDG_CONFIG_HOME");
+        let saved_cache = env::var_os("XDG_CACHE_HOME");
         let saved_home = env::var_os("HOME");
 
-        // Act + Assert – fallback: $HOME/.config when XDG is unset.
+        // Act + Assert – fallback: $HOME/.config / $HOME/.cache when the
+        // XDG variables are unset.
         unsafe { env::remove_var("XDG_CONFIG_HOME") };
+        unsafe { env::remove_var("XDG_CACHE_HOME") };
         unsafe { env::set_var("HOME", "/home/guzgan-user") };
         let expected = PathBuf::from("/home/guzgan-user/.config/guzgan");
+        let expected_cache = PathBuf::from("/home/guzgan-user/.cache/guzgan");
         assert_eq!(config_dir().unwrap(), expected);
-        assert_eq!(games_dir().unwrap(), expected.join("games"));
+        assert_eq!(games_dir().unwrap(), expected_cache.join("games"));
+        assert_eq!(rating_file().unwrap(), expected_cache.join("rating.json"));
         assert_eq!(config_path().unwrap(), expected.join("config.toml"));
 
-        // $XDG_CONFIG_HOME takes precedence when set to a non-empty value.
+        // $XDG_CONFIG_HOME / $XDG_CACHE_HOME take precedence when set to
+        // non-empty values.
         unsafe { env::set_var("XDG_CONFIG_HOME", "/custom/xdg") };
+        unsafe { env::set_var("XDG_CACHE_HOME", "/custom/cache") };
         assert_eq!(config_dir().unwrap(), PathBuf::from("/custom/xdg/guzgan"));
+        assert_eq!(cache_dir().unwrap(), PathBuf::from("/custom/cache/guzgan"));
         assert_eq!(
             games_dir().unwrap(),
-            PathBuf::from("/custom/xdg/guzgan/games")
+            PathBuf::from("/custom/cache/guzgan/games")
+        );
+        assert_eq!(
+            rating_file().unwrap(),
+            PathBuf::from("/custom/cache/guzgan/rating.json")
         );
 
         // An empty $XDG_CONFIG_HOME counts as unset (XDG spec).
@@ -547,6 +609,7 @@ mod tests {
 
         // Restore the ambient environment.
         restore_env("XDG_CONFIG_HOME", &saved_xdg);
+        restore_env("XDG_CACHE_HOME", &saved_cache);
         restore_env("HOME", &saved_home);
     }
 
@@ -556,5 +619,25 @@ mod tests {
             Some(value) => unsafe { env::set_var(key, value) },
             None => unsafe { env::remove_var(key) },
         }
+    }
+
+    #[test]
+    fn tilde_expansion_covers_the_documented_forms() {
+        // Arrange
+        let home = Some("/home/p");
+        // Act + Assert: bare ~ and ~/… expand to the home directory.
+        assert_eq!(expand_tilde_with(home, "~"), "/home/p");
+        assert_eq!(
+            expand_tilde_with(home, "~/.config/guzgan/rodent"),
+            "/home/p/.config/guzgan/rodent"
+        );
+        // `~user` is unsupported and stays verbatim, as do interior
+        // tildes and absolute paths.
+        assert_eq!(expand_tilde_with(home, "~user/x"), "~user/x");
+        assert_eq!(expand_tilde_with(home, "x/~/y"), "x/~/y");
+        assert_eq!(expand_tilde_with(home, "/abs/path"), "/abs/path");
+        // Without a home nothing expands.
+        assert_eq!(expand_tilde_with(None, "~/x"), "~/x");
+        assert_eq!(expand_tilde_with(None, "~"), "~");
     }
 }

@@ -5,7 +5,7 @@ engine**, nothing else. Pick a time control, your color and the engine's maximum
 rating — then play. Your rating is tracked **per time control** (lichess-style
 Glicko-2), and every game is auto-saved as a PGN file.
 
-- **GUI**: Rust + [egui]/eframe, immediate mode. Linux (X11/Wayland).
+- **GUI**: Rust + [egui]/eframe, immediate mode. Linux/X11 (including WSLg).
 - **Engine**: any UCI engine whose strength can be limited (`UCI_LimitStrength` +
   `UCI_Elo`) — e.g. Stockfish.
 - **Self-contained**: every visual is embedded in the executable at compile time.
@@ -14,14 +14,12 @@ Glicko-2), and every game is auto-saved as a PGN file.
 
 ## Overview
 
-GuzGan's whole surface is:
-
-1. **Setup screen** — choose the time control (exactly 3+2, 5+3 or 10+5), your
-   color (White/Black) and the engine's maximum rating. Your three current
-   ratings are shown next to the form.
-2. **Playing screen** — the board, both clocks, and the icon row
-   (Flip Board / Take back / Resign / Offer Draw).
-3. **Game over screen** — the result symbol, the outcome and your rating change.
+GuzGan's whole surface is one chessboard and a toolbar. Start a game from the
+New Game popup (3+2 / 5+3 / 10+5, engine Elo, and color via white/black king
+icons); during play the toolbar offers Flip, Take Back, Resign and Offer Draw,
+with a minimal clock readout. At game end, a result popup confirms the outcome.
+After dismissing it, the board keeps the final position and the arrows browse
+the finished game.
 
 Games start from the standard position. The engine's UCI parameters are **not
 editable from the UI** — they live in the config file (below) and are applied
@@ -82,17 +80,21 @@ value = "1"
 
 | Option | Meaning |
 |---|---|
-| `engine_command` | **Required.** Engine executable — a path or a bare name resolved via `$PATH`. Arguments may be included (e.g. `"myengine --flag"`). An empty value is rejected at startup. |
+| `engine_command` | **Required.** Engine executable — a path or a bare name resolved via `$PATH`. Arguments may be included (e.g. `"myengine --flag"`). A leading `~`/`~/` (in the program and in arguments) is expanded to `$HOME` at startup — the kernel never expands `~`, so the app does it for hand-edited configs. An empty value is rejected at startup. |
 | `player_name` | Optional (default `"Player"`). Used in the PGN headers. |
-| `[[engine_option]]` | Optional list of `name`/`value` pairs, sent as `setoption name <name> value <value>` before every game. Values are deliberately strings — their meaning is engine-specific. |
+| `[[engine_option]]` | Optional list of `name`/`value` pairs, sent as `setoption name <name> value <value>` before every game. Values are deliberately strings — their meaning is engine-specific. A leading `~/` in a value is likewise expanded to `$HOME` (useful for engines taking file paths, e.g. personality books). |
 
 ### File locations
 
 | Path | Contents |
 |---|---|
 | `~/.config/guzgan/config.toml` | the configuration |
-| `~/.config/guzgan/rating.json` | your three per-time-control ratings |
-| `~/.config/guzgan/games/` | one PGN file per game (rated or abandoned) |
+| `~/.cache/guzgan/rating.json` | your three per-time-control ratings |
+| `~/.cache/guzgan/games/` | one PGN file per game (rated or abandoned) |
+
+Regenerated data (ratings, saved games) lives under the XDG cache root —
+`$XDG_CACHE_HOME` when set, otherwise `~/.cache` — while configuration
+stays under the config root (`$XDG_CONFIG_HOME`, otherwise `~/.config`).
 
 GuzGan follows the XDG base-directory spec: set `$XDG_CONFIG_HOME` to relocate
 the whole directory (an empty value counts as unset; `$HOME/.config` is the
@@ -124,13 +126,15 @@ or the game is drawn if the opponent has insufficient mating material.
 
 ### The rating (one per time control)
 
-Each control keeps an **independent** Glicko-2 rating, lichess-style:
+Each control keeps an **independent** Glicko-2 rating, lichess-style; ratings
+are not shown in the GUI but are loaded from `rating.json` and written into
+each PGN's Elo headers:
 
 - Start: rating **1500**, rating deviation (RD) **500**, volatility **0.09**.
 - Lichess constants: scale 173.7178, tau 0.75, RD clamped to **[45, 500]**,
   rating clamped to **[400, 4000]**.
-- **Provisional while RD > 110** (shown with a `?` in the UI): early results
-  move a provisional rating a lot; once enough games have settled the
+- **Provisional while RD > 110**: early results move a provisional rating a
+  lot; once enough games have settled the
   uncertainty, results move it a little.
 - Each rated game is one rating period against the engine's **selected max
   rating** (deviation 45, volatility 0.09). A documented simplification: only
@@ -140,13 +144,16 @@ Each control keeps an **independent** Glicko-2 rating, lichess-style:
 
 ## Playing
 
-- **Moves** are click-click: click one of your pieces (its legal targets light
-  up — a dot on empty squares, brackets on captures), then click a target.
-  Clicking another own piece reselects; an illegal square clears the selection.
-  Castling is played by clicking the king, then its landing square.
+- **Moves** use left-button drag-and-drop: press and hold one of your pieces
+  (legal targets light up — a dot on empty squares, corner wedges on captures),
+  drag it to the target, then release. Illegal targets and releases outside the
+  board return the piece to its original square. The cursor changes to a hand
+  over a piece you can move. Castling is dropped on the king's landing square.
 - **Promotion**: a pawn move to the last rank opens a small badge picker
   (Q / N / R / B) instead of moving; the picked badge completes the move.
-- **Icon row**:
+- **Toolbar**:
+  - **New Game** — opens the setup popup; after a finished game it starts a
+    fresh game from the standard position.
   - **Flip Board** — toggles the view. The default puts your color at the
     bottom; flipping is pure view state.
   - **Take back** — unlimited, offered only on your turn; one press undoes your
@@ -155,30 +162,32 @@ Each control keeps an **independent** Glicko-2 rating, lichess-style:
   - **Resign** — you lose by resignation (PGN `Termination "resignation"`).
   - **Offer Draw** — UCI has no draw protocol, so the engine judges by its own
     evaluation: it **accepts iff its eval is within ±30 centipawns and no mate
-    is forced** (draw, PGN `Termination "agreed"`); otherwise it declines with
-    a status message and play continues.
+    is forced** (draw, PGN `Termination "agreed"`); otherwise it declines and
+    play continues.
+  - **Review arrows** — after the result popup is dismissed, the left/right
+    arrows browse the game from its final position.
 - **Automatic draws**: stalemate, insufficient material, threefold repetition
   (auto, like lichess) and the fifty-move rule are detected and end the game.
 - **Abort-on-close**: closing the app mid-game aborts the game — it is saved as
   PGN with `Result *` and `Termination "abandoned"`, and **no rating changes**.
 
-### The board and the result screen
+### The board and result popup
 
 The board background is the user-authored `board.svg` image (light `#b5b0a1` /
 dark `#837b6a` squares with a stone texture), rendered full-bleed; the Black
 view shows the same image rotated 180°. Pieces, highlights (selection dots,
-capture brackets, a glow on the checked king, a last-move arrow), the four icons
-and the result symbols are all SVGs too — 32 files embedded into the executable
+capture wedges, a glow on the checked king, a stretched last-move arrow from
+origin to destination), toolbar icons and result symbols are all SVGs too — 35
+files embedded into the executable
 at compile time and re-rasterized at display size, so everything stays crisp at
-any window size. The game-over screen shows the matching symbol for checkmate
+any window size. The result popup shows the matching symbol for checkmate
 (crown), stalemate (scales) and timeout (clock); other outcomes (resignation,
-material, repetition, 50-move, agreed, abandoned) fall back to a text headline,
-with your rating before/after and the change.
+material, repetition, 50-move, agreed, abandoned) fall back to a text headline.
 
 ### Saved games
 
 Every game — rated or abandoned — is auto-saved as **one PGN file** in
-`~/.config/guzgan/games/`, named by its UTC start stamp
+`~/.cache/guzgan/games/`, named by its UTC start stamp
 (`YYYY-MM-DD_HH-MM-SS.pgn`; same-second saves grow a `-2`, `-3`, … suffix).
 Headers include `Event "GuzGan rated game"`, UTC `Date`/`Time`, your name and
 the engine's id, `Result`, `TimeControl`, `WhiteElo`/`BlackElo` (your pre-game

@@ -536,6 +536,36 @@ impl GameState {
         Ok(())
     }
 
+    /// The position after `ply` moves of the stored UCI history, with
+    /// the from/to squares of the ply that produced it — the input of
+    /// the board's last-move overlay, in the same king-from →
+    /// king-landing terms the UI uses (castling reports e.g. e1 → g1).
+    ///
+    /// Pure: replays the first `ply` stored moves from the standard
+    /// starting position without touching `self`. `Some` for every
+    /// `ply <= len` — ply 0 is the startpos with no move squares, `ply
+    /// == len` the current position; anything beyond the history is
+    /// `None`. Replay cannot fail for a stored history (every stored
+    /// move was syntax- and legality-checked when played), so an
+    /// inconsistency is a bug and panics — the same by-construction
+    /// contract as [`Self::take_back`]'s rebuild.
+    pub fn position_at_ply(&self, ply: usize) -> Option<(Chess, Option<(Square, Square)>)> {
+        if ply > self.uci_history.len() {
+            return None;
+        }
+        let mut position = Chess::default();
+        let mut last_move = None;
+        for uci in &self.uci_history[..ply] {
+            let m = parse_legal_uci(&position, uci)
+                .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e}"));
+            last_move = Some((m.from().expect("a played move has a from square"), landing_square(m)));
+            position = position
+                .play(m)
+                .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e:?}"));
+        }
+        Some((position, last_move))
+    }
+
     /// Apply a move already validated as legal, advancing the position
     /// and every parallel history in lock-step.
     fn play_legal(&mut self, m: Move) {
@@ -1244,5 +1274,84 @@ mod tests {
             game.take_back(Color::White),
             Err(TakebackError::NothingToUndo)
         );
+    }
+
+    // ---- position browsing (pure, for the Review screen) ----
+
+    #[test]
+    fn position_at_ply_zero_is_the_startpos_with_no_move_squares() {
+        // Arrange — a game with history, queried before its first ply.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4", "e7e5"]);
+
+        // Act + Assert — the pristine startpos, no last-move overlay.
+        assert_eq!(game.position_at_ply(0), Some((Chess::default(), None)));
+        // A pristine game accepts ply 0 as its only view.
+        assert_eq!(
+            GameState::new().position_at_ply(0),
+            Some((Chess::default(), None))
+        );
+    }
+
+    #[test]
+    fn position_at_ply_replays_every_prefix_with_its_last_move() {
+        // Arrange — a scripted game whose intermediate positions are
+        // easy to assert: 1. e4 e5 2. Nf3.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4", "e7e5", "g1f3"]);
+
+        // Act + Assert — each prefix's position and from/to squares.
+        let (after_e4, last) = game.position_at_ply(1).expect("ply 1 is in range");
+        assert_eq!(last, Some((Square::E2, Square::E4)));
+        assert!(!after_e4.board().occupied().contains(Square::E2));
+        let pawn = after_e4.board().piece_at(Square::E4).expect("the pawn arrived");
+        assert_eq!((pawn.color, pawn.role), (Color::White, Role::Pawn));
+        assert_eq!(after_e4.turn(), Color::Black);
+
+        let (after_e5, last) = game.position_at_ply(2).expect("ply 2 is in range");
+        assert_eq!(last, Some((Square::E7, Square::E5)));
+        let pawn = after_e5.board().piece_at(Square::E5).expect("the pawn arrived");
+        assert_eq!((pawn.color, pawn.role), (Color::Black, Role::Pawn));
+        assert_eq!(after_e5.turn(), Color::White);
+
+        // The final ply equals the live position, squares included.
+        let (final_pos, last) = game.position_at_ply(3).expect("the final ply is in range");
+        assert_eq!(last, Some((Square::G1, Square::F3)));
+        assert_eq!(&final_pos, game.position());
+
+        // Pure: the game itself is untouched by any browsing.
+        assert_eq!(game.uci_moves_line(), "e2e4 e7e5 g1f3");
+    }
+
+    #[test]
+    fn position_at_ply_reports_castling_by_the_king_landing_square() {
+        // Arrange — the Italian-style script that clears f1/g1 so White
+        // may castle kingside on ply 7.
+        let mut game = GameState::new();
+        play_uci(
+            &mut game,
+            &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5", "e1g1"],
+        );
+
+        // Act + Assert — the overlay squares follow the UI convention
+        // (king from → king landing), never the rook square shakmaty's
+        // `Move::to()` reports for castling.
+        let (after_castle, last) = game.position_at_ply(7).expect("ply 7 is in range");
+        assert_eq!(last, Some((Square::E1, Square::G1)));
+        assert!(after_castle.board().occupied().contains(Square::G1));
+        assert!(after_castle.board().occupied().contains(Square::F1));
+    }
+
+    #[test]
+    fn position_at_ply_is_none_beyond_the_history() {
+        // Arrange — a three-ply game and a pristine one.
+        let mut game = GameState::new();
+        play_uci(&mut game, &["e2e4", "e7e5", "g1f3"]);
+
+        // Act + Assert — every ply past the end is out of range, the
+        // empty history has none beyond 0.
+        assert_eq!(game.position_at_ply(4), None);
+        assert_eq!(game.position_at_ply(usize::MAX), None);
+        assert_eq!(GameState::new().position_at_ply(1), None);
     }
 }
