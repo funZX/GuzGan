@@ -99,8 +99,8 @@ mod tests {
     const BASELINE: LayoutMetrics = LayoutMetrics {
         board_extent: 768.0,
         toolbar_height: 52.0,
-        horizontal_inset: 16.0,
-        vertical_inset: 40.0,
+        horizontal_inset: 0.0,
+        vertical_inset: 56.0,
     };
 
     fn assert_valid_fit(fit: LayoutFit) {
@@ -113,12 +113,12 @@ mod tests {
 
     #[test]
     fn baseline_viewport_keeps_baseline_scale_and_target() {
-        let fit = responsive_layout(784.0, 860.0, BASELINE);
+        let fit = responsive_layout(768.0, 876.0, BASELINE);
 
         assert_eq!(fit.scale, 1.0);
         assert_eq!(fit.board_extent, 768.0);
         assert_eq!(fit.toolbar_height, 52.0);
-        assert_eq!((fit.target_width, fit.target_height), (784.0, 860.0));
+        assert_eq!((fit.target_width, fit.target_height), (768.0, 876.0));
     }
 
     #[test]
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(smaller.scale, 0.5);
         assert_eq!(smaller.board_extent, 384.0);
         assert_eq!(smaller.toolbar_height, 26.0);
-        assert_eq!((smaller.target_width, smaller.target_height), (400.0, 450.0));
+        assert_eq!((smaller.target_width, smaller.target_height), (384.0, 466.0));
         assert!(larger.scale > 1.0 && larger.scale < MAX_SCALE);
         assert_eq!(larger.board_extent / 768.0, larger.toolbar_height / 52.0);
         assert_valid_fit(smaller);
@@ -165,8 +165,8 @@ mod tests {
     #[test]
     fn fitted_target_is_stable_when_recalculated() {
         for (width, height) in [
-            (784.0, 860.0),
-            (627.2, 688.0),
+            (768.0, 876.0),
+            (614.4, 712.0),
             (1_200.0, 1_200.0),
             (1.0, 1.0),
         ] {

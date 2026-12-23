@@ -1,14 +1,14 @@
-<!-- Context: guzgan/lookup | Priority: high | Version: 1.0 | Updated: 2026-12-23 -->
+<!-- Context: guzgan/lookup | Priority: high | Version: 1.1 | Updated: 2026-12-23 -->
 
 # eframe/egui 0.38.1 Window Geometry
 
-**Purpose**: Quick reference for native viewport sizing, position, and geometry APIs.
+**Purpose**: Quick reference for native viewport sizing, position, geometry, and gesture timing.
 
 **Last Updated**: 2026-12-23
 
 ## Core Idea
 
-`ViewportBuilder` requests startup geometry; `ViewportInfo` reports optional live geometry in logical points. Window managers and platform support may constrain or omit geometry.
+`ViewportBuilder` requests startup geometry; `ViewportInfo` reports optional live geometry in logical points. Native move/resize commands are timing-sensitive and best-effort.
 
 ## Key Points
 
@@ -27,16 +27,25 @@
 | `InputState::viewport().outer_rect` | Read optional decorated-window geometry |
 | `ViewportCommand::InnerSize` / `OuterPosition` | Request runtime geometry changes |
 
-## Codebase References
+## Native Gesture Timing
+
+- `PointerState::button_pressed(Primary)` detects the press edge; `button_down(Primary)` reports the held state.
+- Send `StartDrag` or `BeginResize` in the UI pass that detects the press. The command docs require the left-button press to occur immediately before the request and do not guarantee success otherwise.
+- For a response sensing both clicks and drags, `drag_started_by(Primary)` can be delayed until movement, duration, or pointer-exit criteria classify the gesture; that may be too late for native window commands.
+
+## 📂 Codebase References
 
 - `src/main.rs` — Startup `ViewportBuilder` configuration.
-- `src/app.rs` — Live viewport geometry access.
+- `src/app.rs` — Viewport geometry and gesture handling.
 
 ## Official References
 
 - `ViewportBuilder`: https://docs.rs/egui/0.38.1/egui/viewport/struct.ViewportBuilder.html
 - `ViewportInfo`: https://docs.rs/egui/0.38.1/egui/struct.ViewportInfo.html
 - `ViewportCommand`: https://docs.rs/egui/0.38.1/egui/viewport/enum.ViewportCommand.html
+- `PointerState`: https://docs.rs/egui/0.38.1/egui/struct.PointerState.html
+- `Response`: https://docs.rs/egui/0.38.1/egui/response/struct.Response.html
+- `ResizeDirection`: https://docs.rs/egui/0.38.1/egui/viewport/enum.ResizeDirection.html
 - `NativeOptions`: https://docs.rs/eframe/0.38.1/eframe/struct.NativeOptions.html
 
 ## Related

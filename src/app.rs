@@ -136,22 +136,19 @@ const WINDOW_SIZE_TOLERANCE_PX: f32 = 1.0;
 const MIN_SAVED_WINDOW_SCALE: f32 = 0.5;
 const MAX_SAVED_WINDOW_SCALE: f32 = 1.5;
 const MAX_SAVED_WINDOW_POSITION: f32 = 1_000_000.0;
+const RESIZE_SETTLE_REPAINT_LIMIT: u8 = 4;
+const RESIZE_SETTLE_REPAINT_DELAY: Duration = Duration::from_millis(32);
 /// Dedicated hit target at the one supported app-provided resize corner.
 pub(crate) const RESIZE_GRIP_SIZE_PX: f32 = 20.0;
 
-/// Baseline layout dimensions plus the real panel/window insets measured
-/// around the board area. The vertical remainder includes the fixed titlebar
-/// and southeast grip as well as margins, so fit scales only board content.
-fn measured_layout_metrics(
-    viewport: Vec2,
-    board_available: Vec2,
-    toolbar_height: f32,
-) -> LayoutMetrics {
+/// Baseline content plus only the fixed titlebar and southeast grip. The
+/// central panel has zero margin, so fitting adds no blank space.
+fn app_layout_metrics() -> LayoutMetrics {
     LayoutMetrics {
         board_extent: BOARD_TARGET_PX,
         toolbar_height: style::ICON_BUTTON_PX,
-        horizontal_inset: (viewport.x - board_available.x).max(0.0),
-        vertical_inset: (viewport.y - board_available.y - toolbar_height).max(0.0),
+        horizontal_inset: 0.0,
+        vertical_inset: style::TITLEBAR_HEIGHT_PX + RESIZE_GRIP_SIZE_PX,
     }
 }
 
@@ -216,6 +213,112 @@ fn observe_viewport_size(
     } else {
         ViewportObservation::Unchanged
     }
+}
+
+/// Keep content-fit corrections out of a user-controlled Linux resize.
+/// Once the gesture begins, the chosen window geometry is authoritative;
+/// responsive layout still scales content to whichever axis is tighter.
+fn request_content_fit(
+    ctx: &egui::Context,
+    pending_fit_size: &mut Option<Vec2>,
+    previous_viewport_size: &mut Option<Vec2>,
+    viewport_size: Vec2,
+    desired_size: Vec2,
+    suppress_correction: bool,
+) {
+    observe_viewport_size(pending_fit_size, previous_viewport_size, viewport_size);
+    if suppress_correction {
+        *pending_fit_size = None;
+        return;
+    }
+
+    let needs_correction =
+        (viewport_size - desired_size).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX;
+    let request_is_new = pending_fit_size.is_none_or(|requested| {
+        (desired_size - requested).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX
+    });
+    if needs_correction && request_is_new {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(desired_size));
+        *pending_fit_size = Some(desired_size);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ResizeFit {
+    size: Vec2,
+    scale: f32,
+}
+
+fn resize_fit_for_size(size: Vec2) -> ResizeFit {
+    let fit = layout::responsive_layout(size.x, size.y, app_layout_metrics());
+    ResizeFit {
+        size: Vec2::new(fit.target_width, fit.target_height),
+        scale: fit.scale,
+    }
+}
+
+fn take_resize_settle_repaint(remaining: &mut u8) -> bool {
+    if *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
+    true
+}
+
+fn request_resize_settle_repaint(ctx: &egui::Context, remaining: &mut u8) {
+    if take_resize_settle_repaint(remaining) {
+        ctx.request_repaint_after(RESIZE_SETTLE_REPAINT_DELAY);
+    }
+}
+
+/// Submit exactly one tight-fit request on release, then leave that target
+/// authoritative until the viewport acknowledges it.
+fn request_resize_aware_fit(
+    ctx: &egui::Context,
+    drag_state: &mut ResizeDragState,
+    pending_fit_size: &mut Option<Vec2>,
+    previous_viewport_size: &mut Option<Vec2>,
+    viewport_size: Vec2,
+    desired_size: Vec2,
+) -> Option<f32> {
+    if let Some(release_fit) = drag_state.release_fit.take() {
+        drag_state.settling_fit = Some(release_fit.size);
+        drag_state.settling_repaints_remaining = RESIZE_SETTLE_REPAINT_LIMIT;
+        *pending_fit_size = Some(release_fit.size);
+        *previous_viewport_size = Some(viewport_size);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(release_fit.size));
+        request_resize_settle_repaint(
+            ctx,
+            &mut drag_state.settling_repaints_remaining,
+        );
+        return Some(release_fit.scale);
+    }
+
+    if let Some(target) = drag_state.settling_fit {
+        let acknowledged = (viewport_size - target).abs().max_elem()
+            <= WINDOW_SIZE_TOLERANCE_PX;
+        if !acknowledged {
+            *previous_viewport_size = Some(viewport_size);
+            request_resize_settle_repaint(
+                ctx,
+                &mut drag_state.settling_repaints_remaining,
+            );
+            return None;
+        }
+        drag_state.settling_fit = None;
+        drag_state.settling_repaints_remaining = 0;
+        *pending_fit_size = None;
+    }
+
+    request_content_fit(
+        ctx,
+        pending_fit_size,
+        previous_viewport_size,
+        viewport_size,
+        desired_size,
+        drag_state.held_on_grip,
+    );
+    None
 }
 
 /// Read a restorable window state from egui's monitor-space logical points.
@@ -1483,6 +1586,11 @@ pub struct GuiApp {
     ratings: RatingSet,
     /// The screen/overlay/setup state machine.
     flow: Flow,
+    /// App-managed titlebar movement state for platforms without native
+    /// interactive dragging support.
+    titlebar_drag: TitlebarDragState,
+    /// Pointer anchor and geometry for app-managed Linux southeast resize.
+    resize_drag: ResizeDragState,
     /// Last frame's egui input time (seconds since app start) — the
     /// source of the clock-ticking deltas in `logic`.
     last_tick: Option<f64>,
@@ -1522,6 +1630,8 @@ impl GuiApp {
             paths,
             ratings,
             flow: Flow::new(bounds),
+            titlebar_drag: TitlebarDragState::default(),
+            resize_drag: ResizeDragState::default(),
             last_tick: None,
             content_insets: None,
             pending_fit_size: None,
@@ -1711,14 +1821,14 @@ impl eframe::App for GuiApp {
             )
             .scale
         });
-        titlebar_panel(ui);
+        titlebar_panel(ui, &mut self.titlebar_drag);
         // The toolbar strip at the top of the window, constant height in
         // every state so the board never resizes between screens; the
         // board fills everything below it. Icons per screen; while
         // playing, the minimal clock readout rides the same row, right
         // of the icons.
         let mut toolbar: Option<ToolbarAction> = None;
-        let toolbar_panel = egui::Panel::top("toolbar")
+        egui::Panel::top("toolbar")
             .exact_size(style::icon_button_size(layout_scale))
             .frame(
                 Frame::new()
@@ -1738,52 +1848,56 @@ impl eframe::App for GuiApp {
                     }
                 });
             });
-        let toolbar_height = toolbar_panel.response.rect.height();
 
         // Reserve a small bottom-right hit target outside the board, so
         // the grip never competes with the board's bottom-right square.
-        resize_grip_panel(ui);
+        resize_grip_panel_with_state(
+            ui,
+            &mut self.resize_drag,
+            viewport_size,
+            current_gesture_platform(),
+        );
 
         // The board — CentralPanel goes last. Keep its available size for
         // responsive scaling and viewport content fitting.
         let mut board_action = BoardAction::None;
-        let mut board_available = Vec2::ZERO;
-        egui::CentralPanel::default().show(ui, |ui| {
-            board_available = ui.available_size();
-            let max_square = board::MAX_SQUARE_PX * layout_scale;
-            match &mut self.flow.screen {
-                Screen::Start => {
-                    board::show_position_with_max_square(
-                        ui,
-                        &Chess::default(),
-                        None,
-                        Orientation::White,
-                        max_square,
-                    );
+        egui::CentralPanel::default()
+            .frame(Frame::new().inner_margin(egui::Margin::ZERO))
+            .show(ui, |ui| {
+                let max_square = board::MAX_SQUARE_PX * layout_scale;
+                match &mut self.flow.screen {
+                    Screen::Start => {
+                        board::show_position_with_max_square(
+                            ui,
+                            &Chess::default(),
+                            None,
+                            Orientation::White,
+                            max_square,
+                        );
+                    }
+                    Screen::Playing(session) => {
+                        board_action = board::show_with_max_square(
+                            ui,
+                            &session.game,
+                            session.player_color,
+                            session.orientation,
+                            session.live() && session.game.turn() != session.player_color,
+                            session.pending_premove,
+                            max_square,
+                        );
+                    }
+                    Screen::Review(review) => {
+                        let (position, last_move) = review.viewed_position();
+                        board::show_position_with_max_square(
+                            ui,
+                            &position,
+                            last_move,
+                            review.orientation,
+                            max_square,
+                        );
+                    }
                 }
-                Screen::Playing(session) => {
-                    board_action = board::show_with_max_square(
-                        ui,
-                        &session.game,
-                        session.player_color,
-                        session.orientation,
-                        session.live() && session.game.turn() != session.player_color,
-                        session.pending_premove,
-                        max_square,
-                    );
-                }
-                Screen::Review(review) => {
-                    let (position, last_move) = review.viewed_position();
-                    board::show_position_with_max_square(
-                        ui,
-                        &position,
-                        last_move,
-                        review.orientation,
-                        max_square,
-                    );
-                }
-            }
-        });
+            });
 
         // Apply the toolbar click and a completed board move (the
         // closures above have ended; these are fresh borrows).
@@ -1822,34 +1936,40 @@ impl eframe::App for GuiApp {
         // appears the same frame with the game already saved.
         self.close_ended_game();
 
-        // Recompute from the actual space this frame: horizontal panel
-        // margins and vertical toolbar/panel margins (including both fixed
-        // chrome strips) are measured separately.
-        let metrics = measured_layout_metrics(viewport_size, board_available, toolbar_height);
+        // The layout has no panel margin: only the fixed titlebar and grip
+        // remain outside the square board and scaled toolbar.
+        let metrics = app_layout_metrics();
         self.content_insets = Some(Vec2::new(
             metrics.horizontal_inset,
             metrics.vertical_inset,
         ));
         let fit = layout::responsive_layout(viewport_size.x, viewport_size.y, metrics);
         let desired = Vec2::new(fit.target_width, fit.target_height);
-        update_window_state(&mut self.latest_window_state, &viewport, fit.scale);
-
-        observe_viewport_size(
-            &mut self.pending_fit_size,
-            &mut self.last_viewport_size,
-            viewport_size,
+        let release_scale = if current_gesture_platform() == GesturePlatform::Linux {
+            request_resize_aware_fit(
+                ui.ctx(),
+                &mut self.resize_drag,
+                &mut self.pending_fit_size,
+                &mut self.last_viewport_size,
+                viewport_size,
+                desired,
+            )
+        } else {
+            request_content_fit(
+                ui.ctx(),
+                &mut self.pending_fit_size,
+                &mut self.last_viewport_size,
+                viewport_size,
+                desired,
+                false,
+            );
+            None
+        };
+        update_window_state(
+            &mut self.latest_window_state,
+            &viewport,
+            release_scale.unwrap_or(fit.scale),
         );
-        let needs_correction =
-            (viewport_size - desired).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX;
-        let request_is_new = self.pending_fit_size.is_none_or(|requested| {
-            (desired - requested).abs().max_elem() > WINDOW_SIZE_TOLERANCE_PX
-        });
-        if needs_correction && request_is_new {
-            log::debug!("window content fit -> {desired:?} at scale {}", fit.scale);
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::InnerSize(desired));
-            self.pending_fit_size = Some(desired);
-        }
 
         // Popups last, above everything. The modal's backdrop dims the
         // board and swallows clicks, so nothing below stays interactive
@@ -1962,6 +2082,75 @@ enum ResizeGripAction {
     SouthEast,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GesturePlatform {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Windows,
+    Linux,
+    #[cfg_attr(any(target_os = "windows", target_os = "linux"), allow(dead_code))]
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowGesture {
+    TitlebarMove,
+    SouthEastResize,
+}
+
+enum GestureRoute {
+    Native(egui::ViewportCommand),
+    AppManagedGeometry,
+}
+
+#[derive(Default)]
+pub(crate) struct TitlebarDragState {
+    /// Outer origin captured when the app-managed drag started.
+    start_position: Option<egui::Pos2>,
+    /// Screen-space pointer captured when the app-managed drag started.
+    start_pointer: Option<egui::Pos2>,
+    /// Last outer-position command sent for this drag, used to avoid
+    /// duplicate requests while the platform reports a stable position.
+    last_requested_position: Option<egui::Pos2>,
+}
+
+#[derive(Default)]
+struct ResizeDragState {
+    start_size: Option<Vec2>,
+    start_pointer: Option<egui::Pos2>,
+    last_size_request: Option<Vec2>,
+    release_fit: Option<ResizeFit>,
+    settling_fit: Option<Vec2>,
+    settling_repaints_remaining: u8,
+    held_on_grip: bool,
+}
+
+fn current_gesture_platform() -> GesturePlatform {
+    #[cfg(target_os = "windows")]
+    {
+        GesturePlatform::Windows
+    }
+    #[cfg(target_os = "linux")]
+    {
+        GesturePlatform::Linux
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        GesturePlatform::Other
+    }
+}
+
+fn route_window_gesture(platform: GesturePlatform, gesture: WindowGesture) -> GestureRoute {
+    match (platform, gesture) {
+        (GesturePlatform::Linux, _) => GestureRoute::AppManagedGeometry,
+        (_, WindowGesture::TitlebarMove) => {
+            GestureRoute::Native(TitlebarAction::StartDrag.viewport_command())
+        }
+        (_, WindowGesture::SouthEastResize) => {
+            GestureRoute::Native(ResizeGripAction::SouthEast.viewport_command())
+        }
+    }
+}
+
 impl TitlebarAction {
     /// Translate a titlebar intent into the native viewport operation.
     fn viewport_command(self) -> egui::ViewportCommand {
@@ -1995,6 +2184,24 @@ fn resize_grip_action(drag_started_on_grip: bool) -> Option<ResizeGripAction> {
 /// Render the single southeast resize affordance in reserved chrome below
 /// the board, leaving every other edge and corner without an app hit target.
 pub(crate) fn resize_grip_panel(ui: &mut Ui) {
+    resize_grip_panel_inner(ui, None, Vec2::ZERO, current_gesture_platform());
+}
+
+fn resize_grip_panel_with_state(
+    ui: &mut Ui,
+    drag_state: &mut ResizeDragState,
+    viewport_size: Vec2,
+    platform: GesturePlatform,
+) {
+    resize_grip_panel_inner(ui, Some(drag_state), viewport_size, platform);
+}
+
+fn resize_grip_panel_inner(
+    ui: &mut Ui,
+    mut drag_state: Option<&mut ResizeDragState>,
+    viewport_size: Vec2,
+    platform: GesturePlatform,
+) {
     egui::Panel::bottom("resize-grip")
         .exact_size(RESIZE_GRIP_SIZE_PX)
         .frame(resize_grip_frame())
@@ -2016,20 +2223,88 @@ pub(crate) fn resize_grip_panel(ui: &mut Ui) {
                         Stroke::new(1.5, style::ACCENT),
                     );
                 }
-                if let Some(action) = resize_grip_action(response.drag_started()) {
-                    ui.ctx().send_viewport_cmd(action.viewport_command());
+                if platform == GesturePlatform::Linux
+                    && let Some(state) = drag_state.as_deref_mut()
+                {
+                    if response.drag_started() {
+                        state.held_on_grip = true;
+                    } else if response.drag_stopped() {
+                        state.held_on_grip = false;
+                    }
+                }
+                if resize_grip_action(response.drag_started()).is_some() {
+                    match route_window_gesture(platform, WindowGesture::SouthEastResize) {
+                        GestureRoute::Native(command) => ui.ctx().send_viewport_cmd(command),
+                        GestureRoute::AppManagedGeometry => {
+                            if let Some(state) = drag_state.as_deref_mut() {
+                                let pointer = ui.ctx().input(|input| {
+                                    input.pointer.press_origin().or_else(|| {
+                                        input.pointer.interact_pos().map(|pos| {
+                                            pos - response.drag_delta()
+                                        })
+                                    })
+                                });
+                                state.start_size = Some(viewport_size);
+                                state.start_pointer = pointer;
+                                state.last_size_request = None;
+                                state.release_fit = None;
+                                state.settling_fit = None;
+                            }
+                        }
+                    }
+                }
+                if platform == GesturePlatform::Linux
+                    && let Some(state) = drag_state
+                    && (response.dragged() || response.drag_stopped())
+                {
+                    let pointer = ui.ctx().input(|input| input.pointer.interact_pos());
+                    if let (Some(start_size), Some(start_pointer)) =
+                        (state.start_size, state.start_pointer)
+                    {
+                        let requested = pointer
+                            .map(|pointer| start_size + (pointer - start_pointer))
+                            .or(state.last_size_request);
+                        if let Some(requested) = requested
+                            && requested.x.is_finite()
+                            && requested.y.is_finite()
+                            && requested.x > 0.0
+                            && requested.y > 0.0
+                        {
+                            if response.drag_stopped() {
+                                state.release_fit = Some(resize_fit_for_size(requested));
+                                state.settling_fit = state.release_fit.map(|fit| fit.size);
+                            } else if state.last_size_request != Some(requested) {
+                                ui.ctx()
+                                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(requested));
+                                state.last_size_request = Some(requested);
+                            }
+                        }
+                        if response.drag_stopped() {
+                            state.start_size = None;
+                            state.start_pointer = None;
+                            state.last_size_request = None;
+                        }
+                    }
                 }
             });
         });
 }
 
 /// Shared fixed-height titlebar and its right-aligned native controls.
-pub(crate) fn titlebar_panel(ui: &mut Ui) {
+pub(crate) fn titlebar_panel(ui: &mut Ui, drag_state: &mut TitlebarDragState) {
+    titlebar_panel_for_platform(ui, drag_state, current_gesture_platform());
+}
+
+fn titlebar_panel_for_platform(
+    ui: &mut Ui,
+    drag_state: &mut TitlebarDragState,
+    platform: GesturePlatform,
+) {
     egui::Panel::top("titlebar")
         .exact_size(style::TITLEBAR_HEIGHT_PX)
         .frame(titlebar_frame())
         .show_separator_line(false)
-        .show(ui, titlebar_ui);
+        .show(ui, |ui| titlebar_ui(ui, drag_state, platform));
 }
 
 fn titlebar_frame() -> Frame {
@@ -2045,8 +2320,22 @@ fn resize_grip_frame() -> Frame {
         .inner_margin(egui::Margin::ZERO)
 }
 
+/// Reconstruct the screen-space pointer in logical points from the reported
+/// viewport geometry and the viewport-local pointer position.
+fn reported_global_pointer(
+    viewport: &egui::ViewportInfo,
+    local_pointer: Option<egui::Pos2>,
+) -> Option<egui::Pos2> {
+    let local_pointer = local_pointer?;
+    let content_origin = viewport
+        .inner_rect
+        .map(|rect| rect.min)
+        .or_else(|| viewport.outer_rect.map(|rect| rect.min))?;
+    Some(content_origin + local_pointer.to_vec2())
+}
+
 /// Render the draggable title surface and the two native-window controls.
-fn titlebar_ui(ui: &mut Ui) {
+fn titlebar_ui(ui: &mut Ui, drag_state: &mut TitlebarDragState, platform: GesturePlatform) {
     let titlebar_rect = ui.max_rect();
     let regions = titlebar_regions(titlebar_rect.width());
     ui.with_layout(
@@ -2118,8 +2407,58 @@ fn titlebar_ui(ui: &mut Ui) {
                     },
                 )
                 .inner;
-        if let Some(action) = titlebar_drag_action(drag_response.drag_started()) {
-            ui.ctx().send_viewport_cmd(action.viewport_command());
+        if titlebar_drag_action(drag_response.drag_started()).is_some() {
+            match route_window_gesture(platform, WindowGesture::TitlebarMove) {
+                GestureRoute::Native(command) => ui.ctx().send_viewport_cmd(command),
+                GestureRoute::AppManagedGeometry => {
+                    let start = ui.ctx().input(|input| {
+                        let viewport = input.viewport();
+                        let outer_position = viewport.outer_rect?.min;
+                        let pointer = input
+                            .pointer
+                            .press_origin()
+                            .or_else(|| input.pointer.interact_pos());
+                        let global_pointer = reported_global_pointer(viewport, pointer)?;
+                        Some((outer_position, global_pointer))
+                    });
+                    if let Some((outer_position, global_pointer)) = start {
+                        drag_state.start_position = Some(outer_position);
+                        drag_state.start_pointer = Some(global_pointer);
+                        drag_state.last_requested_position = Some(outer_position);
+                    }
+                }
+            }
+        }
+        if platform == GesturePlatform::Linux
+            && (drag_response.dragged() || drag_response.drag_stopped())
+            && let (Some(start_position), Some(start_pointer)) =
+                (drag_state.start_position, drag_state.start_pointer)
+        {
+            // Reconstruct the screen pointer from the reported current
+            // geometry: a requested move may not have been applied yet, so an
+            // optimistically advanced origin would feed that lag back in.
+            let global_pointer = ui.ctx().input(|input| {
+                reported_global_pointer(
+                    input.viewport(),
+                    input.pointer.interact_pos(),
+                )
+            });
+            if let Some(global_pointer) = global_pointer {
+                let next_position = start_position + (global_pointer - start_pointer);
+                if drag_state.last_requested_position != Some(next_position)
+                    && next_position.x.is_finite()
+                    && next_position.y.is_finite()
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::OuterPosition(next_position));
+                    drag_state.last_requested_position = Some(next_position);
+                }
+            }
+        }
+        if drag_response.drag_stopped() {
+            drag_state.start_position = None;
+            drag_state.start_pointer = None;
+            drag_state.last_requested_position = None;
         }
         },
     );
@@ -2423,23 +2762,19 @@ mod tests {
     const EVENT_WAIT: Duration = Duration::from_secs(10);
 
     #[test]
-    fn measured_layout_metrics_keep_horizontal_and_vertical_insets_distinct() {
-        // Arrange — a 1000x700 viewport with 36px titlebar, 20px grip,
-        // 52px toolbar, 40px panel margins, and a 16px horizontal inset.
+    fn app_layout_fit_contains_only_scaled_content_and_fixed_chrome() {
         let viewport = Vec2::new(1000.0, 700.0);
-        let board_available = Vec2::new(984.0, 552.0);
-        // Act — measure the actual non-content insets independently.
-        let metrics = measured_layout_metrics(viewport, board_available, 52.0);
-        // Assert — fixed chrome and margins remain outside scaled content.
-        assert_eq!(metrics.horizontal_inset, 16.0);
+        let metrics = app_layout_metrics();
+
+        assert_eq!(metrics.horizontal_inset, 0.0);
         assert_eq!(
             metrics.vertical_inset,
-            style::TITLEBAR_HEIGHT_PX + RESIZE_GRIP_SIZE_PX + 40.0
+            style::TITLEBAR_HEIGHT_PX + RESIZE_GRIP_SIZE_PX
         );
-        assert_eq!(metrics.toolbar_height, 52.0);
+        assert_eq!(metrics.toolbar_height, style::ICON_BUTTON_PX);
 
         let fit = layout::responsive_layout(viewport.x, viewport.y, metrics);
-        assert!((fit.scale - 604.0 / (BOARD_TARGET_PX + 52.0)).abs() < 0.0001);
+        assert!((fit.scale - 644.0 / (BOARD_TARGET_PX + style::ICON_BUTTON_PX)).abs() < 0.0001);
         assert!((fit.target_height - viewport.y).abs() <= 0.01);
         assert!(fit.target_width <= viewport.x);
         assert_eq!(fit.board_extent / BOARD_TARGET_PX, fit.scale);
@@ -2525,6 +2860,32 @@ mod tests {
     }
 
     #[test]
+    fn windows_routes_titlebar_move_and_southeast_resize_to_native_commands() {
+        assert!(matches!(
+            route_window_gesture(GesturePlatform::Windows, WindowGesture::TitlebarMove),
+            GestureRoute::Native(egui::ViewportCommand::StartDrag)
+        ));
+        assert!(matches!(
+            route_window_gesture(GesturePlatform::Windows, WindowGesture::SouthEastResize),
+            GestureRoute::Native(egui::ViewportCommand::BeginResize(
+                egui::viewport::ResizeDirection::SouthEast
+            ))
+        ));
+    }
+
+    #[test]
+    fn linux_routes_titlebar_move_and_southeast_resize_to_app_managed_geometry() {
+        assert!(matches!(
+            route_window_gesture(GesturePlatform::Linux, WindowGesture::TitlebarMove),
+            GestureRoute::AppManagedGeometry
+        ));
+        assert!(matches!(
+            route_window_gesture(GesturePlatform::Linux, WindowGesture::SouthEastResize),
+            GestureRoute::AppManagedGeometry
+        ));
+    }
+
+    #[test]
     fn rating_slider_track_uses_toolbar_color_without_changing_parent_visuals() {
         let ctx = egui::Context::default();
         let mut slider_color = None;
@@ -2547,9 +2908,29 @@ mod tests {
     fn run_chrome_frame(
         ctx: &egui::Context,
         events: Vec<egui::Event>,
+        outer_position: egui::Pos2,
+        drag_state: &mut TitlebarDragState,
+        platform: GesturePlatform,
     ) -> egui::FullOutput {
+        let mut viewports = egui::ViewportIdMap::default();
+        viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                outer_rect: Some(egui::Rect::from_min_size(
+                    outer_position,
+                    Vec2::new(800.0, 600.0),
+                )),
+                inner_rect: Some(egui::Rect::from_min_size(
+                    outer_position,
+                    Vec2::new(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+        );
         ctx.run_ui(
             egui::RawInput {
+                viewport_id: egui::ViewportId::ROOT,
+                viewports,
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     Vec2::new(800.0, 600.0),
@@ -2558,17 +2939,102 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                titlebar_panel(ui);
+                titlebar_panel_for_platform(ui, drag_state, platform);
                 resize_grip_panel(ui);
                 egui::CentralPanel::default().show(ui, |_| {});
             },
         )
     }
 
-    fn drag_chrome_to(start: egui::Pos2, end: egui::Pos2) -> Vec<egui::ViewportCommand> {
+    fn run_resize_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        viewport_size: Vec2,
+        drag_state: &mut ResizeDragState,
+        pending_fit_size: &mut Option<Vec2>,
+        last_viewport_size: &mut Option<Vec2>,
+    ) -> Vec<egui::ViewportCommand> {
+        let mut viewports = egui::ViewportIdMap::default();
+        viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    viewport_size,
+                )),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                viewport_id: egui::ViewportId::ROOT,
+                viewports,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    viewport_size,
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                resize_grip_panel_with_state(
+                    ui,
+                    drag_state,
+                    viewport_size,
+                    GesturePlatform::Linux,
+                );
+                egui::CentralPanel::default()
+                    .frame(Frame::new().inner_margin(egui::Margin::ZERO))
+                    .show(ui, |_| {});
+                let fit = layout::responsive_layout(
+                    viewport_size.x,
+                    viewport_size.y,
+                    app_layout_metrics(),
+                );
+                request_resize_aware_fit(
+                    ui.ctx(),
+                    drag_state,
+                    pending_fit_size,
+                    last_viewport_size,
+                    viewport_size,
+                    Vec2::new(fit.target_width, fit.target_height),
+                );
+            },
+        );
+        let commands = output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        output.textures_delta.clear();
+        commands
+    }
+
+    fn inner_sizes(commands: &[egui::ViewportCommand]) -> Vec<Vec2> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn drag_chrome_to(
+        start: egui::Pos2,
+        end: egui::Pos2,
+        platform: GesturePlatform,
+    ) -> Vec<egui::ViewportCommand> {
         let ctx = egui::Context::default();
-        let mut initial_output =
-            run_chrome_frame(&ctx, vec![egui::Event::PointerMoved(start)]);
+        let outer_position = egui::pos2(100.0, 200.0);
+        let mut drag_state = TitlebarDragState::default();
+        let mut initial_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(start)],
+            outer_position,
+            &mut drag_state,
+            platform,
+        );
         initial_output.textures_delta.clear();
         let mut press_output = run_chrome_frame(
             &ctx,
@@ -2578,9 +3044,18 @@ mod tests {
                 pressed: true,
                 modifiers: egui::Modifiers::NONE,
             }],
+            outer_position,
+            &mut drag_state,
+            platform,
         );
         press_output.textures_delta.clear();
-        let mut output = run_chrome_frame(&ctx, vec![egui::Event::PointerMoved(end)]);
+        let mut output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(end)],
+            outer_position,
+            &mut drag_state,
+            platform,
+        );
 
         let commands = output
             .viewport_output
@@ -2592,28 +3067,390 @@ mod tests {
     }
 
     #[test]
-    fn titlebar_drag_emits_start_drag_when_its_response_starts_dragging() {
+    fn linux_titlebar_drag_emits_outer_position_updates_from_pointer_deltas() {
         let commands = drag_chrome_to(
             egui::pos2(200.0, 20.0),
             egui::pos2(220.0, 40.0),
+            GesturePlatform::Linux,
         );
 
-        assert!(commands
+        assert!(commands.iter().any(|command| {
+            matches!(
+                command,
+                egui::ViewportCommand::OuterPosition(position)
+                    if *position == egui::pos2(120.0, 220.0)
+            )
+        }));
+        assert!(!commands
             .iter()
             .any(|command| matches!(command, egui::ViewportCommand::StartDrag)));
     }
 
     #[test]
-    fn southeast_grip_drag_emits_begin_resize_when_its_response_starts_dragging() {
+    fn linux_titlebar_drag_stays_put_when_outer_origin_catches_up() {
+        let ctx = egui::Context::default();
+        let initial_position = egui::pos2(100.0, 200.0);
+        let initial_local_pointer = egui::pos2(200.0, 20.0);
+        let moved_local_pointer = egui::pos2(220.0, 40.0);
+        let mut drag_state = TitlebarDragState::default();
+
+        let mut hover_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(initial_local_pointer)],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        hover_output.textures_delta.clear();
+        let mut press_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: initial_local_pointer,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        press_output.textures_delta.clear();
+
+        let mut move_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(moved_local_pointer)],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        let move_commands: Vec<_> = move_output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        move_output.textures_delta.clear();
+
+        let moved_position = egui::pos2(120.0, 220.0);
+        assert!(move_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(position) if *position == moved_position
+        )));
+        assert_eq!(
+            drag_state.last_requested_position,
+            Some(moved_position)
+        );
+
+        // The global pointer is unchanged while the window's new origin
+        // makes that same point appear at a different viewport-local position.
+        let global_pointer = initial_position.to_vec2() + moved_local_pointer.to_vec2();
+        let caught_up_local_pointer = egui::pos2(
+            global_pointer.x - moved_position.x,
+            global_pointer.y - moved_position.y,
+        );
+        assert_eq!(caught_up_local_pointer, initial_local_pointer);
+        assert_ne!(caught_up_local_pointer, moved_local_pointer);
+
+        let mut catch_up_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(caught_up_local_pointer)],
+            moved_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        let catch_up_commands: Vec<_> = catch_up_output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        catch_up_output.textures_delta.clear();
+
+        assert!(!catch_up_commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::OuterPosition(_))));
+        assert_eq!(
+            drag_state.last_requested_position,
+            Some(moved_position)
+        );
+
+        let mut release_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: caught_up_local_pointer,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            moved_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        release_output.textures_delta.clear();
+        assert_eq!(drag_state.start_position, None);
+        assert_eq!(drag_state.start_pointer, None);
+        assert_eq!(drag_state.last_requested_position, None);
+    }
+
+    #[test]
+    fn linux_titlebar_drag_reconstructs_pointer_while_reported_origin_lags() {
+        let ctx = egui::Context::default();
+        let initial_position = egui::pos2(100.0, 200.0);
+        let start_local_pointer = egui::pos2(200.0, 20.0);
+        let mut drag_state = TitlebarDragState::default();
+
+        let mut hover = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(start_local_pointer)],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        hover.textures_delta.clear();
+        let mut press = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: start_local_pointer,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        press.textures_delta.clear();
+
+        // The pointer moves while the platform still reports the original
+        // window origin; each command derives from reported geometry, not
+        // from the previous optimistic request.
+        let mut first = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(220.0, 40.0))],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        let first_commands: Vec<_> = first
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        first.textures_delta.clear();
+        assert!(first_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(position)
+                if *position == egui::pos2(120.0, 220.0)
+        )));
+
+        let mut second = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(230.0, 50.0))],
+            initial_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        let second_commands: Vec<_> = second
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        second.textures_delta.clear();
+        assert!(second_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(position)
+                if *position == egui::pos2(130.0, 230.0)
+        )));
+        assert_eq!(
+            drag_state.last_requested_position,
+            Some(egui::pos2(130.0, 230.0))
+        );
+
+        // The window catches up; the same screen pointer now appears at a
+        // different local position, producing no further movement.
+        let caught_up_position = egui::pos2(130.0, 230.0);
+        let caught_up_local = egui::pos2(200.0, 20.0);
+        let mut catch_up = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(caught_up_local)],
+            caught_up_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        let catch_up_commands: Vec<_> = catch_up
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        catch_up.textures_delta.clear();
+        assert!(!catch_up_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::OuterPosition(_)
+        )));
+
+        let mut release = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: caught_up_local,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            caught_up_position,
+            &mut drag_state,
+            GesturePlatform::Linux,
+        );
+        release.textures_delta.clear();
+        assert_eq!(drag_state.start_position, None);
+        assert_eq!(drag_state.start_pointer, None);
+        assert_eq!(drag_state.last_requested_position, None);
+    }
+
+    #[test]
+    fn linux_southeast_drag_stays_live_then_snaps_to_tight_limiting_axis_fit() {
+        let ctx = egui::Context::default();
+        let mut drag_state = ResizeDragState::default();
+        let mut pending_fit_size = None;
+        let mut last_viewport_size = None;
+        let initial_size = Vec2::new(800.0, 600.0);
+        let grip_start = egui::pos2(780.0, 580.0);
+
+        let initial_commands = run_resize_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(grip_start)],
+            initial_size,
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        assert_eq!(inner_sizes(&initial_commands).len(), 1);
+
+        let press_commands = run_resize_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: grip_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            initial_size,
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        assert!(inner_sizes(&press_commands).is_empty());
+
+        let first_drag_commands = run_resize_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(789.0, 590.0))],
+            initial_size,
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        assert_eq!(inner_sizes(&first_drag_commands), vec![Vec2::new(809.0, 610.0)]);
+        assert_eq!(first_drag_commands.len(), 1);
+        assert!(!first_drag_commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::BeginResize(_)
+        )));
+
+        let second_drag_commands = run_resize_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(egui::pos2(795.0, 600.0))],
+            Vec2::new(809.0, 610.0),
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        assert_eq!(inner_sizes(&second_drag_commands), vec![Vec2::new(815.0, 620.0)]);
+        assert_eq!(second_drag_commands.len(), 1);
+
+        let release_commands = run_resize_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(800.0, 610.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Vec2::new(815.0, 620.0),
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        let final_size = resize_fit_for_size(Vec2::new(820.0, 630.0)).size;
+        assert_eq!(inner_sizes(&release_commands), vec![final_size]);
+        assert_eq!(release_commands.len(), 1);
+        assert_eq!(pending_fit_size, Some(final_size));
+
+        let settled_commands = run_resize_frame(
+            &ctx,
+            Vec::new(),
+            final_size,
+            &mut drag_state,
+            &mut pending_fit_size,
+            &mut last_viewport_size,
+        );
+        assert!(inner_sizes(&settled_commands).is_empty());
+
+        let fit = layout::responsive_layout(820.0, 630.0, app_layout_metrics());
+        let tighter_axis_scale = ((630.0 - app_layout_metrics().vertical_inset)
+            / (BOARD_TARGET_PX + style::ICON_BUTTON_PX))
+            .clamp(0.5, 1.5);
+        assert_eq!(fit.scale, tighter_axis_scale);
+        assert_eq!(fit.target_width, fit.board_extent);
+        assert_eq!(
+            fit.target_height,
+            fit.board_extent
+                + fit.toolbar_height
+                + style::TITLEBAR_HEIGHT_PX
+                + RESIZE_GRIP_SIZE_PX
+        );
+        assert!(final_size.x < 820.0);
+        assert_eq!(final_size.y, 630.0);
+        assert_eq!(drag_state.settling_fit, None);
+    }
+
+    #[test]
+    fn windows_titlebar_drag_emits_native_start_drag() {
+        let commands = drag_chrome_to(
+            egui::pos2(200.0, 20.0),
+            egui::pos2(220.0, 40.0),
+            GesturePlatform::Windows,
+        );
+
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag)));
+        assert!(!commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::OuterPosition(_))));
+    }
+
+    #[test]
+    fn southeast_grip_drag_uses_the_current_platform_route_when_dragging_starts() {
         let commands = drag_chrome_to(
             egui::pos2(790.0, 590.0),
             egui::pos2(810.0, 610.0),
+            current_gesture_platform(),
         );
 
-        assert!(commands.iter().any(|command| matches!(
-            command,
-            egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::SouthEast)
-        )));
+        assert_eq!(
+            commands.iter().any(|command| matches!(
+                command,
+                egui::ViewportCommand::BeginResize(
+                    egui::viewport::ResizeDirection::SouthEast
+                )
+            )),
+            matches!(
+                route_window_gesture(
+                    current_gesture_platform(),
+                    WindowGesture::SouthEastResize
+                ),
+                GestureRoute::Native(egui::ViewportCommand::BeginResize(
+                    egui::viewport::ResizeDirection::SouthEast
+                ))
+            )
+        );
     }
 
     #[test]

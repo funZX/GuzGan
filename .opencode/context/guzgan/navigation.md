@@ -1,4 +1,4 @@
-<!-- Context: guzgan/navigation | Priority: critical | Version: 1.2 | Updated: 2026-12-23 -->
+<!-- Context: guzgan/navigation | Priority: critical | Version: 1.3 | Updated: 2026-12-23 -->
 
 # GuzGan — Project Context Navigation
 
@@ -30,7 +30,9 @@ guzgan/
 | Prepare and publish a tagged release | `guides/tagged-releases.md` |
 | Rating / strength behavior | `concepts/per-tc-glicko2-rating.md`, `concepts/engine-strength-limiting.md` |
 | Understand result popup symbols | `concepts/result-popup-icons.md` |
-| Resize and restore the app window | `concepts/responsive-window-layout.md`, `concepts/window-state-persistence.md` |
+| Resize and restore the app window | `concepts/responsive-window-layout.md`, `concepts/window-state-persistence.md`, `lookup/eframe-window-geometry.md` |
+| Test headless egui viewport commands | `examples/headless-viewport-command-tests.md` |
+| Check Rodent IV support and Windows files | `lookup/rodent-iv-compatibility.md` |
 
 ## By Type
 
@@ -54,7 +56,8 @@ guzgan/
 | File | Description | Priority |
 |------|-------------|----------|
 | egui-038-api.md | App::ui, Panel, Id::unique, SVG loading | high |
-| eframe-window-geometry.md | eframe 0.38.1 viewport geometry APIs | high |
+| eframe-window-geometry.md | Viewport geometry and native gesture timing | high |
+| rodent-iv-compatibility.md | Rodent IV strength options and Windows caveats | high |
 | shakmaty-030-api.md | play/UciMove/SanPlus/Epd, GPL note | high |
 
 **Guides** → workflows
@@ -68,6 +71,7 @@ guzgan/
 
 | File | Description | Priority |
 |------|-------------|----------|
+| headless-viewport-command-tests.md | Headless egui input and viewport-command assertions | high |
 | mock-engine-testing.md | #[path] modules, wire-assertion tests | high |
 
 **Errors** → pitfalls + fixes

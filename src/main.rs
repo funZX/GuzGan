@@ -35,20 +35,15 @@ use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
 use config::WindowState;
 use engine::UciEngine;
 
-/// Baseline space outside the scaled board and toolbar, in logical points.
-/// These panel insets and custom chrome stay fixed as the saved content
-/// scale changes.
-const WINDOW_HORIZONTAL_INSET_PX: f32 = 16.0;
-const WINDOW_VERTICAL_INSET_PX: f32 = 40.0;
+/// Fixed custom titlebar and southeast grip, in logical points.
 const WINDOW_CHROME_HEIGHT_PX: f32 =
     style::TITLEBAR_HEIGHT_PX + app::RESIZE_GRIP_SIZE_PX;
 const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
 const WINDOW_CONTENT_SIZE: [f32; 2] = [
-    BOARD_TARGET_PX + WINDOW_HORIZONTAL_INSET_PX,
-    BOARD_TARGET_PX + style::ICON_BUTTON_PX + WINDOW_VERTICAL_INSET_PX,
+    BOARD_TARGET_PX,
+    BOARD_TARGET_PX + style::ICON_BUTTON_PX,
 ];
-/// Initial size close to the fitted board, including both fixed-height
-/// chrome strips. The app measures actual panel margins on its first frame.
+/// Initial size snugly fits the board, toolbar, and fixed-height chrome.
 const WINDOW_INNER_SIZE: [f32; 2] = [
     WINDOW_CONTENT_SIZE[0],
     WINDOW_CONTENT_SIZE[1] + WINDOW_CHROME_HEIGHT_PX,
@@ -102,15 +97,12 @@ fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptio
     }
 }
 
-/// Scale only the board and toolbar content. Fixed panel insets, titlebar
-/// and resize grip remain logical-point chrome at every saved scale.
+/// Scale only the board and toolbar content. The titlebar and resize grip
+/// remain fixed logical-point chrome at every saved scale.
 fn startup_inner_size(scale: f32) -> [f32; 2] {
     [
-        (WINDOW_CONTENT_SIZE[0] - WINDOW_HORIZONTAL_INSET_PX) * scale
-            + WINDOW_HORIZONTAL_INSET_PX,
-        (WINDOW_CONTENT_SIZE[1] - WINDOW_VERTICAL_INSET_PX) * scale
-            + WINDOW_VERTICAL_INSET_PX
-            + WINDOW_CHROME_HEIGHT_PX,
+        WINDOW_CONTENT_SIZE[0] * scale,
+        WINDOW_CONTENT_SIZE[1] * scale + WINDOW_CHROME_HEIGHT_PX,
     ]
 }
 
@@ -230,11 +222,15 @@ fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::Ap
 /// startup problem.
 struct ErrorApp {
     message: String,
+    titlebar_drag: app::TitlebarDragState,
 }
 
 impl ErrorApp {
     fn new(message: String) -> Self {
-        Self { message }
+        Self {
+            message,
+            titlebar_drag: app::TitlebarDragState::default(),
+        }
     }
 }
 
@@ -244,7 +240,7 @@ impl eframe::App for ErrorApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        app::titlebar_panel(ui);
+        app::titlebar_panel(ui, &mut self.titlebar_drag);
         app::resize_grip_panel(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("GuzGan could not start");
@@ -283,7 +279,7 @@ mod tests {
     fn startup_viewport_options_keep_centered_baseline_without_saved_state() {
         let startup = startup_viewport_options(None);
 
-        assert_eq!(startup.inner_size, [784.0, 916.0]);
+        assert_eq!(startup.inner_size, [768.0, 876.0]);
         assert_eq!(
             startup,
             StartupViewportOptions {
@@ -302,9 +298,9 @@ mod tests {
                 outer_position: [-1920, 80],
             })),
             StartupViewportOptions {
-                // Content scales to 0.75 while 16/40pt panel insets,
-                // the 36pt titlebar and 20pt grip remain fixed.
-                inner_size: [592.0, 711.0],
+                // Board and toolbar scale while the 36pt titlebar and
+                // 20pt grip remain fixed, with no extra margins.
+                inner_size: [576.0, 671.0],
                 outer_position: Some([-1920.0, 80.0]),
                 centered: false,
             }
