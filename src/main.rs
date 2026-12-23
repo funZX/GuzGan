@@ -104,11 +104,21 @@ fn prepare_boot() -> Boot {
     };
     let data = match boot_load(&paths) {
         Ok(data) => data,
-        Err(error) => return Boot::Failed(error.to_string()),
+        Err(error) => {
+            return Boot::Failed(format!(
+                "{error}\nConfiguration file: {}",
+                paths.config_file.display()
+            ));
+        }
     };
     let engine = match UciEngine::spawn(&data.config.engine_command) {
         Ok(engine) => engine,
-        Err(error) => return Boot::Failed(error.to_string()),
+        Err(error) => {
+            return Boot::Failed(format!(
+                "{error}\nConfiguration file: {}",
+                paths.config_file.display()
+            ));
+        }
     };
     // The engine's `id name` is not carried into the app: the PGN
     // headers take it from each session, where `start_session` records
@@ -154,10 +164,10 @@ impl eframe::App for ErrorApp {
             ui.label(egui::RichText::new(self.message.as_str()).color(egui::Color32::RED));
             ui.separator();
             ui.label(
-                "Fix the problem and start GuzGan again. The configuration \
-                 lives in ~/.config/guzgan/config.toml — set engine_command \
-                 to a UCI engine (e.g. \"stockfish\") and make sure it \
-                 declares UCI_LimitStrength + UCI_Elo for rated play.",
+                "Fix the problem and start GuzGan again. Install a UCI engine and set \
+                 engine_command to its executable in the platform-specific config file. \
+                 The maximum Elo is selected in the New Game popup. Rated play requires \
+                 the engine to declare UCI_LimitStrength and UCI_Elo.",
             );
         });
     }

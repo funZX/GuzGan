@@ -90,7 +90,7 @@ use crate::rating::{Glicko2, RatingError, RatingSet, Score};
 use crate::style;
 
 /// Rating range offered when the engine declares no usable `UCI_Elo`
-/// (the documented Stockfish-shaped default).
+/// (the documented default UCI Elo range).
 const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
 /// Max rating selected on a fresh install, clamped into the bounds.
 const DEFAULT_SELECTED_ELO: i64 = 1500;
@@ -2215,7 +2215,7 @@ mod tests {
 
     #[test]
     fn effective_elo_bounds_fall_back_when_undeclared() {
-        // Act + Assert — the documented Stockfish-shaped fallback.
+        // Act + Assert — the documented default UCI Elo range.
         assert_eq!(effective_elo_bounds(None), (1320, 3190));
     }
 

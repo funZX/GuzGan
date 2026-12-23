@@ -1,5 +1,5 @@
 //! Mock UCI engine: a tiny, std-only stand-in for a real chess engine so
-//! GuzGan can be developed and tested without stockfish.
+//! GuzGan can be developed and tested without an external UCI engine.
 //!
 //! It speaks exactly the UCI subset GuzGan uses:
 //! - `uci` → `id name MockGuzganEngine`, the option declarations, `uciok`

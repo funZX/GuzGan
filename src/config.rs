@@ -167,7 +167,7 @@ impl Config {
         if self.engine_command.trim().is_empty() {
             return Err(ConfigError::Invalid(
                 "engine_command must not be empty — set it to the path or name of a \
-                 UCI engine, e.g. \"stockfish\""
+                 UCI engine executable"
                     .to_owned(),
             ));
         }

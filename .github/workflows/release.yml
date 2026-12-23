@@ -80,6 +80,7 @@ jobs:
           mkdir -p package-linux
           install -Dm755 target/release/guzgan package-linux/guzgan
           install -Dm644 README.md package-linux/README.md
+          install -Dm644 LICENSE package-linux/LICENSE
           install -Dm644 assets/fonts/LICENSE-DejaVu.txt package-linux/LICENSE-DejaVu.txt
           tar -czf GuzGan-linux-x64.tar.gz -C package-linux .
 
@@ -122,6 +123,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path package-windows | Out-Null
           Copy-Item target/release/guzgan.exe package-windows/guzgan.exe
           Copy-Item README.md package-windows/README.md
+          Copy-Item LICENSE package-windows/LICENSE
           Copy-Item assets/fonts/LICENSE-DejaVu.txt package-windows/LICENSE-DejaVu.txt
           Compress-Archive -Path package-windows/* -DestinationPath GuzGan-windows-x64.zip
 

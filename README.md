@@ -7,7 +7,7 @@ Glicko-2), and every game is auto-saved as a PGN file.
 
 - **GUI**: Rust + [egui]/eframe, immediate mode. Linux/X11 (including WSLg) and Windows.
 - **Engine**: any UCI engine whose strength can be limited (`UCI_LimitStrength` +
-  `UCI_Elo`) — e.g. Stockfish.
+  `UCI_Elo`).
 - **Self-contained**: every visual is embedded in the executable at compile time.
 
 [egui]: https://github.com/emilk/egui
@@ -31,8 +31,8 @@ Requires Rust (edition 2024; tested with 1.98.1). On Linux, GuzGan uses X11
 (eframe is compiled without the `wayland` feature) so it runs under
 VcXsrv/X410/WSLg's X server without libwayland — see the `eframe` entry in
 `Cargo.toml` for the exact feature list and rationale. Native Windows builds are
-also supported. There is no engine bundled — point the config at one (Stockfish
-or the mock engine below).
+also supported. GuzGan does not bundle a UCI engine — configure an installed
+engine or use the mock engine below for testing.
 
 ```bash
 cargo build --release
@@ -44,10 +44,10 @@ cargo run --release
 
 Tagged releases are built for Windows and Linux and published on GitHub Releases
 as portable archives: a Windows `.zip` and a Linux `.tar.gz`. Each archive
-contains the platform executable (`guzgan.exe` or `guzgan`), `README.md`, and
-`LICENSE-DejaVu.txt`; no installer or UCI engine is included. The executable
-embeds the DejaVu Sans Bold clock font, and the accompanying notice is required
-for its distribution.
+contains the platform executable (`guzgan.exe` or `guzgan`), `README.md`,
+`LICENSE` (MIT), and `LICENSE-DejaVu.txt`; no installer or UCI engine is
+included. The executable embeds the DejaVu Sans Bold clock font, and the
+accompanying notice is required for its distribution.
 
 Release tags use strict `vMAJOR.MINOR.PATCH` form and must match the package
 version in `Cargo.toml` exactly. The current version is `1.0.0`, so the matching
@@ -84,11 +84,11 @@ startup problem.
 On Linux, the config lives at `~/.config/guzgan/config.toml` (or under
 `$XDG_CONFIG_HOME` when set) and is auto-created with defaults on the first run.
 On Windows, it is `%LOCALAPPDATA%\GuzGan\config.toml`, also created on first
-run:
+run. Replace the example `engine_command` with the executable you installed:
 
 ```toml
 # GuzGan configuration
-engine_command = "stockfish"   # engine executable path or name found on PATH
+engine_command = "your-uci-engine" # installed engine path or name found on PATH
 player_name = "Player"         # used in PGN headers
 
 # Engine parameters sent via `setoption` before each game start (NOT editable from the UI)
@@ -130,18 +130,18 @@ fallback).
 
 GuzGan does not bundle an engine. Install a UCI engine separately on each
 platform, then set `engine_command` in `config.toml` to its executable. For
-example, install Stockfish using your Linux distribution's package manager and
-use `engine_command = "stockfish"`; on Windows, download a Stockfish Windows
-build and use its full path, for example
-`engine_command = "C:/Engines/Stockfish/stockfish.exe"` (forward slashes work
-in TOML). Keep the engine available at that path when launching GuzGan.
+example, install a compatible UCI engine using your Linux distribution's
+package manager and set `engine_command` to its executable name on `PATH`. On
+Windows, download a Windows UCI engine build and use its full path, for example
+`engine_command = "C:/Engines/YourEngine/engine.exe"` (forward slashes work in
+TOML). Keep the engine available at that path when launching GuzGan.
 
 Strength limiting is **mandatory**: GuzGan only plays limited-strength games via
 `UCI_LimitStrength` + `UCI_Elo`. If the engine's `uci` handshake does not
 declare both options, starting a game is **refused** with a clear error — there
 is no fallback (no time scaling, no hidden defaults). The max-rating selector
 follows the engine's declared `UCI_Elo` bounds; if the handshake yields nothing
-usable it falls back to Stockfish's shape (1320–3190). Your selection is always
+usable it falls back to the default range (1320–3190). Your selection is always
 clamped into those bounds.
 
 ## Time controls and ratings
@@ -236,7 +236,8 @@ numbers, wrapped at 80 columns.
 
 `src/bin/mock_engine.rs` builds a tiny UCI engine that speaks exactly the
 subset GuzGan uses, so the app and its whole test suite run **without
-stockfish or any network**. Point the config at it to try GuzGan end to end:
+an external UCI engine or any network**. Point the config at it to try GuzGan
+end to end:
 
 ```toml
 engine_command = "target/debug/mock_engine"
@@ -252,8 +253,8 @@ engine_command = "target/debug/mock_engine"
 | `--score-mate M` | same, as a mate score (never accepted as a draw) |
 | `--log FILE` | records every received line, for the wire-level tests |
 
-The mock declares `UCI_Elo` bounds 1320–3190, so the rating slider behaves like
-against Stockfish.
+The mock declares `UCI_Elo` bounds 1320–3190, matching the default fallback
+range used when an engine declares no usable bounds.
 
 ## Testing
 
@@ -263,8 +264,8 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-All three are kept clean. The suite is fully hermetic: no network, no GUI, no
-stockfish — engine tests drive the mock binary.
+All three are kept clean. The suite is fully hermetic: no network, no GUI, and
+no external UCI engine — engine tests drive the mock binary.
 
 - **Unit tests** — in-file per module: Glicko-2 math (reference sanity
   properties), PGN format, clock behavior, UCI line + option parsing, config
@@ -331,6 +332,9 @@ the artwork, so a broken, clipped or blank asset fails the build instead of
 shipping an invisible board.
 
 ### shakmaty — GPL-3.0
+
+Original GuzGan-authored code is licensed under the MIT License in `LICENSE`.
+This license does not replace or relicense third-party dependencies.
 
 Chess rules, move generation, SAN/PGN serialization and FEN handling come from
 [shakmaty] 0.30.3, licensed **GPL-3.0-or-later**. GuzGan links shakmaty

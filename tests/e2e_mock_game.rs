@@ -6,7 +6,7 @@
 //! turn loop, `finish_game`'s per-time-control Glicko-2 update persisted
 //! to disk, and the auto-saved PGN file — plus the strength-refusal
 //! case with its no-side-effects contract. No network, no window, no
-//! stockfish anywhere.
+//! an external UCI engine anywhere.
 //!
 //! Binary-only crate, no lib target (the `tests/engine_mock.rs`
 //! pattern): every module under test is compiled straight into this test

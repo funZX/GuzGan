@@ -1,30 +1,36 @@
-<!-- Context: guzgan/concepts | Priority: medium | Version: 1.0 | Updated: 2026-12-22 -->
+<!-- Context: guzgan/concepts | Priority: medium | Version: 1.1 | Updated: 2026-12-23 -->
 
-# XDG Data Locations
+# Platform Data Locations
 
-**Purpose**: Where GuzGan keeps every persistent file — one config dir, no helper crate.
+**Purpose**: Where GuzGan stores configuration, ratings, and saved games on Linux and Windows.
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
 
 ## Core Idea
 
-All persistent user data lives under the XDG config dir: `$XDG_CONFIG_HOME` when set to a non-empty value, otherwise `$HOME/.config` → `~/.config/guzgan/`. Linux is the target platform; neither variable set is a startup error surfaced in the GUI — never a panic.
+Linux uses separate XDG config and cache roots; Windows puts all GuzGan files under `%LOCALAPPDATA%\GuzGan`.
+Empty XDG variables are treated as unset; if the required fallback environment variable is also missing or empty, startup reports a configuration error instead of panicking.
 
 ## Key Points
 
-- `config.toml` — auto-created with defaults on first run; validated at startup (engine_command non-empty); engine `[[engine_option]]` entries ride along.
-- `rating.json` — the three per-time-control ratings.
-- `games/` — one PGN per game, UTC-named `YYYY-MM-DD_HH-MM-SS.pgn`.
-- Pure std implementation: `config::config_dir()` resolves the base; `games_dir()` / `config_file()` derive from it.
+- Linux config: `$XDG_CONFIG_HOME/guzgan/`, falling back to `$HOME/.config/guzgan/`.
+- Linux ratings and games: `$XDG_CACHE_HOME/guzgan/`, falling back to `$HOME/.cache/guzgan/`.
+- Windows config, ratings, and games all use `%LOCALAPPDATA%\GuzGan\`.
+- Missing or empty Linux fallback variables return `MissingHomeDir`; missing or empty `LOCALAPPDATA` returns `MissingLocalAppData`.
 
-## 📂 Codebase References
+## Quick Paths
 
-**Implementation**:
-- `src/config.rs` - config_dir(), games_dir(), config_file(), load-or-create + validation
-- `src/app.rs` - Paths wired at boot
-- `src/rating.rs` / `src/pgn.rs` - Persistence targets
+| Platform | File or directory | Resolved location |
+|---|---|---|
+| Linux | `config.toml` | XDG config root + `guzgan/config.toml` |
+| Linux | `rating.json`, `games/` | XDG cache root + `guzgan/` |
+| Windows | All three | `%LOCALAPPDATA%\GuzGan\` |
 
-## Related
+## Codebase References
 
-- `per-tc-glicko2-rating.md` - rating.json contents
-- `../../core/standards/security-patterns.md` - The config-file pattern followed
+- `src/config.rs` — platform roots, empty-variable handling, and path helpers.
+- `src/app.rs` — resolves paths at boot and surfaces startup errors.
+- `src/rating.rs` — rating persistence.
+- `src/pgn.rs` — saved-game output.
+
+**Related**: `per-tc-glicko2-rating.md` describes the contents of `rating.json`.

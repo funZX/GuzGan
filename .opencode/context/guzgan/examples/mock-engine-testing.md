@@ -1,10 +1,10 @@
-<!-- Context: guzgan/examples | Priority: high | Version: 1.0 | Updated: 2026-12-22 -->
+<!-- Context: guzgan/examples | Priority: high | Version: 1.1 | Updated: 2026-12-23 -->
 
 # Mock-Engine Testing
 
-**Purpose**: Test the real UCI bridge end-to-end without a real engine (no stockfish on the dev machine).
+**Purpose**: Test the real UCI bridge end-to-end without installing an external UCI engine on the dev machine.
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
 
 ## Use Case
 

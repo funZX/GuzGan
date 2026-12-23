@@ -1,10 +1,10 @@
-<!-- Context: guzgan/navigation | Priority: critical | Version: 1.0 | Updated: 2026-12-22 -->
+<!-- Context: guzgan/navigation | Priority: critical | Version: 1.1 | Updated: 2026-12-23 -->
 
 # GuzGan — Project Context Navigation
 
 **Purpose**: Index of GuzGan knowledge — a minimal rated chess trainer (Rust, egui 0.38.1, shakmaty 0.30.3, UCI engine bridge).
 
-**Last Updated**: 2026-12-22
+**Last Updated**: 2026-12-23
 
 ## Structure
 
@@ -26,6 +26,8 @@ guzgan/
 | Change or update visuals | `guides/vector-asset-pipeline.md` + `errors/svg-asset-gotchas.md` |
 | egui / shakmaty API questions | `lookup/egui-038-api.md`, `lookup/shakmaty-030-api.md` |
 | Test engine integration | `examples/mock-engine-testing.md` + `errors/cargo-bin-exe-in-tests.md` |
+| Windows/Linux data paths | `concepts/xdg-data-locations.md` |
+| Prepare and publish a tagged release | `guides/tagged-releases.md` |
 | Rating / strength behavior | `concepts/per-tc-glicko2-rating.md`, `concepts/engine-strength-limiting.md` |
 
 ## By Type
@@ -40,7 +42,7 @@ guzgan/
 | immediate-mode-architecture.md | logic()/ui() split, mpsc engine thread | critical |
 | game-flow-decisions.md | Takeback, draw offer, resign, abort | high |
 | game-end-rules.md | FIDE clocks, flags, auto-draws | high |
-| xdg-data-locations.md | ~/.config/guzgan/ layout | medium |
+| xdg-data-locations.md | Linux XDG + Windows `%LOCALAPPDATA%\GuzGan` locations | medium |
 
 **Lookup** → verified API facts
 
@@ -54,6 +56,7 @@ guzgan/
 | File | Description | Priority |
 |------|-------------|----------|
 | vector-asset-pipeline.md | Update assets + freshness/raster guards | critical |
+| tagged-releases.md | Exact-version releases, archive contents, and license requirements | high |
 
 **Examples** → working patterns
 
@@ -65,7 +68,7 @@ guzgan/
 
 | File | Description | Priority |
 |------|-------------|----------|
-| cargo-bin-exe-in-tests.md | option_env! + sibling-path fallback | high |
+| cargo-bin-exe-in-tests.md | CARGO_BIN_EXE limits; runtime override and sibling fallback | high |
 | svg-asset-gotchas.md | Blank renders, resvg capabilities | medium |
 
 ## Loading Strategy
