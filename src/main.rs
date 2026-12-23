@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 //! GuzGan — minimal rated chess training application (UCI engine + egui).
 //!
 //! Binary bootstrap: resolve the XDG config/games paths, load or create
