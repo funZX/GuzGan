@@ -27,6 +27,18 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, RichText, Stroke, Vec2};
 
+/// Dedicated embedded bold face for the clocks. `RichText::strong()` only
+/// changes egui's emphasis color; it does not select a heavier font.
+pub const CLOCK_BOLD_FONT: &str = "GuzGanClockBold";
+
+/// Font id for a true bold clock glyph at `size` points.
+pub fn clock_font_id(size: f32) -> egui::FontId {
+    egui::FontId::new(
+        size,
+        egui::FontFamily::Name(CLOCK_BOLD_FONT.into()),
+    )
+}
+
 /// Window/container background — the mock's `#f6f2ea` paper fill.
 pub const BG: Color32 = Color32::from_rgb(0xf6, 0xf2, 0xea);
 /// Hover background — the mock's `.game-btn:hover` `#fbf9f5`.
@@ -96,6 +108,18 @@ fn themed() -> egui::Visuals {
 /// and pure with respect to the passed context; a fresh `egui::Context`
 /// in the unit tests exercises it headlessly.
 pub fn apply(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        CLOCK_BOLD_FONT.to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/DejaVuSans-Bold.ttf"
+        ))),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name(CLOCK_BOLD_FONT.into()),
+        vec![CLOCK_BOLD_FONT.to_owned()],
+    );
+    ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Light);
     ctx.set_visuals_of(egui::Theme::Light, themed());
 }
@@ -172,6 +196,15 @@ mod tests {
         assert_eq!(visuals.widgets.hovered.weak_bg_fill, BG_HOVER);
         assert_eq!(visuals.selection.bg_fill, ACCENT);
         assert_eq!(visuals.faint_bg_color, ACCENT);
+    }
+
+    #[test]
+    fn apply_registers_the_embedded_bold_clock_font() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+
+        let width = ctx.fonts_mut(|fonts| fonts.glyph_width(&clock_font_id(20.0), '8'));
+        assert!(width > 0.0, "the embedded clock font must provide digits");
     }
 
     #[test]

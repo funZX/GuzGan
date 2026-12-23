@@ -5,7 +5,7 @@ engine**, nothing else. Pick a time control, your color and the engine's maximum
 rating — then play. Your rating is tracked **per time control** (lichess-style
 Glicko-2), and every game is auto-saved as a PGN file.
 
-- **GUI**: Rust + [egui]/eframe, immediate mode. Linux/X11 (including WSLg).
+- **GUI**: Rust + [egui]/eframe, immediate mode. Linux/X11 (including WSLg) and Windows.
 - **Engine**: any UCI engine whose strength can be limited (`UCI_LimitStrength` +
   `UCI_Elo`) — e.g. Stockfish.
 - **Self-contained**: every visual is embedded in the executable at compile time.
@@ -27,17 +27,37 @@ via `setoption` before every game.
 
 ## Building and running
 
-Requires Rust (edition 2024; tested with 1.98.1) and Linux with X11. The build is
-**X11-only** (eframe compiled without the `wayland` feature) so it runs under
+Requires Rust (edition 2024; tested with 1.98.1). On Linux, GuzGan uses X11
+(eframe is compiled without the `wayland` feature) so it runs under
 VcXsrv/X410/WSLg's X server without libwayland — see the `eframe` entry in
-`Cargo.toml` for the exact feature list and rationale. There is no engine
-bundled — point the config at one (Stockfish or the mock engine below).
+`Cargo.toml` for the exact feature list and rationale. Native Windows builds are
+also supported. There is no engine bundled — point the config at one (Stockfish
+or the mock engine below).
 
 ```bash
 cargo build --release
 # pick/adjust the config first (see below), then:
 cargo run --release
 ```
+
+### Releases
+
+Tagged releases are built for Windows and Linux and published on GitHub Releases
+as portable archives: a Windows `.zip` and a Linux `.tar.gz`. Each archive
+contains the platform executable (`guzgan.exe` or `guzgan`), `README.md`, and
+`LICENSE-DejaVu.txt`; no installer or UCI engine is included. The executable
+embeds the DejaVu Sans Bold clock font, and the accompanying notice is required
+for its distribution.
+
+Release tags use strict `vMAJOR.MINOR.PATCH` form and must match the package
+version in `Cargo.toml` exactly. The current version is `0.1.0`, so the first
+release tag is `v0.1.0`. Bump the Cargo package version before tagging a later
+release.
+
+Release CI is headless: it builds, tests, and lints on Windows and Linux, but
+does not launch the GUI. GUI smoke testing was intentionally omitted for this
+task; this describes the release pipeline, not a permanent limit on interactive
+testing.
 
 **WSL2 + VcXsrv note**: winit's X11 backend dlopen's a few client libraries at
 runtime. If your distro lacks them you'll see
@@ -52,16 +72,19 @@ and make sure `DISPLAY` points at your VcXsrv instance (e.g.
 `export DISPLAY=$(grep nameserver /etc/resolv.conf | cut -d' ' -f2):0`,
 with "Disable access control" enabled in VcXsrv).
 
-On the first run GuzGan creates `~/.config/guzgan/config.toml` with documented
-defaults, then spawns and handshakes the configured engine *before* the window
-opens. If anything in that boot sequence fails (bad config, engine not found,
-engine that never answers `uci`), the window opens on a simple error screen
-explaining what to fix — GuzGan never panics its way out of a startup problem.
+On the first run GuzGan creates `config.toml` at the platform-specific location
+documented below with defaults, then spawns and handshakes the configured engine
+*before* the window opens. If anything in that boot sequence fails (bad config,
+engine not found, engine that never answers `uci`), the window opens on a simple
+error screen explaining what to fix — GuzGan never panics its way out of a
+startup problem.
 
 ## Configuration
 
-The config lives at `~/.config/guzgan/config.toml` and is auto-created with
-defaults on the first run:
+On Linux, the config lives at `~/.config/guzgan/config.toml` (or under
+`$XDG_CONFIG_HOME` when set) and is auto-created with defaults on the first run.
+On Windows, it is `%LOCALAPPDATA%\GuzGan\config.toml`, also created on first
+run:
 
 ```toml
 # GuzGan configuration
@@ -86,13 +109,16 @@ value = "1"
 
 ### File locations
 
-| Path | Contents |
+| Linux path | Contents |
 |---|---|
 | `~/.config/guzgan/config.toml` | the configuration |
 | `~/.cache/guzgan/rating.json` | your three per-time-control ratings |
 | `~/.cache/guzgan/games/` | one PGN file per game (rated or abandoned) |
 
-Regenerated data (ratings, saved games) lives under the XDG cache root —
+On Windows, all three locations are under `%LOCALAPPDATA%\GuzGan\`:
+`config.toml`, `rating.json`, and `games\`. Linux paths remain unchanged.
+
+On Linux, regenerated data (ratings, saved games) lives under the XDG cache root —
 `$XDG_CACHE_HOME` when set, otherwise `~/.cache` — while configuration
 stays under the config root (`$XDG_CONFIG_HOME`, otherwise `~/.config`).
 
@@ -101,6 +127,14 @@ the whole directory (an empty value counts as unset; `$HOME/.config` is the
 fallback).
 
 ### Engine requirements
+
+GuzGan does not bundle an engine. Install a UCI engine separately on each
+platform, then set `engine_command` in `config.toml` to its executable. For
+example, install Stockfish using your Linux distribution's package manager and
+use `engine_command = "stockfish"`; on Windows, download a Stockfish Windows
+build and use its full path, for example
+`engine_command = "C:/Engines/Stockfish/stockfish.exe"` (forward slashes work
+in TOML). Keep the engine available at that path when launching GuzGan.
 
 Strength limiting is **mandatory**: GuzGan only plays limited-strength games via
 `UCI_LimitStrength` + `UCI_Elo`. If the engine's `uci` handshake does not
@@ -187,7 +221,9 @@ material, repetition, 50-move, agreed, abandoned) fall back to a text headline.
 ### Saved games
 
 Every game — rated or abandoned — is auto-saved as **one PGN file** in
-`~/.cache/guzgan/games/`, named by its UTC start stamp
+the platform's games directory (Linux: `~/.cache/guzgan/games/` or
+`$XDG_CACHE_HOME/guzgan/games/`; Windows:
+`%LOCALAPPDATA%\GuzGan\games\`), named by its UTC start stamp
 (`YYYY-MM-DD_HH-MM-SS.pgn`; same-second saves grow a `-2`, `-3`, … suffix).
 Headers include `Event "GuzGan rated game"`, UTC `Date`/`Time`, your name and
 the engine's id, `Result`, `TimeControl`, `WhiteElo`/`BlackElo` (your pre-game
@@ -272,6 +308,13 @@ filters and shared geometry survive verbatim):
 
 The 32 files are embedded via `include_bytes!` — the executable never reads
 `assets/` or `data/` at runtime.
+
+### DejaVu Sans Bold — clock digits
+
+The clock readouts use the embedded `assets/fonts/DejaVuSans-Bold.ttf` face
+because egui's `RichText::strong()` changes emphasis color, not font weight.
+The font is distributed under the DejaVu/Bitstream Vera permissive font
+license; the full required notices are in `assets/fonts/LICENSE-DejaVu.txt`.
 
 **Freshness guard**: the `embedded_assets_are_fresh_crops_of_the_user_sheets`
 test re-derives every crop byte-for-byte from the current `data/` sheets. The

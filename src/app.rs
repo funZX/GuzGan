@@ -81,7 +81,9 @@ use crate::board::{self, BoardAction, Orientation};
 use crate::clock::{Clock, TimeControl};
 use crate::config::{self, Config, ConfigError, EngineOption};
 use crate::engine::{EngineError, EngineEvent, UciEngine};
-use crate::game::{DrawReason, GameError, GameOutcome, GameState, TakebackError, WinReason};
+use crate::game::{
+    DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError, WinReason,
+};
 use crate::pgn::{self, PgnGame};
 use crate::pieces;
 use crate::rating::{Glicko2, RatingError, RatingSet, Score};
@@ -766,6 +768,8 @@ pub struct GameSession {
     /// The engine's standing evaluation — its latest `Score` event
     /// (last-known-wins); the draw-offer judgment input.
     pub standing_score: Option<StandingScore>,
+    /// One queued player move intent while the engine is thinking.
+    pub pending_premove: Option<PremoveIntent>,
     /// One-line message for the status surface (takeback refusals, a
     /// declined draw offer, an ignored engine move…).
     pub status: Option<String>,
@@ -842,14 +846,43 @@ impl GameSession {
             return Ok(());
         }
         self.game.apply_move(m)?;
+        self.complete_player_move();
+        Ok(())
+    }
+
+    /// Store or replace the one pending player move intent while the
+    /// engine owns the turn. No move legality is checked until its reply.
+    pub fn queue_premove(&mut self, intent: PremoveIntent) {
+        if self.live() && self.game.turn() != self.player_color {
+            self.pending_premove = Some(intent);
+        }
+    }
+
+    /// Discard any queued premove (used by an off-board release).
+    pub fn clear_premove(&mut self) {
+        self.pending_premove = None;
+    }
+
+    /// Take and resolve the queued intent against the current position.
+    /// The intent is consumed even when it is no longer legal.
+    pub fn resolve_pending_premove(&mut self) -> Option<Move> {
+        if !self.live() || self.game.turn() != self.player_color {
+            return None;
+        }
+        let intent = self.pending_premove.take()?;
+        self.game.resolve_premove(intent)
+    }
+
+    /// Finish a move by the player after its game state was applied.
+    fn complete_player_move(&mut self) {
         self.clock.on_move_completed(self.player_color);
+        self.clear_premove();
         self.status = None;
         if let Some(outcome) = self.game.outcome() {
             self.end_game(outcome);
-            return Ok(());
+            return;
         }
         self.request_engine_move();
-        Ok(())
     }
 
     /// Feed one forwarded engine event into the game. Events after the
@@ -883,6 +916,7 @@ impl GameSession {
         if self.clock.flag(engine_color) {
             // The reply arrived after the engine's flag: loss on time,
             // or a draw if the player cannot mate.
+            self.clear_premove();
             self.end_game(flag_outcome(self.game.position(), engine_color));
             return;
         }
@@ -896,7 +930,18 @@ impl GameSession {
         }
         self.clock.on_move_completed(engine_color);
         if let Some(outcome) = self.game.outcome() {
+            self.clear_premove();
             self.end_game(outcome);
+            return;
+        }
+        if self.game.turn() == self.player_color
+            && let Some(premove) = self.resolve_pending_premove()
+            && self.game.apply_move(premove).is_ok()
+        {
+            // The player clock just became active when the engine move
+            // completed. Applying this intent consumes no thinking time;
+            // completing it earns exactly one Fischer increment.
+            self.complete_player_move();
         }
     }
 
@@ -1074,6 +1119,7 @@ pub fn start_session(
         engine: Arc::clone(engine),
         orientation: Orientation::for_player(player_color),
         standing_score: None,
+        pending_premove: None,
         status: None,
         started_utc: SystemTime::now(),
         outcome: None,
@@ -1454,6 +1500,12 @@ impl eframe::App for GuiApp {
                 ui.horizontal_centered(|ui| {
                     toolbar = toolbar_row_ui(ui, &self.flow.screen);
                     if let Screen::Playing(session) = &self.flow.screen {
+                        if session.pending_premove.is_some() {
+                            ui.label(
+                                RichText::new("Premove queued")
+                                    .color(Color32::from_rgb(90, 175, 255)),
+                            );
+                        }
                         let clock_group_width =
                             2.0 * CLOCK_TILE_PX + CLOCK_GAP + ui.spacing().item_spacing.x;
                         ui.add_space((ui.available_width() - clock_group_width).max(0.0));
@@ -1465,7 +1517,7 @@ impl eframe::App for GuiApp {
         // The board — CentralPanel goes last. Keep its available size
         // for the window auto-fit: horizontal and vertical chrome differ
         // because the toolbar sits above the board.
-        let mut played: Option<Move> = None;
+        let mut board_action = BoardAction::None;
         let mut board_pts: f32 = 0.0;
         let mut board_available = Vec2::ZERO;
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1476,11 +1528,14 @@ impl eframe::App for GuiApp {
                     board::show_position(ui, &Chess::default(), None, Orientation::White);
                 }
                 Screen::Playing(session) => {
-                    if let BoardAction::MovePlayed(m) =
-                        board::show(ui, &session.game, session.player_color, session.orientation)
-                    {
-                        played = Some(m);
-                    }
+                    board_action = board::show(
+                        ui,
+                        &session.game,
+                        session.player_color,
+                        session.orientation,
+                        session.live() && session.game.turn() != session.player_color,
+                        session.pending_premove,
+                    );
                 }
                 Screen::Review(review) => {
                     let (position, last_move) = review.viewed_position();
@@ -1494,22 +1549,31 @@ impl eframe::App for GuiApp {
         if let Some(action) = toolbar {
             self.apply_toolbar(action);
         }
-        if let Some(m) = played
+        if !matches!(board_action, BoardAction::None)
             && let Some(session) = self.playing_session_mut()
         {
-            match session.on_player_move(m) {
-                Ok(()) => {
-                    // The board for the release frame was painted from
-                    // the pre-move position. Wake eframe immediately so
-                    // the legal destination appears now, not on the
-                    // next 100ms live-clock repaint.
+            match board_action {
+                BoardAction::MovePlayed(m) => match session.on_player_move(m) {
+                    Ok(()) => {
+                        // The board for the release frame was painted from
+                        // the pre-move position. Wake eframe immediately so
+                        // the destination appears without waiting for the
+                        // regular live-clock repaint.
+                        ui.ctx().request_repaint();
+                    }
+                    Err(error) => {
+                        session.status = Some(format!("move rejected: {error}"));
+                    }
+                },
+                BoardAction::PremoveQueued(intent) => {
+                    session.queue_premove(intent);
                     ui.ctx().request_repaint();
                 }
-                Err(error) => {
-                    // The board only emits legal moves; a rejection is
-                    // a bug we surface, not panic on.
-                    session.status = Some(format!("move rejected: {error}"));
+                BoardAction::PremoveCancelled => {
+                    session.clear_premove();
+                    ui.ctx().request_repaint();
                 }
+                BoardAction::None => {}
             }
         }
         // A game that just ended (board move, resign, draw, a flag)
@@ -1709,12 +1773,19 @@ fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color) {
         stroke,
         StrokeKind::Inside,
     );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        clock_display(&session.clock.remaining(color)),
-        egui::FontId::proportional(CLOCK_TEXT_PX),
-        text,
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::LeftToRight,
+            )),
+        |ui| {
+            ui.label(
+                RichText::new(clock_display(&session.clock.remaining(color)))
+                    .font(style::clock_font_id(CLOCK_TEXT_PX))
+                    .color(text),
+            );
+        },
     );
 }
 
@@ -1983,13 +2054,24 @@ mod tests {
             .parent()
             .and_then(Path::parent)
             .expect("the test executable sits in target/<profile>/deps");
-        let mock = profile_dir.join("mock_engine");
+        let mock = profile_dir.join(format!("mock_engine{}", std::env::consts::EXE_SUFFIX));
         assert!(
             mock.is_file(),
             "mock engine binary not found at {} — cargo test builds it",
             mock.display()
         );
         mock.display().to_string()
+    }
+
+    #[test]
+    fn mock_engine_sibling_path_uses_platform_executable_suffix() {
+        let path = PathBuf::from(mock_engine_sibling_path());
+        let expected = format!("mock_engine{}", std::env::consts::EXE_SUFFIX);
+
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(expected.as_str())
+        );
     }
 
     /// The mock engine wrapped the way the app holds it.
@@ -2064,6 +2146,19 @@ mod tests {
                 Ok(event) => return event,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => panic!("engine event channel closed"),
+            }
+        }
+    }
+
+    /// Forward scores and other chatter until one deterministic engine
+    /// reply has been applied to the session.
+    fn deliver_next_bestmove(session: &mut GameSession) {
+        loop {
+            let event = next_event(session);
+            let is_bestmove = matches!(event, EngineEvent::BestMove { .. });
+            session.on_engine_event(event);
+            if is_bestmove {
+                return;
             }
         }
     }
@@ -2863,6 +2958,247 @@ mod tests {
         await_engine_reply(&mut session);
         assert_eq!(session.game.turn(), Color::White);
         move_worker.join().expect("the session worker exits cleanly");
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn pending_premove_is_replaceable_and_cancellable_without_changing_the_game() {
+        let engine = mock_engine("--moves e7e5");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        player_plays(&mut session, Square::E2, Square::E4);
+        let position = session.game.position().clone();
+        let history = session.game.uci_history().to_vec();
+        let san = session.game.san_history().to_vec();
+        let first = PremoveIntent {
+            from: Square::G1,
+            to: Square::F3,
+            promotion: None,
+        };
+        let replacement = PremoveIntent {
+            from: Square::B1,
+            to: Square::C3,
+            promotion: None,
+        };
+
+        session.queue_premove(first);
+        assert_eq!(session.pending_premove, Some(first));
+        session.queue_premove(replacement);
+        assert_eq!(session.pending_premove, Some(replacement));
+        assert_eq!(session.game.position(), &position);
+        assert_eq!(session.game.uci_history(), history);
+        assert_eq!(session.game.san_history(), san);
+
+        // Off-board release maps to clear_premove in the UI action seam.
+        session.clear_premove();
+        assert_eq!(session.pending_premove, None);
+        assert_eq!(session.game.position(), &position);
+        await_engine_reply(&mut session);
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn legal_premove_auto_applies_after_engine_reply_with_one_increment_and_next_request() {
+        let log = TempLog::new("premove-legal");
+        let engine = mock_engine(&format!("--moves e7e5,b8c6 --log {}", log.0.display()));
+        let tc = TimeControl::Blitz3Plus2;
+        let mut session = mock_session(&engine, Color::White, tc);
+        player_plays(&mut session, Square::E2, Square::E4);
+        let player_after_move = session.clock.remaining(Color::White);
+        let engine_before_search = session.clock.remaining(Color::Black);
+        session.on_tick(Duration::from_secs(3));
+        assert_eq!(session.clock.active(), Color::Black);
+        assert_eq!(
+            session.clock.remaining(Color::White),
+            player_after_move,
+            "the player's clock stays stopped during engine search"
+        );
+        assert_eq!(
+            session.clock.remaining(Color::Black),
+            engine_before_search - Duration::from_secs(3),
+            "frame ticks charge only the active engine clock"
+        );
+        let queued = PremoveIntent {
+            from: Square::G1,
+            to: Square::F3,
+            promotion: None,
+        };
+        let unchanged_position = session.game.position().clone();
+        let unchanged_history = session.game.uci_history().to_vec();
+        session.queue_premove(queued);
+        assert_eq!(session.pending_premove, Some(queued));
+        assert_eq!(session.game.position(), &unchanged_position);
+        assert_eq!(session.game.uci_history(), unchanged_history);
+
+        deliver_next_bestmove(&mut session);
+
+        assert_eq!(session.pending_premove, None);
+        assert_eq!(session.game.turn(), Color::Black);
+        let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4", "e7e5", "g1f3"]);
+        let san: Vec<&str> = session.game.san_history().iter().map(String::as_str).collect();
+        assert_eq!(san, ["e4", "e5", "Nf3"]);
+        assert_eq!(
+            session.clock.remaining(Color::White),
+            player_after_move + tc.increment(),
+            "the automatically completed player move earns exactly one increment"
+        );
+        assert_eq!(session.clock.active(), Color::Black);
+        await_request_write(&session);
+        let next_reply = next_event(&session);
+        assert!(
+            matches!(next_reply, EngineEvent::BestMove { .. }),
+            "the follow-up engine request receives a reply"
+        );
+        let wire = log.read();
+        assert!(
+            wire.contains("position startpos moves e2e4 e7e5 g1f3"),
+            "the engine receives the auto-applied premove: {wire}"
+        );
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn illegal_premove_is_discarded_without_increment_or_engine_request() {
+        let engine = mock_engine("--moves b8c6,c6e5");
+        let tc = TimeControl::Blitz3Plus2;
+        let mut session = mock_session(&engine, Color::White, tc);
+        player_plays(&mut session, Square::E2, Square::E4);
+        deliver_next_bestmove(&mut session);
+        player_plays(&mut session, Square::G1, Square::F3);
+        let white_before_reply = session.clock.remaining(Color::White);
+        let queued = PremoveIntent {
+            from: Square::E4,
+            to: Square::E5,
+            promotion: None,
+        };
+        session.queue_premove(queued);
+
+        deliver_next_bestmove(&mut session);
+
+        assert_eq!(session.pending_premove, None);
+        assert_eq!(session.game.turn(), Color::White);
+        let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4", "b8c6", "g1f3", "c6e5"]);
+        assert_eq!(session.clock.remaining(Color::White), white_before_reply);
+        assert_eq!(session.clock.active(), Color::White);
+        assert!(
+            session.request_results.try_recv().is_err(),
+            "an illegal intent must not dispatch another engine request"
+        );
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn engine_mate_discards_a_queued_premove() {
+        let engine = mock_engine("--moves e7e5,d8h4");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        player_plays(&mut session, Square::F2, Square::F3);
+        await_engine_reply(&mut session);
+        player_plays(&mut session, Square::G2, Square::G4);
+        session.queue_premove(PremoveIntent {
+            from: Square::A2,
+            to: Square::A3,
+            promotion: None,
+        });
+
+        deliver_next_bestmove(&mut session);
+
+        assert_eq!(session.outcome, Some(GameOutcome::Win {
+            winner: Color::Black,
+            reason: WinReason::Mate,
+        }));
+        assert_eq!(session.pending_premove, None);
+        let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["f2f3", "e7e5", "g2g4", "d8h4"]);
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn promotion_premove_applies_the_selected_role_only_when_still_legal() {
+        let engine = mock_engine("--moves d7d5,d5e4,e7e5,h7h6,h6h5");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        for (from, to) in [
+            (Square::D2, Square::D4),
+            (Square::E2, Square::E4),
+            (Square::D4, Square::D5),
+            (Square::D5, Square::D6),
+        ] {
+            player_plays(&mut session, from, to);
+            await_engine_reply(&mut session);
+        }
+        player_plays(&mut session, Square::D6, Square::C7);
+        let promotion = PremoveIntent {
+            from: Square::C7,
+            to: Square::B8,
+            promotion: Some(Role::Knight),
+        };
+        session.queue_premove(promotion);
+        deliver_next_bestmove(&mut session);
+
+        let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci.last().copied(), Some("c7b8n"));
+        assert_eq!(session.game.san_history().last().map(String::as_str), Some("cxb8=N"));
+        assert_eq!(session.game.turn(), Color::Black);
+        assert_eq!(session.pending_premove, None);
+        await_request_write(&session);
+        engine
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn promotion_premove_is_discarded_when_engine_reply_removes_the_capture_target() {
+        let engine = mock_engine("--moves d7d5,d5e4,e7e5,h7h6,b8c6");
+        let tc = TimeControl::Blitz3Plus2;
+        let mut session = mock_session(&engine, Color::White, tc);
+        for (from, to) in [
+            (Square::D2, Square::D4),
+            (Square::E2, Square::E4),
+            (Square::D4, Square::D5),
+            (Square::D5, Square::D6),
+        ] {
+            player_plays(&mut session, from, to);
+            await_engine_reply(&mut session);
+        }
+        player_plays(&mut session, Square::D6, Square::C7);
+        let white_before_reply = session.clock.remaining(Color::White);
+        session.queue_premove(PremoveIntent {
+            from: Square::C7,
+            to: Square::B8,
+            promotion: Some(Role::Queen),
+        });
+        deliver_next_bestmove(&mut session);
+
+        assert_eq!(session.pending_premove, None);
+        assert_eq!(session.game.turn(), Color::White);
+        assert_eq!(session.game.uci_history().last().map(String::as_str), Some("b8c6"));
+        assert_eq!(session.clock.remaining(Color::White), white_before_reply);
+        assert!(
+            session.request_results.try_recv().is_err(),
+            "a stale promotion intent must not dispatch an engine request"
+        );
         engine
             .lock()
             .unwrap_or_else(|p| p.into_inner())

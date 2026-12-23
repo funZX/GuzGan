@@ -52,7 +52,7 @@
 use eframe::egui::{Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Ui, Vec2};
 use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
-use crate::game::GameState;
+use crate::game::{GameState, PremoveIntent};
 use crate::pieces;
 
 /// Upper bound for one board square in px. The target range is ~72-96 px;
@@ -83,6 +83,10 @@ pub enum BoardAction {
     /// The player finished a move — click-click, or a promotion through
     /// the badge picker. The app applies it to the game and the clocks.
     MovePlayed(Move),
+    /// The player queued a move intent while the engine is thinking.
+    PremoveQueued(PremoveIntent),
+    /// The player released a drag off-board while the engine was thinking.
+    PremoveCancelled,
     /// The frame ended without a completed move.
     None,
 }
@@ -153,11 +157,21 @@ pub fn show(
     game: &GameState,
     player_color: Color,
     orientation: Orientation,
+    can_queue_premove: bool,
+    pending_premove: Option<PremoveIntent>,
 ) -> BoardAction {
     let mut state = load_interaction(ui, game);
     let mut action = BoardAction::None;
 
-    match paint_board(ui, game, player_color, orientation, &mut state) {
+    match paint_board(
+        ui,
+        game,
+        player_color,
+        orientation,
+        can_queue_premove,
+        pending_premove,
+        &mut state,
+    ) {
         None => {}
         Some(BoardRelease::Cancelled) => {
             // A release that never hit the board — outside the window or
@@ -165,9 +179,32 @@ pub fn show(
             // everything (session decision: drags never linger).
             log::debug!("drop outcome: {state:?} released off-board -> cleared");
             state = InteractionState::Idle;
+            if can_queue_premove {
+                action = BoardAction::PremoveCancelled;
+            }
         }
         Some(BoardRelease::Drop(dropped)) => {
-            match click_outcome(state, dropped, game, player_color) {
+            if can_queue_premove {
+                if let InteractionState::PieceSelected { from } = state {
+                    if premove_promotion_candidate(game, from, dropped, player_color) {
+                        state = InteractionState::AwaitingPromotion {
+                            from,
+                            to: dropped,
+                            premove: true,
+                        };
+                    } else {
+                        action = BoardAction::PremoveQueued(PremoveIntent {
+                            from,
+                            to: dropped,
+                            promotion: None,
+                        });
+                        state = InteractionState::Idle;
+                    }
+                } else {
+                    state = InteractionState::Idle;
+                }
+            } else {
+                match click_outcome(state, dropped, game, player_color) {
                 ClickOutcome::Selection(next) => {
                     // Drag-only interaction: a drop never leaves a
                     // selection behind — the next press re-derives it.
@@ -180,22 +217,35 @@ pub fn show(
                     log::debug!(
                         "drop outcome: {state:?} + {dropped:?} -> promotion {from:?}->{to:?}"
                     );
-                    state = InteractionState::AwaitingPromotion { from, to };
+                    state = InteractionState::AwaitingPromotion {
+                        from,
+                        to,
+                        premove: false,
+                    };
                 }
                 ClickOutcome::Move(m) => {
                     log::debug!("drop outcome: {state:?} + {dropped:?} -> move {m:?}");
                     state = InteractionState::Idle;
                     action = BoardAction::MovePlayed(m);
                 }
+                }
             }
         }
     }
 
-    if let InteractionState::AwaitingPromotion { from, to } = state
-        && let Some(m) = promotion_picker(ui, game, player_color, from, to)
+    if let InteractionState::AwaitingPromotion { from, to, premove } = state
+        && let Some(role) = promotion_picker(ui, player_color)
     {
+        if premove {
+            action = BoardAction::PremoveQueued(PremoveIntent {
+                from,
+                to,
+                promotion: Some(role),
+            });
+        } else if let Some(m) = promotion_move(game, from, to, role) {
+            action = BoardAction::MovePlayed(m);
+        }
         state = InteractionState::Idle;
-        action = BoardAction::MovePlayed(m);
     }
 
     store_interaction(ui, game, state);
@@ -275,6 +325,7 @@ enum InteractionState {
     AwaitingPromotion {
         from: Square,
         to: Square,
+        premove: bool,
     },
 }
 
@@ -528,6 +579,8 @@ fn paint_board(
     game: &GameState,
     player_color: Color,
     orientation: Orientation,
+    can_queue_premove: bool,
+    pending_premove: Option<PremoveIntent>,
     state: &mut InteractionState,
 ) -> Option<BoardRelease> {
     // Hold the picker row's space under the board while it is open.
@@ -559,7 +612,7 @@ fn paint_board(
         let origin = ui
             .input(|i| i.pointer.press_origin())
             .and_then(|pos| square_at(pos, board, orientation));
-        match origin.filter(|sq| player_piece_at(game, *sq, player_color)) {
+        match origin.filter(|sq| liftable_piece_at(game, *sq, player_color, can_queue_premove)) {
             Some(from) => {
                 *state = InteractionState::PieceSelected { from };
                 Some(from)
@@ -582,8 +635,17 @@ fn paint_board(
         *state,
         ui.input(|i| i.pointer.primary_released()),
     );
-    paint_highlights(ui, &painter, board, game, orientation, visual_state);
+    paint_highlights(
+        ui,
+        &painter,
+        board,
+        game,
+        orientation,
+        visual_state,
+        can_queue_premove,
+    );
     paint_last_move_arrow(ui, board, last_move_squares(game), orientation);
+    paint_premove_arrow(ui, board, pending_premove, orientation);
     // The lifted piece is not painted on its origin square — it rides
     // the pointer below.
     paint_pieces_at(ui, board, game.position(), orientation, lifted);
@@ -610,7 +672,7 @@ fn paint_board(
         let liftable = response
             .hover_pos()
             .and_then(|pos| square_at(pos, board, orientation))
-            .is_some_and(|sq| player_piece_at(game, sq, player_color));
+            .is_some_and(|sq| liftable_piece_at(game, sq, player_color, can_queue_premove));
         if liftable {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -657,16 +719,23 @@ fn release_highlight_state(
     }
 }
 
-/// Whether the player may lift the piece on `square` right now: their
-/// own color, on their own turn — the same gate the pure drop
-/// transition enforces.
-fn player_piece_at(game: &GameState, square: Square, player_color: Color) -> bool {
-    game.turn() == player_color
-        && game
-            .position()
-            .board()
-            .piece_at(square)
-            .is_some_and(|piece| piece.color == player_color)
+/// Whether the square contains a player's piece, allowing it to be picked
+/// during the engine's turn when premoves are enabled.
+fn liftable_piece_at(
+    game: &GameState,
+    square: Square,
+    player_color: Color,
+    can_queue_premove: bool,
+) -> bool {
+    (game.turn() == player_color || can_queue_premove)
+        && player_piece_color_at(game, square, player_color)
+}
+
+fn player_piece_color_at(game: &GameState, square: Square, player_color: Color) -> bool {
+    game.position()
+        .board()
+        .piece_at(square)
+        .is_some_and(|piece| piece.color == player_color)
 }
 
 /// The board background: the user's `board.svg` image, stretched
@@ -700,6 +769,7 @@ fn paint_highlights(
     game: &GameState,
     orientation: Orientation,
     state: InteractionState,
+    can_queue_premove: bool,
 ) {
     if let Some(king) = checked_king(game.position()) {
         pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
@@ -709,6 +779,10 @@ fn paint_highlights(
         return;
     };
     painter.rect_filled(square_rect(from, board, orientation), 0.0, SELECTED_TINT);
+
+    if can_queue_premove {
+        return;
+    }
 
     for target in legal_targets(game, from) {
         let rect = square_rect(target.square, board, orientation);
@@ -785,17 +859,33 @@ fn paint_last_move_arrow(
         .paint_at(ui, rect);
 }
 
+/// Paint a queued intent on top of the actual last move using a blue tint
+/// and faint endpoint overlays, so it remains distinguishable without new art.
+fn paint_premove_arrow(
+    ui: &Ui,
+    board: Rect,
+    intent: Option<PremoveIntent>,
+    orientation: Orientation,
+) {
+    let Some(intent) = intent else {
+        return;
+    };
+    let from = square_rect(intent.from, board, orientation);
+    let to = square_rect(intent.to, board, orientation);
+    let overlay = Color32::from_rgba_unmultiplied(40, 145, 255, 75);
+    ui.painter().rect_filled(from, 0.0, overlay);
+    ui.painter().rect_filled(to, 0.0, overlay);
+    let (rect, angle) = arrow_placement(from.center(), to.center(), board.width() / 8.0);
+    pieces::highlight_lastmove()
+        .rotate(angle, Vec2::splat(0.5))
+        .tint(Color32::from_rgba_unmultiplied(55, 165, 255, 150))
+        .paint_at(ui, rect);
+}
+
 /// Renders the promotion role picker row under the board — the registry's
-/// promo badges; returns the completed move when a badge is clicked,
-/// `None` while the choice is still open.
-fn promotion_picker(
-    ui: &mut Ui,
-    game: &GameState,
-    player_color: Color,
-    from: Square,
-    to: Square,
-) -> Option<Move> {
-    let mut played = None;
+/// promo badges; returns the selected role, or `None` while open.
+fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<Role> {
+    let mut selected = None;
     ui.horizontal(|ui| {
         ui.label("Promote to:");
         for role in pieces::PROMO_ROLES {
@@ -804,11 +894,31 @@ fn promotion_picker(
                 .sense(Sense::click())
                 .alt_text(role_name(role));
             if ui.add(badge).clicked() {
-                played = promotion_move(game, from, to, role);
+                selected = Some(role);
             }
         }
     });
-    played
+    selected
+}
+
+/// A pawn reaching the final rank is a promotion candidate even when it
+/// is not currently the side to move and no legal moves are generated.
+fn premove_promotion_candidate(
+    game: &GameState,
+    from: Square,
+    to: Square,
+    player_color: Color,
+) -> bool {
+    let promotion_rank = match player_color {
+        Color::White => Rank::Eighth,
+        Color::Black => Rank::First,
+    };
+    to.rank() == promotion_rank
+        && game
+            .position()
+            .board()
+            .piece_at(from)
+            .is_some_and(|piece| piece.color == player_color && piece.role == Role::Pawn)
 }
 
 // ---------------------------------------------------------------------------
@@ -1360,6 +1470,7 @@ mod tests {
         let pending = InteractionState::AwaitingPromotion {
             from: Square::C7,
             to: Square::B8,
+            premove: false,
         };
 
         // Act + Assert: an empty square clears, an own piece reselects —
@@ -1432,9 +1543,56 @@ mod tests {
         let game = GameState::new();
         // Act + Assert — White lifts a white piece; never a black one,
         // an empty square, or anything as the other player.
-        assert!(player_piece_at(&game, Square::E2, Color::White));
-        assert!(!player_piece_at(&game, Square::E7, Color::White));
-        assert!(!player_piece_at(&game, Square::E4, Color::White));
-        assert!(!player_piece_at(&game, Square::E2, Color::Black));
+        assert!(liftable_piece_at(&game, Square::E2, Color::White, false));
+        assert!(!liftable_piece_at(&game, Square::E7, Color::White, false));
+        assert!(!liftable_piece_at(&game, Square::E4, Color::White, false));
+        assert!(!liftable_piece_at(&game, Square::E2, Color::Black, false));
+    }
+
+    #[test]
+    fn premove_dragging_allows_own_pieces_and_detects_pawn_rank_candidates() {
+        // After White's move, Black is to move, but White may pick up
+        // another piece only through the premove-enabled path.
+        let engine_turn = game_with(&["e2e4"]);
+        assert!(liftable_piece_at(
+            &engine_turn,
+            Square::G1,
+            Color::White,
+            true,
+        ));
+        assert!(!liftable_piece_at(
+            &engine_turn,
+            Square::G1,
+            Color::White,
+            false,
+        ));
+        assert!(!liftable_piece_at(
+            &engine_turn,
+            Square::G8,
+            Color::White,
+            true,
+        ));
+
+        // Promotion detection depends only on the dragged pawn's color
+        // and destination rank, not current-turn legal move generation.
+        let promotion = game_with(PROMOTION_SCRIPT);
+        assert!(premove_promotion_candidate(
+            &promotion,
+            Square::C7,
+            Square::B8,
+            Color::White,
+        ));
+        assert!(!premove_promotion_candidate(
+            &promotion,
+            Square::C7,
+            Square::C6,
+            Color::White,
+        ));
+        assert!(!premove_promotion_candidate(
+            &promotion,
+            Square::B1,
+            Square::B8,
+            Color::White,
+        ));
     }
 }

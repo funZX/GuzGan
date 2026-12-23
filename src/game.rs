@@ -88,6 +88,18 @@ pub enum TakebackError {
     NothingToUndo,
 }
 
+/// A player's intended move, independent of the position in which it was
+/// chosen. Premoves are resolved against the position after the engine replies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PremoveIntent {
+    /// Origin square selected by the player.
+    pub from: Square,
+    /// Intended destination square.
+    pub to: Square,
+    /// Exact promotion role, or `None` for a non-promotion.
+    pub promotion: Option<Role>,
+}
+
 impl fmt::Display for TakebackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -474,6 +486,18 @@ impl GameState {
             .filter(|m| m.from() == Some(from) && landing_square(*m) == to && m.is_promotion())
             .filter_map(|m| m.promotion())
             .collect()
+    }
+
+    /// Resolve a premove intent against this position's legal moves.
+    ///
+    /// The promotion choice must match exactly; a promotion intent cannot
+    /// degrade into a regular move, nor can a regular intent choose a role.
+    pub fn resolve_premove(&self, intent: PremoveIntent) -> Option<Move> {
+        self.legal_moves().into_iter().find(|m| {
+            m.from() == Some(intent.from)
+                && landing_square(*m) == intent.to
+                && m.promotion() == intent.promotion
+        })
     }
 
     /// Apply a move given in UCI notation, validating syntax and legality
@@ -1005,6 +1029,64 @@ mod tests {
         assert_eq!(san.last().copied(), Some("cxb8=Q"));
         let uci: Vec<&str> = game.uci_history().iter().map(String::as_str).collect();
         assert_eq!(uci.last().copied(), Some("c7b8q"));
+    }
+
+    #[test]
+    fn premove_intents_resolve_only_against_current_legal_moves_and_exact_promotion() {
+        // A normal intent is resolved against the current position, not
+        // captured as a Move from the earlier position.
+        let fresh = GameState::new();
+        let e4 = PremoveIntent {
+            from: Square::E2,
+            to: Square::E4,
+            promotion: None,
+        };
+        assert_eq!(
+            fresh.resolve_premove(e4).and_then(|m| m.from()),
+            Some(Square::E2)
+        );
+        assert!(
+            fresh
+                .resolve_premove(PremoveIntent {
+                    from: Square::E2,
+                    to: Square::E5,
+                    promotion: None,
+                })
+                .is_none()
+        );
+
+        // The same square intent is judged in the post-reply position; a
+        // role other than the selected promotion is never substituted.
+        let mut promotion_game = GameState::new();
+        play_uci(
+            &mut promotion_game,
+            &[
+                "d2d4", "d7d5", "e2e4", "d5e4", "d4d5", "e7e5", "d5d6", "h7h6", "d6c7",
+                "h6h5",
+            ],
+        );
+        for role in [Role::Queen, Role::Rook, Role::Bishop, Role::Knight] {
+            let intent = PremoveIntent {
+                from: Square::C7,
+                to: Square::B8,
+                promotion: Some(role),
+            };
+            assert!(
+                promotion_game
+                    .resolve_premove(intent)
+                    .is_some_and(|m| m.promotion() == Some(role)),
+                "the selected {role:?} role must resolve exactly"
+            );
+        }
+        assert!(
+            promotion_game
+                .resolve_premove(PremoveIntent {
+                    promotion: None,
+                    from: Square::C7,
+                    to: Square::B8,
+                })
+                .is_none()
+        );
     }
 
     #[test]

@@ -1,18 +1,19 @@
 //! TOML configuration: load, validate, and create the default file.
 //!
-//! The config lives at `~/.config/guzgan/config.toml` (XDG semantics:
-//! `$XDG_CONFIG_HOME` overrides, `$HOME/.config` is the fallback). On the
-//! very first run GuzGan writes a documented default file; on every start
-//! the file is parsed and validated at this boundary so the rest of the app
-//! can rely on a sound [`Config`]. Every failure is reported as a
-//! [`ConfigError`] value for the startup error UI to surface — never a
-//! panic.
+//! On non-Windows platforms the config lives at
+//! `~/.config/guzgan/config.toml` (XDG semantics: `$XDG_CONFIG_HOME`
+//! overrides, `$HOME/.config` is the fallback). On Windows, config and
+//! mutable data live under `%LOCALAPPDATA%\\GuzGan`. On the very first run
+//! GuzGan writes a documented default file; on every start the file is parsed
+//! and validated at this boundary so the rest of the app can rely on a sound
+//! [`Config`]. Every failure is reported as a [`ConfigError`] value for the
+//! startup error UI to surface — never a panic.
 //!
 //! Design: parsing + validation ([`parse_config`], [`Config::validate`]) are
 //! pure string-in/result-out functions, separated from disk I/O
 //! ([`load_config`], [`create_default_config`]) so both halves are
 //! independently unit-testable. File paths are injected parameters, never
-//! ambient; the only environment reads happen in the XDG path helpers.
+//! ambient; the only environment reads happen in the platform path helpers.
 
 // dead_code note: `default_config` — the in-memory shape of the shipped
 // default file — is test-facing only: the boot sequence writes the
@@ -34,6 +35,8 @@ use serde::{Deserialize, Serialize};
 
 /// Directory name GuzGan uses inside the XDG config root.
 const APP_DIR: &str = "guzgan";
+/// Directory name GuzGan uses in the Windows local application data root.
+const WINDOWS_APP_DIR: &str = "GuzGan";
 /// File name of the configuration inside the config directory.
 const CONFIG_FILE: &str = "config.toml";
 /// Subdirectory of the config dir that receives one PGN file per game.
@@ -114,6 +117,9 @@ pub enum ConfigError {
     /// Neither `$XDG_CONFIG_HOME` nor `$HOME` is set, so no config directory
     /// can be resolved at all.
     MissingHomeDir,
+    /// `%LOCALAPPDATA%` is not set, so no Windows data directory can be
+    /// resolved.
+    MissingLocalAppData,
 }
 
 impl fmt::Display for ConfigError {
@@ -126,6 +132,11 @@ impl fmt::Display for ConfigError {
                 f,
                 "cannot determine the config directory: \
                  neither $XDG_CONFIG_HOME nor $HOME is set"
+            ),
+            Self::MissingLocalAppData => write!(
+                f,
+                "cannot determine the GuzGan data directory: \
+                 %LOCALAPPDATA% is not set"
             ),
         }
     }
@@ -202,19 +213,36 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-/// Pure: where GuzGan keeps its configuration, per the XDG base-directory
+/// Where GuzGan keeps its configuration: `%LOCALAPPDATA%\\GuzGan` on
+/// Windows; elsewhere, the XDG config base plus the `guzgan` subdirectory.
+#[cfg(windows)]
+pub fn config_dir() -> Result<PathBuf, ConfigError> {
+    windows_data_dir()
+}
+
+/// Where GuzGan keeps its configuration, per the XDG base-directory
 /// spec — `$XDG_CONFIG_HOME` when set to a non-empty value, otherwise
 /// `$HOME/.config` — plus the `guzgan` subdirectory.
+#[cfg(not(windows))]
 pub fn config_dir() -> Result<PathBuf, ConfigError> {
     resolve_xdg_base()
         .map(|base| base.join(APP_DIR))
         .ok_or(ConfigError::MissingHomeDir)
 }
 
-/// Pure: where GuzGan keeps mutable, regenerated data (PGN games and the
+/// Where GuzGan keeps mutable, regenerated data (PGN games and the rating
+/// file): `%LOCALAPPDATA%\\GuzGan` on Windows; elsewhere, the XDG cache base
+/// plus the `guzgan` subdirectory.
+#[cfg(windows)]
+pub fn cache_dir() -> Result<PathBuf, ConfigError> {
+    windows_data_dir()
+}
+
+/// Where GuzGan keeps mutable, regenerated data (PGN games and the
 /// rating file — session decision), per the XDG base-directory spec:
 /// `$XDG_CACHE_HOME` when set to a non-empty value, otherwise
 /// `$HOME/.cache` — plus the `guzgan` subdirectory.
+#[cfg(not(windows))]
 pub fn cache_dir() -> Result<PathBuf, ConfigError> {
     resolve_xdg_cache_base()
         .map(|base| base.join(APP_DIR))
@@ -222,6 +250,7 @@ pub fn cache_dir() -> Result<PathBuf, ConfigError> {
 }
 
 /// Pure helper: the XDG cache root according to the environment.
+#[cfg(not(windows))]
 fn resolve_xdg_cache_base() -> Option<PathBuf> {
     if let Some(xdg) = non_empty_var("XDG_CACHE_HOME") {
         return Some(PathBuf::from(xdg));
@@ -258,6 +287,7 @@ pub fn expand_tilde(path: &str) -> String {
 }
 
 /// Pure helper: the XDG config root according to the environment.
+#[cfg(not(windows))]
 fn resolve_xdg_base() -> Option<PathBuf> {
     if let Some(xdg) = non_empty_var("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(xdg));
@@ -265,14 +295,24 @@ fn resolve_xdg_base() -> Option<PathBuf> {
     non_empty_var("HOME").map(|home| PathBuf::from(home).join(".config"))
 }
 
-/// Env read that treats an empty value as unset (per the XDG spec's default
-/// rules) and never fails on non-UTF-8 values (`var_os`, not `var`).
+/// Resolve the one Windows directory shared by config and mutable data. An
+/// empty value is treated as missing, and non-UTF-8 paths remain supported.
+#[cfg(windows)]
+fn windows_data_dir() -> Result<PathBuf, ConfigError> {
+    non_empty_var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| base.join(WINDOWS_APP_DIR))
+        .ok_or(ConfigError::MissingLocalAppData)
+}
+
+/// Env read that treats an empty value as unset and never fails on non-UTF-8
+/// values (`var_os`, not `var`).
 fn non_empty_var(key: &str) -> Option<OsString> {
     env::var_os(key).filter(|value| !value.is_empty())
 }
 
 /// Where each finished game is auto-saved as PGN: `cache_dir()/games`
-/// (session decision — regenerated data lives under the XDG cache root).
+/// (regenerated data lives under the platform's mutable-data root).
 /// Pure path computation; the PGN writer creates the directory on first save.
 pub fn games_dir() -> Result<PathBuf, ConfigError> {
     Ok(cache_dir()?.join(GAMES_DIR))
@@ -557,18 +597,17 @@ mod tests {
         assert!(matches!(error, ConfigError::Invalid(_)));
     }
 
-    // ---- XDG path resolution (the only env-mutating test; see note) ----
+    // ---- Platform path resolution (the only env-mutating test; see note) ----
 
     #[test]
+    #[cfg(not(windows))]
     fn config_cache_and_games_dirs_follow_xdg_environment() {
         // The environment is process-global and Rust runs tests in parallel,
         // so this is the single env-mutating test of the module: all env
         // scenarios run serially in here and the ambient values are restored
         // at the end. Other tests inject paths instead of reading the env.
         // Arrange – capture the ambient environment for restoration.
-        let saved_xdg = env::var_os("XDG_CONFIG_HOME");
-        let saved_cache = env::var_os("XDG_CACHE_HOME");
-        let saved_home = env::var_os("HOME");
+        let restore = EnvRestore::new(&["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "HOME"]);
 
         // Act + Assert – fallback: $HOME/.config / $HOME/.cache when the
         // XDG variables are unset.
@@ -607,17 +646,74 @@ mod tests {
         unsafe { env::remove_var("HOME") };
         assert!(matches!(config_dir(), Err(ConfigError::MissingHomeDir)));
 
-        // Restore the ambient environment.
-        restore_env("XDG_CONFIG_HOME", &saved_xdg);
-        restore_env("XDG_CACHE_HOME", &saved_cache);
-        restore_env("HOME", &saved_home);
+        // The guard restores the ambient environment even if an assertion
+        // above fails.
+        drop(restore);
     }
 
-    /// Puts back exactly what was captured before a test mutated the env.
-    fn restore_env(key: &str, saved: &Option<OsString>) {
-        match saved {
-            Some(value) => unsafe { env::set_var(key, value) },
-            None => unsafe { env::remove_var(key) },
+    #[test]
+    #[cfg(windows)]
+    fn config_cache_and_games_dirs_follow_local_app_data() {
+        // The environment is process-global. Capture and restore its prior
+        // value so this test remains isolated from its caller.
+        let restore = EnvRestore::new(&["LOCALAPPDATA"]);
+        unsafe { env::set_var("LOCALAPPDATA", r"C:\Users\guzgan-user\AppData\Local") };
+
+        let expected = PathBuf::from(r"C:\Users\guzgan-user\AppData\Local")
+            .join(WINDOWS_APP_DIR);
+        assert_eq!(config_dir().unwrap(), expected);
+        assert_eq!(cache_dir().unwrap(), expected);
+        assert_eq!(config_path().unwrap(), expected.join("config.toml"));
+        assert_eq!(rating_file().unwrap(), expected.join("rating.json"));
+        assert_eq!(games_dir().unwrap(), expected.join("games"));
+
+        // Even if XDG/HOME values happen to exist, Windows requires its
+        // platform data root and must not silently fall back elsewhere.
+        unsafe { env::remove_var("LOCALAPPDATA") };
+        let error = config_path().unwrap_err();
+        assert!(matches!(error, ConfigError::MissingLocalAppData));
+        assert!(error.to_string().contains("LOCALAPPDATA"));
+        assert!(matches!(
+            config_dir(),
+            Err(ConfigError::MissingLocalAppData)
+        ));
+        assert!(matches!(
+            cache_dir(),
+            Err(ConfigError::MissingLocalAppData)
+        ));
+        assert!(matches!(
+            rating_file(),
+            Err(ConfigError::MissingLocalAppData)
+        ));
+        assert!(matches!(
+            games_dir(),
+            Err(ConfigError::MissingLocalAppData)
+        ));
+        drop(restore);
+    }
+
+    /// Restores every captured process environment value when the test ends,
+    /// including when an assertion unwinds.
+    struct EnvRestore(Vec<(&'static str, Option<OsString>)>);
+
+    impl EnvRestore {
+        fn new(keys: &[&'static str]) -> Self {
+            Self(
+                keys.iter()
+                    .map(|key| (*key, env::var_os(key)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => unsafe { env::set_var(key, value) },
+                    None => unsafe { env::remove_var(key) },
+                }
+            }
         }
     }
 
