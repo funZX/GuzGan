@@ -555,7 +555,7 @@ pub fn result_symbol_kind(outcome: GameOutcome, player_color: Color) -> Option<R
 /// perspective.
 pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
     match outcome {
-        GameOutcome::Abandoned => "game abandoned".to_owned(),
+        GameOutcome::Abandoned => "Game abandoned".to_owned(),
         GameOutcome::Win { winner, reason } => {
             let verb = if winner == player_color { "won" } else { "lost" };
             let how = match reason {
@@ -563,7 +563,7 @@ pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
                 WinReason::Timeout => "on time",
                 WinReason::Resignation => "by resignation",
             };
-            format!("you {verb} {how}")
+            format!("You {verb} {how}")
         }
         GameOutcome::Draw { reason } => {
             let how = match reason {
@@ -576,7 +576,7 @@ pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
                 }
                 DrawReason::Agreed => "by agreement",
             };
-            format!("drawn {how}")
+            format!("Drawn {how}")
         }
     }
 }
@@ -1923,7 +1923,9 @@ fn toolbar_row_ui(ui: &mut Ui, screen: &Screen, scale: f32) -> Option<ToolbarAct
             .sense(Sense::click())
             .alt_text(tooltip);
         let enabled = action_available(*action, screen);
-        if ui.add_enabled(enabled, widget).on_hover_text(tooltip).clicked() {
+        let response = ui.add_enabled(enabled, widget).on_hover_text(tooltip);
+        style::paint_pressed_overlay(ui, &response, (7.0 * scale).round() as u8);
+        if response.clicked() {
             clicked = Some(*action);
         }
     }
@@ -2020,17 +2022,16 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                     // selection visuals, so the state is spelled out.
                     let selected = setup.tc == tc;
                     let fill = if selected { style::ACCENT } else { style::BG };
-                    if ui
-                        .add(
-                            style::game_button_with_text_size(
-                                tc.label(),
-                                SETUP_TIME_CONTROL_TEXT_PX,
-                            )
-                            .fill(fill)
-                            .selected(selected),
+                    let response = ui.add(
+                        style::game_button_with_text_size(
+                            tc.label(),
+                            SETUP_TIME_CONTROL_TEXT_PX,
                         )
-                        .clicked()
-                    {
+                        .fill(fill)
+                        .selected(selected),
+                    );
+                    style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+                    if response.clicked() {
                         setup.tc = tc;
                     }
                 }
@@ -2081,10 +2082,14 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
 
             let starting = setup.starting;
             centered_popup_row(ui, 2.0 * 96.0 + item_spacing, |ui| {
-                if ui.add_enabled(!starting, style::game_button("Cancel")).clicked() {
+                let response = ui.add_enabled(!starting, style::game_button("Cancel"));
+                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+                if response.clicked() {
                     click = PopupClick::Cancel;
                 }
-                if ui.add_enabled(!starting, style::game_button("Play")).clicked() {
+                let response = ui.add_enabled(!starting, style::game_button("Play"));
+                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+                if response.clicked() {
                     click = PopupClick::Play;
                 }
             });
@@ -2127,7 +2132,9 @@ fn king_tile(ui: &mut Ui, color: Color, selected: bool) -> egui::Response {
         ui,
         rect.shrink2(Vec2::splat(KING_TILE_INSET + style::BUTTON_BORDER_PX)),
     );
-    response.on_hover_text(color_name(color))
+    let response = response.on_hover_text(color_name(color));
+    style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+    response
 }
 
 /// The Result popup over the final position: one matching symbol and
@@ -2152,7 +2159,9 @@ fn result_popup_ui(ui: &mut Ui, popup: &ResultPopup) -> bool {
                     ui.label(RichText::new(note).color(Color32::RED));
                 }
                 ui.add_space(POPUP_GAP);
-                if ui.add(style::game_button("OK")).clicked() {
+                let response = ui.add(style::game_button("OK"));
+                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+                if response.clicked() {
                     ok = true;
                 }
             });
@@ -2743,7 +2752,7 @@ mod tests {
                         reason: WinReason::Timeout,
                     },
                     ResultKind::TimeoutWin,
-                    "you won on time",
+                    "You won on time",
                 ),
                 (
                     GameOutcome::Win {
@@ -2751,7 +2760,7 @@ mod tests {
                         reason: WinReason::Timeout,
                     },
                     ResultKind::TimeoutLoss,
-                    "you lost on time",
+                    "You lost on time",
                 ),
                 (
                     GameOutcome::Win {
@@ -2759,7 +2768,7 @@ mod tests {
                         reason: WinReason::Mate,
                     },
                     ResultKind::MateWin,
-                    "you won by checkmate",
+                    "You won by checkmate",
                 ),
                 (
                     GameOutcome::Win {
@@ -2767,7 +2776,7 @@ mod tests {
                         reason: WinReason::Mate,
                     },
                     ResultKind::MateLoss,
-                    "you lost by checkmate",
+                    "You lost by checkmate",
                 ),
                 (
                     GameOutcome::Win {
@@ -2775,7 +2784,7 @@ mod tests {
                         reason: WinReason::Resignation,
                     },
                     ResultKind::MateWin,
-                    "you won by resignation",
+                    "You won by resignation",
                 ),
                 (
                     GameOutcome::Win {
@@ -2783,49 +2792,49 @@ mod tests {
                         reason: WinReason::Resignation,
                     },
                     ResultKind::ResignationLoss,
-                    "you lost by resignation",
+                    "You lost by resignation",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::Stalemate,
                     },
                     ResultKind::Stalemate,
-                    "drawn by stalemate",
+                    "Drawn by stalemate",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::Agreed,
                     },
                     ResultKind::Agreement,
-                    "drawn by agreement",
+                    "Drawn by agreement",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::InsufficientMaterial,
                     },
                     ResultKind::OtherDraw,
-                    "drawn by insufficient material",
+                    "Drawn by insufficient material",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::ThreefoldRepetition,
                     },
                     ResultKind::OtherDraw,
-                    "drawn by threefold repetition",
+                    "Drawn by threefold repetition",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::FiftyMoveRule,
                     },
                     ResultKind::OtherDraw,
-                    "drawn by the fifty-move rule",
+                    "Drawn by the fifty-move rule",
                 ),
                 (
                     GameOutcome::Draw {
                         reason: DrawReason::TimeoutInsufficientMaterial,
                     },
                     ResultKind::OtherDraw,
-                    "drawn on time against insufficient material",
+                    "Drawn on time against insufficient material",
                 ),
             ];
 
@@ -2863,7 +2872,7 @@ mod tests {
                 },
                 white
             ),
-            "you won by checkmate"
+            "You won by checkmate"
         );
         assert_eq!(
             outcome_headline(
@@ -2873,7 +2882,7 @@ mod tests {
                 },
                 white
             ),
-            "you lost by checkmate"
+            "You lost by checkmate"
         );
         assert_eq!(
             outcome_headline(
@@ -2883,7 +2892,7 @@ mod tests {
                 },
                 white
             ),
-            "you lost on time"
+            "You lost on time"
         );
         assert_eq!(
             outcome_headline(
@@ -2893,17 +2902,17 @@ mod tests {
                 },
                 Color::Black
             ),
-            "you lost by resignation"
+            "You lost by resignation"
         );
         assert_eq!(
             outcome_headline(GameOutcome::Draw { reason: DrawReason::Stalemate }, white),
-            "drawn by stalemate"
+            "Drawn by stalemate"
         );
         assert_eq!(
             outcome_headline(GameOutcome::Draw { reason: DrawReason::Agreed }, white),
-            "drawn by agreement"
+            "Drawn by agreement"
         );
-        assert_eq!(outcome_headline(GameOutcome::Abandoned, white), "game abandoned");
+        assert_eq!(outcome_headline(GameOutcome::Abandoned, white), "Game abandoned");
     }
 
     // ---- the draw-offer judgment ----

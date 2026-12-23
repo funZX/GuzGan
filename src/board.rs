@@ -719,7 +719,7 @@ fn paint_board(
         can_queue_premove,
     );
     paint_last_move_arrow(ui, board, last_move_squares(game), orientation);
-    paint_premove_arrow(ui, board, pending_premove, orientation);
+    paint_premove_highlights(ui, board, pending_premove, orientation);
     // The lifted piece is not painted on its origin square — it rides
     // the pointer below.
     paint_pieces_at(ui, board, game.position(), orientation, lifted);
@@ -732,7 +732,10 @@ fn paint_board(
             .piece_at(from)
             .expect("a lifted square always holds the player's piece");
         let drag_square = Rect::from_center_size(pos, Vec2::splat(side));
-        pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(drag_square, piece.role));
+        let piece_image = piece_rect(drag_square, piece.role);
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        pieces::piece(piece.color, piece.role)
+            .paint_at(ui, snap_piece_rect_to_pixels(piece_image, pixels_per_point));
     }
 
     // Cursor feedback: once a player's piece is lifted, keep the picking
@@ -882,6 +885,7 @@ fn paint_pieces_at(
     orientation: Orientation,
     skip: Option<Square>,
 ) {
+    let pixels_per_point = ui.ctx().pixels_per_point();
     for square in Square::ALL {
         if Some(square) == skip {
             // The lifted piece is painted at the pointer instead.
@@ -889,7 +893,9 @@ fn paint_pieces_at(
         }
         if let Some(piece) = position.board().piece_at(square) {
             let rect = square_rect(square, board, orientation);
-            pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(rect, piece.role));
+            let image_rect = piece_rect(rect, piece.role);
+            pieces::piece(piece.color, piece.role)
+                .paint_at(ui, snap_piece_rect_to_pixels(image_rect, pixels_per_point));
         }
     }
 }
@@ -912,6 +918,22 @@ fn piece_rect(square: Rect, role: Role) -> Rect {
             (0.5 - pieces::ink_center_y(role)) * size.y + optical_y * square.height(),
         );
     Rect::from_center_size(center, size)
+}
+
+/// Align an SVG piece's logical-point rectangle to the current physical-pixel
+/// grid so small subpixel layout changes do not alternate its raster size.
+fn snap_piece_rect_to_pixels(rect: Rect, pixels_per_point: f32) -> Rect {
+    if !pixels_per_point.is_finite() || pixels_per_point <= 0.0 {
+        return rect;
+    }
+
+    let snap_position =
+        |coordinate: f32| (coordinate * pixels_per_point).round() / pixels_per_point;
+    let snap_size = |size: f32| (size * pixels_per_point).round() / pixels_per_point;
+    Rect::from_min_size(
+        Pos2::new(snap_position(rect.min.x), snap_position(rect.min.y)),
+        Vec2::new(snap_size(rect.width()), snap_size(rect.height())),
+    )
 }
 
 /// The tapered last-move arrow spans the move itself: visible tail at the
@@ -937,9 +959,20 @@ fn paint_last_move_arrow(
         .paint_at(ui, rect);
 }
 
-/// Paint a queued intent on top of the actual last move using a blue tint
-/// and faint endpoint overlays, so it remains distinguishable without new art.
-fn paint_premove_arrow(
+/// The two squares highlighted for a queued intent; no directional arrow.
+fn premove_highlight_rects(
+    intent: PremoveIntent,
+    board: Rect,
+    orientation: Orientation,
+) -> [Rect; 2] {
+    [
+        square_rect(intent.from, board, orientation),
+        square_rect(intent.to, board, orientation),
+    ]
+}
+
+/// Paint only the blue source and destination squares for a queued intent.
+fn paint_premove_highlights(
     ui: &Ui,
     board: Rect,
     intent: Option<PremoveIntent>,
@@ -948,16 +981,10 @@ fn paint_premove_arrow(
     let Some(intent) = intent else {
         return;
     };
-    let from = square_rect(intent.from, board, orientation);
-    let to = square_rect(intent.to, board, orientation);
+    let [from, to] = premove_highlight_rects(intent, board, orientation);
     let overlay = Color32::from_rgba_unmultiplied(40, 145, 255, 75);
     ui.painter().rect_filled(from, 0.0, overlay);
     ui.painter().rect_filled(to, 0.0, overlay);
-    let (rect, angle) = arrow_placement(from.center(), to.center(), board.width() / 8.0);
-    pieces::highlight_lastmove()
-        .rotate(angle, Vec2::splat(0.5))
-        .tint(Color32::from_rgba_unmultiplied(55, 165, 255, 150))
-        .paint_at(ui, rect);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -983,7 +1010,13 @@ fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<PromotionPickerA
                         .fit_to_exact_size(Vec2::splat(PROMO_BADGE_PX))
                         .sense(Sense::click())
                         .alt_text(role_name(role));
-                    if row.add(badge).clicked() {
+                    let response = row.add(badge);
+                    style::paint_pressed_overlay(
+                        row,
+                        &response,
+                        (34.0 / 256.0 * PROMO_BADGE_PX).round() as u8,
+                    );
+                    if response.clicked() {
                         action = Some(PromotionPickerAction::Choose(role));
                     }
                 }
@@ -991,10 +1024,10 @@ fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<PromotionPickerA
             popup.add_space(12.0);
             popup.horizontal(|row| {
                 row.add_space(((row.available_width() - 96.0).max(0.0)) * 0.5);
-                if row
-                    .add_sized(Vec2::new(96.0, 40.0), style::game_button("Cancel"))
-                    .clicked()
-                {
+                let response =
+                    row.add_sized(Vec2::new(96.0, 40.0), style::game_button("Cancel"));
+                style::paint_pressed_overlay(row, &response, style::BUTTON_ROUNDING);
+                if response.clicked() {
                     action = Some(PromotionPickerAction::Cancel);
                 }
             });
@@ -1052,6 +1085,40 @@ mod tests {
                 (image.width() - square.width() * PIECE_SCALE).abs() < 1e-4,
                 "{role:?} image should retain the configured scale"
             );
+        }
+    }
+
+    #[test]
+    fn piece_rect_snapping_stabilizes_subpixel_size_variations() {
+        let first = Rect::from_min_size(pos2(20.1, 30.1), vec2(84.1, 85.1));
+        let nearby = Rect::from_min_size(pos2(20.2, 30.2), vec2(84.2, 85.15));
+
+        for pixels_per_point in [1.0, 1.25, 1.5, 2.0] {
+            let first_snapped = snap_piece_rect_to_pixels(first, pixels_per_point);
+            let nearby_snapped = snap_piece_rect_to_pixels(nearby, pixels_per_point);
+
+            assert_eq!(first_snapped, nearby_snapped, "{pixels_per_point} px/point");
+            for coordinate in [
+                first_snapped.min.x,
+                first_snapped.min.y,
+                first_snapped.max.x,
+                first_snapped.max.y,
+            ] {
+                let physical_pixels = coordinate * pixels_per_point;
+                assert!(
+                    (physical_pixels - physical_pixels.round()).abs() < 1e-5,
+                    "{coordinate} points should align to a physical pixel at {pixels_per_point} px/point"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn piece_rect_snapping_ignores_invalid_pixels_per_point() {
+        let rect = Rect::from_min_size(pos2(20.25, 30.75), vec2(84.5, 85.25));
+
+        for pixels_per_point in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(snap_piece_rect_to_pixels(rect, pixels_per_point), rect);
         }
     }
 
@@ -1269,6 +1336,24 @@ mod tests {
         assert_eq!(
             square_rect(Square::H8, board, Orientation::White).min,
             pos2(7.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn queued_premove_highlights_only_its_source_and_destination_squares() {
+        let board = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 80.0));
+        let intent = PremoveIntent {
+            from: Square::B1,
+            to: Square::C3,
+            promotion: None,
+        };
+
+        assert_eq!(
+            premove_highlight_rects(intent, board, Orientation::White),
+            [
+                Rect::from_min_size(pos2(10.0, 70.0), vec2(10.0, 10.0)),
+                Rect::from_min_size(pos2(20.0, 50.0), vec2(10.0, 10.0)),
+            ]
         );
     }
 

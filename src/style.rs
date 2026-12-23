@@ -72,6 +72,19 @@ pub const ICON_BUTTON_PX: f32 = 52.0;
 pub fn icon_button_size(scale: f32) -> f32 {
     ICON_BUTTON_PX * scale
 }
+
+/// Darken a clickable surface only while its pointer button is held.
+pub fn paint_pressed_overlay(ui: &egui::Ui, response: &egui::Response, rounding: u8) {
+    if let Some(color) = pressed_overlay_color(response.is_pointer_button_down_on()) {
+        ui.painter()
+            .rect_filled(response.rect, CornerRadius::same(rounding), color);
+    }
+}
+
+fn pressed_overlay_color(pressed: bool) -> Option<Color32> {
+    pressed.then_some(Color32::from_rgba_unmultiplied(35, 29, 27, 38))
+}
+
 /// Inner padding of the popups (mock `.game-window-body`: 20px).
 pub const POPUP_MARGIN: i8 = 20;
 
@@ -194,6 +207,15 @@ mod tests {
     fn icon_button_size_preserves_baseline_and_scales_linearly() {
         assert_eq!(icon_button_size(1.0), ICON_BUTTON_PX);
         assert_eq!(icon_button_size(0.5), 26.0);
+    }
+
+    #[test]
+    fn pressed_overlay_only_appears_while_a_button_is_held() {
+        assert_eq!(pressed_overlay_color(false), None);
+        assert_eq!(
+            pressed_overlay_color(true),
+            Some(Color32::from_rgba_unmultiplied(35, 29, 27, 38))
+        );
     }
 
     #[test]
