@@ -41,6 +41,10 @@ GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1
 
 GuzGan does not include an engine. Install a UCI engine separately and set `engine_command` in `config.toml` to its executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
+### Rodent IV
+
+Install Rodent IV from its [GitHub repository](https://github.com/nescitus/rodent-iv). Set `engine_command` in your platform's `config.toml` to the Rodent IV executable. Keep the `books/` and `personalities/` folders beside the executable, and choose the desired maximum Elo in the New Game popup.
+
 The config file is created on first run at:
 
 - **Linux**: `~/.config/guzgan/config.toml` (or `$XDG_CONFIG_HOME/guzgan/config.toml`).
