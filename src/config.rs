@@ -808,7 +808,12 @@ mod tests {
         #[cfg(unix)]
         permissions.set_mode(0o600);
         #[cfg(not(unix))]
-        permissions.set_readonly(false);
+        {
+            // On Windows this clears the read-only attribute for temp cleanup;
+            // Unix restores explicit permission bits above.
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+        }
         fs::set_permissions(&path, permissions).expect("restore config permissions");
         assert!(matches!(result, Err(ConfigError::Io(_))));
     }
