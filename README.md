@@ -2,6 +2,14 @@
 
 GuzGan is a focused chess-training app for rated games against a UCI engine. Choose a time control, your color, and the engine’s maximum Elo, then play. Each time control has its own rating, and games are saved as PGN files.
 
+## Visual preview
+
+![GuzGan gameplay preview](data/GuzGan.gif)
+
+## Artwork
+
+The chess-piece designs were created for GuzGan, with visual inspiration from the piece set on lichess.org; they are different artwork.
+
 ## Start a game
 
 Open **New Game** and choose:
