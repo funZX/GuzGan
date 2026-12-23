@@ -35,10 +35,24 @@ use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
 use config::WindowState;
 use engine::UciEngine;
 
-/// Initial size close to the fitted board (768 px board, toolbar and
-/// window chrome). The app measures its actual panel margins and starts
-/// content fitting as soon as the first frame provides those measurements.
-const WINDOW_INNER_SIZE: [f32; 2] = [784.0, 860.0];
+/// Baseline space outside the scaled board and toolbar, in logical points.
+/// These panel insets and custom chrome stay fixed as the saved content
+/// scale changes.
+const WINDOW_HORIZONTAL_INSET_PX: f32 = 16.0;
+const WINDOW_VERTICAL_INSET_PX: f32 = 40.0;
+const WINDOW_CHROME_HEIGHT_PX: f32 =
+    style::TITLEBAR_HEIGHT_PX + app::RESIZE_GRIP_SIZE_PX;
+const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
+const WINDOW_CONTENT_SIZE: [f32; 2] = [
+    BOARD_TARGET_PX + WINDOW_HORIZONTAL_INSET_PX,
+    BOARD_TARGET_PX + style::ICON_BUTTON_PX + WINDOW_VERTICAL_INSET_PX,
+];
+/// Initial size close to the fitted board, including both fixed-height
+/// chrome strips. The app measures actual panel margins on its first frame.
+const WINDOW_INNER_SIZE: [f32; 2] = [
+    WINDOW_CONTENT_SIZE[0],
+    WINDOW_CONTENT_SIZE[1] + WINDOW_CHROME_HEIGHT_PX,
+];
 
 fn main() -> eframe::Result {
     // Framework diagnostics on demand: `RUST_LOG=eframe=debug,winit=debug`
@@ -73,10 +87,7 @@ struct StartupViewportOptions {
 fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptions {
     match window {
         Some(state) => StartupViewportOptions {
-            inner_size: [
-                WINDOW_INNER_SIZE[0] * state.scale,
-                WINDOW_INNER_SIZE[1] * state.scale,
-            ],
+            inner_size: startup_inner_size(state.scale),
             outer_position: Some([
                 state.outer_position[0] as f32,
                 state.outer_position[1] as f32,
@@ -91,11 +102,25 @@ fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptio
     }
 }
 
+/// Scale only the board and toolbar content. Fixed panel insets, titlebar
+/// and resize grip remain logical-point chrome at every saved scale.
+fn startup_inner_size(scale: f32) -> [f32; 2] {
+    [
+        (WINDOW_CONTENT_SIZE[0] - WINDOW_HORIZONTAL_INSET_PX) * scale
+            + WINDOW_HORIZONTAL_INSET_PX,
+        (WINDOW_CONTENT_SIZE[1] - WINDOW_VERTICAL_INSET_PX) * scale
+            + WINDOW_VERTICAL_INSET_PX
+            + WINDOW_CHROME_HEIGHT_PX,
+    ]
+}
+
 fn native_options(window: Option<WindowState>) -> eframe::NativeOptions {
     let startup = startup_viewport_options(window);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(startup.inner_size)
         .with_resizable(true)
+        .with_decorations(false)
+        .with_transparent(false)
         .with_title("GuzGan");
     if let Some(position) = startup.outer_position {
         viewport = viewport.with_position(position);
@@ -214,7 +239,13 @@ impl ErrorApp {
 }
 
 impl eframe::App for ErrorApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        style::opaque_clear_color()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        app::titlebar_panel(ui);
+        app::resize_grip_panel(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("GuzGan could not start");
             ui.separator();
@@ -235,9 +266,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn startup_viewport_options_keep_centered_baseline_without_saved_state() {
+    fn root_viewport_disables_transparency_at_creation() {
+        assert_eq!(native_options(None).viewport.transparent, Some(false));
+    }
+
+    #[test]
+    fn error_app_clear_color_is_opaque_paper() {
+        let app = ErrorApp::new("test failure".to_owned());
         assert_eq!(
-            startup_viewport_options(None),
+            <ErrorApp as eframe::App>::clear_color(&app, &egui::Visuals::light()),
+            style::opaque_clear_color()
+        );
+    }
+
+    #[test]
+    fn startup_viewport_options_keep_centered_baseline_without_saved_state() {
+        let startup = startup_viewport_options(None);
+
+        assert_eq!(startup.inner_size, [784.0, 916.0]);
+        assert_eq!(
+            startup,
             StartupViewportOptions {
                 inner_size: WINDOW_INNER_SIZE,
                 outer_position: None,
@@ -254,7 +302,9 @@ mod tests {
                 outer_position: [-1920, 80],
             })),
             StartupViewportOptions {
-                inner_size: [588.0, 645.0],
+                // Content scales to 0.75 while 16/40pt panel insets,
+                // the 36pt titlebar and 20pt grip remain fixed.
+                inner_size: [592.0, 711.0],
                 outer_position: Some([-1920.0, 80.0]),
                 centered: false,
             }

@@ -57,7 +57,7 @@ pub const TEXT: Color32 = Color32::from_rgb(0x40, 0x35, 0x31);
 /// (same value as [`BORDER`], kept separate for intent).
 pub const TEXT_STRONG: Color32 = BORDER;
 
-/// Corner radius of the window frame and the popups (mock: 20px).
+/// Corner radius of in-app window/modal frames (mock: 20px).
 pub const WINDOW_ROUNDING: u8 = 20;
 /// Corner radius of text buttons and small tiles (mock: 12px).
 pub const BUTTON_ROUNDING: u8 = 12;
@@ -68,6 +68,10 @@ pub const BUTTON_BORDER_PX: f32 = 3.0;
 /// Edge of one toolbar icon button (mock: 52px, transparent background —
 /// the traced icon SVGs carry their own tactile tile art).
 pub const ICON_BUTTON_PX: f32 = 52.0;
+/// Fixed height of the custom native-window titlebar, in logical points.
+pub const TITLEBAR_HEIGHT_PX: f32 = 36.0;
+/// Width reserved for each non-maximize titlebar control slot.
+pub const TITLEBAR_CONTROL_BUTTON_WIDTH_PX: f32 = 44.0;
 /// Edge length of a toolbar icon button at the current layout scale.
 pub fn icon_button_size(scale: f32) -> f32 {
     ICON_BUTTON_PX * scale
@@ -96,6 +100,8 @@ fn themed() -> egui::Visuals {
     visuals.window_fill = BG;
     visuals.window_stroke = Stroke::new(WINDOW_BORDER_PX, BORDER);
     visuals.window_corner_radius = CornerRadius::same(WINDOW_ROUNDING);
+    // Keep the undecorated root window opaque and square; in-app frames
+    // retain their own explicit rounding below.
     visuals.panel_fill = BG;
     visuals.faint_bg_color = ACCENT;
     // Text: the body ink; headings pick the strong ink.
@@ -139,6 +145,17 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Light);
     ctx.set_visuals_of(egui::Theme::Light, themed());
+}
+
+/// Clear the native surface to opaque paper so the app has square corners.
+pub fn opaque_clear_color() -> [f32; 4] {
+    let [red, green, blue, _] = BG.to_array();
+    [
+        red as f32 / 255.0,
+        green as f32 / 255.0,
+        blue as f32 / 255.0,
+        1.0,
+    ]
 }
 
 /// The popup container frame — the mock's `.game-window`: paper fill,
@@ -237,6 +254,29 @@ mod tests {
         assert_eq!(visuals.widgets.hovered.weak_bg_fill, BG_HOVER);
         assert_eq!(visuals.selection.bg_fill, ACCENT);
         assert_eq!(visuals.faint_bg_color, ACCENT);
+    }
+
+    #[test]
+    fn opaque_clear_color_keeps_paper_rgb_with_full_alpha() {
+        assert_eq!(
+            opaque_clear_color(),
+            [
+                0xf6 as f32 / 255.0,
+                0xf2 as f32 / 255.0,
+                0xea as f32 / 255.0,
+                1.0,
+            ]
+        );
+    }
+
+    #[test]
+    fn app_panel_background_is_opaque_paper() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        assert_eq!(
+            ctx.style_of(egui::Theme::Light).visuals.panel_fill,
+            BG
+        );
     }
 
     #[test]

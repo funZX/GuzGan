@@ -136,9 +136,12 @@ const WINDOW_SIZE_TOLERANCE_PX: f32 = 1.0;
 const MIN_SAVED_WINDOW_SCALE: f32 = 0.5;
 const MAX_SAVED_WINDOW_SCALE: f32 = 1.5;
 const MAX_SAVED_WINDOW_POSITION: f32 = 1_000_000.0;
+/// Dedicated hit target at the one supported app-provided resize corner.
+pub(crate) const RESIZE_GRIP_SIZE_PX: f32 = 20.0;
 
 /// Baseline layout dimensions plus the real panel/window insets measured
-/// around the board area.
+/// around the board area. The vertical remainder includes the fixed titlebar
+/// and southeast grip as well as margins, so fit scales only board content.
 fn measured_layout_metrics(
     viewport: Vec2,
     board_available: Vec2,
@@ -149,6 +152,33 @@ fn measured_layout_metrics(
         toolbar_height: style::ICON_BUTTON_PX,
         horizontal_inset: (viewport.x - board_available.x).max(0.0),
         vertical_inset: (viewport.y - board_available.y - toolbar_height).max(0.0),
+    }
+}
+
+/// Horizontal titlebar regions at the current viewport width. Keeping the
+/// control slots fixed and allowing the drag surface to take the remainder
+/// makes their placement stable for the later viewport-command handlers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TitlebarRegions {
+    drag_width: f32,
+    controls_width: f32,
+    control_button_width: f32,
+    title_center_x: f32,
+}
+
+fn titlebar_regions(available_width: f32) -> TitlebarRegions {
+    let width = if available_width.is_finite() {
+        available_width.max(0.0)
+    } else {
+        0.0
+    };
+    let controls_width =
+        width.min(2.0 * style::TITLEBAR_CONTROL_BUTTON_WIDTH_PX);
+    TitlebarRegions {
+        drag_width: width - controls_width,
+        controls_width,
+        control_button_width: controls_width / 2.0,
+        title_center_x: width / 2.0,
     }
 }
 
@@ -1619,6 +1649,10 @@ impl GuiApp {
 }
 
 impl eframe::App for GuiApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        style::opaque_clear_color()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_engine_events();
         // A game start in flight on the worker thread: apply the result
@@ -1677,6 +1711,7 @@ impl eframe::App for GuiApp {
             )
             .scale
         });
+        titlebar_panel(ui);
         // The toolbar strip at the top of the window, constant height in
         // every state so the board never resizes between screens; the
         // board fills everything below it. Icons per screen; while
@@ -1704,6 +1739,10 @@ impl eframe::App for GuiApp {
                 });
             });
         let toolbar_height = toolbar_panel.response.rect.height();
+
+        // Reserve a small bottom-right hit target outside the board, so
+        // the grip never competes with the board's bottom-right square.
+        resize_grip_panel(ui);
 
         // The board — CentralPanel goes last. Keep its available size for
         // responsive scaling and viewport content fitting.
@@ -1784,7 +1823,8 @@ impl eframe::App for GuiApp {
         self.close_ended_game();
 
         // Recompute from the actual space this frame: horizontal panel
-        // margins and vertical toolbar/panel margins are measured separately.
+        // margins and vertical toolbar/panel margins (including both fixed
+        // chrome strips) are measured separately.
         let metrics = measured_layout_metrics(viewport_size, board_available, toolbar_height);
         self.content_insets = Some(Vec2::new(
             metrics.horizontal_inset,
@@ -1908,6 +1948,191 @@ enum PopupClick {
     Play,
     /// The result popup's OK button.
     Ok,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitlebarAction {
+    StartDrag,
+    Minimize,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeGripAction {
+    SouthEast,
+}
+
+impl TitlebarAction {
+    /// Translate a titlebar intent into the native viewport operation.
+    fn viewport_command(self) -> egui::ViewportCommand {
+        match self {
+            Self::StartDrag => egui::ViewportCommand::StartDrag,
+            Self::Minimize => egui::ViewportCommand::Minimized(true),
+            Self::Close => egui::ViewportCommand::Close,
+        }
+    }
+}
+
+impl ResizeGripAction {
+    /// Translate the one app-provided resize intent into the native command.
+    fn viewport_command(self) -> egui::ViewportCommand {
+        match self {
+            Self::SouthEast => egui::ViewportCommand::BeginResize(
+                egui::viewport::ResizeDirection::SouthEast,
+            ),
+        }
+    }
+}
+
+fn titlebar_drag_action(drag_started_on_drag_region: bool) -> Option<TitlebarAction> {
+    drag_started_on_drag_region.then_some(TitlebarAction::StartDrag)
+}
+
+fn resize_grip_action(drag_started_on_grip: bool) -> Option<ResizeGripAction> {
+    drag_started_on_grip.then_some(ResizeGripAction::SouthEast)
+}
+
+/// Render the single southeast resize affordance in reserved chrome below
+/// the board, leaving every other edge and corner without an app hit target.
+pub(crate) fn resize_grip_panel(ui: &mut Ui) {
+    egui::Panel::bottom("resize-grip")
+        .exact_size(RESIZE_GRIP_SIZE_PX)
+        .frame(resize_grip_frame())
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (rect, response) = ui
+                    .allocate_exact_size(
+                        Vec2::splat(RESIZE_GRIP_SIZE_PX),
+                        Sense::click_and_drag(),
+                    );
+                let corner = rect.right_bottom();
+                for inset in [5.0, 9.0, 13.0] {
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(corner.x - inset, corner.y),
+                            egui::pos2(corner.x, corner.y - inset),
+                        ],
+                        Stroke::new(1.5, style::ACCENT),
+                    );
+                }
+                if let Some(action) = resize_grip_action(response.drag_started()) {
+                    ui.ctx().send_viewport_cmd(action.viewport_command());
+                }
+            });
+        });
+}
+
+/// Shared fixed-height titlebar and its right-aligned native controls.
+pub(crate) fn titlebar_panel(ui: &mut Ui) {
+    egui::Panel::top("titlebar")
+        .exact_size(style::TITLEBAR_HEIGHT_PX)
+        .frame(titlebar_frame())
+        .show_separator_line(false)
+        .show(ui, titlebar_ui);
+}
+
+fn titlebar_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(egui::Margin::ZERO)
+}
+
+fn resize_grip_frame() -> Frame {
+    Frame::new()
+        .fill(style::BOARD_DARK)
+        .corner_radius(0)
+        .inner_margin(egui::Margin::ZERO)
+}
+
+/// Render the draggable title surface and the two native-window controls.
+fn titlebar_ui(ui: &mut Ui) {
+    let titlebar_rect = ui.max_rect();
+    let regions = titlebar_regions(titlebar_rect.width());
+    ui.with_layout(
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            Frame::new()
+                .fill(Color32::TRANSPARENT)
+                .inner_margin(egui::Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(regions.controls_width, style::TITLEBAR_HEIGHT_PX),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            let button_size = Vec2::new(
+                                regions.control_button_width,
+                                style::TITLEBAR_HEIGHT_PX,
+                            );
+                            let close = ui
+                                .add_sized(
+                                    button_size,
+                                    egui::Button::new(
+                                        RichText::new("×").color(style::TEXT_STRONG),
+                            )
+                                .frame(false),
+                            )
+                                .on_hover_text("Close");
+                            style::paint_pressed_overlay(
+                                ui,
+                                &close,
+                                0,
+                            );
+                            if close.clicked() {
+                                ui.ctx().send_viewport_cmd(
+                                    TitlebarAction::Close.viewport_command(),
+                                );
+                            }
+                            let minimize = ui
+                                .add_sized(
+                                    button_size,
+                                    egui::Button::new(
+                                        RichText::new("−").color(style::TEXT_STRONG),
+                                    )
+                                .frame(false),
+                            )
+                                .on_hover_text("Minimize");
+                            style::paint_pressed_overlay(
+                                ui,
+                                &minimize,
+                                0,
+                            );
+                            if minimize.clicked() {
+                                ui.ctx().send_viewport_cmd(
+                                    TitlebarAction::Minimize.viewport_command(),
+                                );
+                            }
+                        },
+                    );
+                });
+            let drag_response = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(regions.drag_width, style::TITLEBAR_HEIGHT_PX),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("drag-region"),
+                            Sense::click_and_drag(),
+                        )
+                    },
+                )
+                .inner;
+        if let Some(action) = titlebar_drag_action(drag_response.drag_started()) {
+            ui.ctx().send_viewport_cmd(action.viewport_command());
+        }
+        },
+    );
+    ui.painter().text(
+        egui::pos2(
+            titlebar_rect.min.x + regions.title_center_x,
+            titlebar_rect.center().y,
+        ),
+        egui::Align2::CENTER_CENTER,
+        "GuzGan",
+        egui::FontId::proportional(16.0),
+        style::TEXT_STRONG,
+    );
 }
 
 /// The toolbar's icon row: exactly the screen's offers, each actionable
@@ -2066,10 +2291,13 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                     // add_sized only caps its size and cannot widen the
                     // slider by itself.
                     row.spacing_mut().slider_width = slider_width;
-                    row.add_sized(
-                        Vec2::new(slider_width, 24.0),
-                        egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
-                    );
+                    row.scope(|slider_ui| {
+                        style_rating_slider_track(slider_ui);
+                        slider_ui.add_sized(
+                            Vec2::new(slider_width, 24.0),
+                            egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
+                        );
+                    });
                     row.add_space(10.0);
                 });
             });
@@ -2100,6 +2328,12 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
             }
         });
     click
+}
+
+/// Match the rating slider rail to the toolbar without recoloring other
+/// selection widgets in the New Game popup.
+fn style_rating_slider_track(ui: &mut Ui) {
+    ui.style_mut().visuals.widgets.inactive.bg_fill = style::BOARD_DARK;
 }
 
 /// Place a normal horizontal row at the horizontal center of the popup.
@@ -2190,16 +2424,196 @@ mod tests {
 
     #[test]
     fn measured_layout_metrics_keep_horizontal_and_vertical_insets_distinct() {
-        // Arrange — an initial 1000x700 window whose central board area is
-        // 984x608 after a 52px toolbar and panel margins.
+        // Arrange — a 1000x700 viewport with 36px titlebar, 20px grip,
+        // 52px toolbar, 40px panel margins, and a 16px horizontal inset.
         let viewport = Vec2::new(1000.0, 700.0);
-        let board_available = Vec2::new(984.0, 608.0);
+        let board_available = Vec2::new(984.0, 552.0);
         // Act — measure the actual non-content insets independently.
         let metrics = measured_layout_metrics(viewport, board_available, 52.0);
-        // Assert — 16px horizontal margins and 40px outside the toolbar.
+        // Assert — fixed chrome and margins remain outside scaled content.
         assert_eq!(metrics.horizontal_inset, 16.0);
-        assert_eq!(metrics.vertical_inset, 40.0);
+        assert_eq!(
+            metrics.vertical_inset,
+            style::TITLEBAR_HEIGHT_PX + RESIZE_GRIP_SIZE_PX + 40.0
+        );
         assert_eq!(metrics.toolbar_height, 52.0);
+
+        let fit = layout::responsive_layout(viewport.x, viewport.y, metrics);
+        assert!((fit.scale - 604.0 / (BOARD_TARGET_PX + 52.0)).abs() < 0.0001);
+        assert!((fit.target_height - viewport.y).abs() <= 0.01);
+        assert!(fit.target_width <= viewport.x);
+        assert_eq!(fit.board_extent / BOARD_TARGET_PX, fit.scale);
+    }
+
+    #[test]
+    fn titlebar_regions_reserve_two_controls_and_expand_the_drag_surface() {
+        assert_eq!(
+            titlebar_regions(300.0),
+            TitlebarRegions {
+                drag_width: 212.0,
+                controls_width: 88.0,
+                control_button_width: 44.0,
+                title_center_x: 150.0,
+            }
+        );
+        assert_eq!(
+            titlebar_regions(60.0),
+            TitlebarRegions {
+                drag_width: 0.0,
+                controls_width: 60.0,
+                control_button_width: 30.0,
+                title_center_x: 30.0,
+            }
+        );
+        assert_eq!(
+            titlebar_regions(f32::NAN),
+            TitlebarRegions {
+                drag_width: 0.0,
+                controls_width: 0.0,
+                control_button_width: 0.0,
+                title_center_x: 0.0,
+            }
+        );
+        assert_eq!(style::TITLEBAR_HEIGHT_PX, 36.0);
+    }
+
+    #[test]
+    fn shared_chrome_frames_keep_the_titlebar_unfilled_and_resize_strip_square() {
+        assert_eq!(titlebar_frame().fill, Color32::TRANSPARENT);
+
+        let grip = resize_grip_frame();
+        assert_eq!(grip.fill, style::BOARD_DARK);
+        assert_eq!(grip.corner_radius, egui::CornerRadius::same(0));
+    }
+
+    #[test]
+    fn titlebar_drag_action_is_emitted_only_when_drag_starts_in_the_drag_region() {
+        assert_eq!(titlebar_drag_action(false), None);
+        assert_eq!(
+            titlebar_drag_action(true),
+            Some(TitlebarAction::StartDrag)
+        );
+    }
+
+    #[test]
+    fn titlebar_actions_map_to_native_viewport_commands() {
+        assert!(matches!(
+            TitlebarAction::StartDrag.viewport_command(),
+            egui::ViewportCommand::StartDrag
+        ));
+        assert!(matches!(
+            TitlebarAction::Minimize.viewport_command(),
+            egui::ViewportCommand::Minimized(true)
+        ));
+        assert!(matches!(
+            TitlebarAction::Close.viewport_command(),
+            egui::ViewportCommand::Close
+        ));
+    }
+
+    #[test]
+    fn resize_grip_only_maps_a_drag_started_on_the_grip_to_southeast_resize() {
+        assert_eq!(resize_grip_action(false), None);
+        assert_eq!(
+            resize_grip_action(true),
+            Some(ResizeGripAction::SouthEast)
+        );
+        assert!(matches!(
+            ResizeGripAction::SouthEast.viewport_command(),
+            egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::SouthEast)
+        ));
+    }
+
+    #[test]
+    fn rating_slider_track_uses_toolbar_color_without_changing_parent_visuals() {
+        let ctx = egui::Context::default();
+        let mut slider_color = None;
+        let mut parent_before = None;
+        let mut parent_after = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            parent_before = Some(ui.visuals().widgets.inactive.bg_fill);
+            ui.scope(|slider_ui| {
+                style_rating_slider_track(slider_ui);
+                slider_color = Some(slider_ui.visuals().widgets.inactive.bg_fill);
+            });
+            parent_after = Some(ui.visuals().widgets.inactive.bg_fill);
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(slider_color, Some(style::BOARD_DARK));
+        assert_eq!(parent_after, parent_before);
+    }
+
+    fn run_chrome_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                titlebar_panel(ui);
+                resize_grip_panel(ui);
+                egui::CentralPanel::default().show(ui, |_| {});
+            },
+        )
+    }
+
+    fn drag_chrome_to(start: egui::Pos2, end: egui::Pos2) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut initial_output =
+            run_chrome_frame(&ctx, vec![egui::Event::PointerMoved(start)]);
+        initial_output.textures_delta.clear();
+        let mut press_output = run_chrome_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        press_output.textures_delta.clear();
+        let mut output = run_chrome_frame(&ctx, vec![egui::Event::PointerMoved(end)]);
+
+        let commands = output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| viewport.commands.iter().cloned())
+            .collect();
+        output.textures_delta.clear();
+        commands
+    }
+
+    #[test]
+    fn titlebar_drag_emits_start_drag_when_its_response_starts_dragging() {
+        let commands = drag_chrome_to(
+            egui::pos2(200.0, 20.0),
+            egui::pos2(220.0, 40.0),
+        );
+
+        assert!(commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag)));
+    }
+
+    #[test]
+    fn southeast_grip_drag_emits_begin_resize_when_its_response_starts_dragging() {
+        let commands = drag_chrome_to(
+            egui::pos2(790.0, 590.0),
+            egui::pos2(810.0, 610.0),
+        );
+
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::SouthEast)
+        )));
     }
 
     #[test]
