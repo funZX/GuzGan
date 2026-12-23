@@ -50,8 +50,8 @@ embeds the DejaVu Sans Bold clock font, and the accompanying notice is required
 for its distribution.
 
 Release tags use strict `vMAJOR.MINOR.PATCH` form and must match the package
-version in `Cargo.toml` exactly. The current version is `0.1.0`, so the first
-release tag is `v0.1.0`. Bump the Cargo package version before tagging a later
+version in `Cargo.toml` exactly. The current version is `1.0.0`, so the matching
+release tag is `v1.0.0`. Bump the Cargo package version before tagging a later
 release.
 
 Release CI is headless: it builds, tests, and lints on Windows and Linux, but
