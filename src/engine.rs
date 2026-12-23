@@ -39,6 +39,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use crate::config::EngineOption;
 
@@ -50,6 +52,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Poll interval of the graceful-quit wait loop.
 const QUIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Windows flag that prevents console-subsystem engines from opening a window.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -675,6 +680,8 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    process.creation_flags(CREATE_NO_WINDOW);
     let mut child = process
         .spawn()
         .map_err(|source| EngineError::Spawn { command: command.to_owned(), source })?;

@@ -140,7 +140,16 @@ pub fn popup_frame() -> Frame {
 /// override egui's selection visuals, so callers spell the state out
 /// (`.fill(style::ACCENT).selected(true)`).
 pub fn game_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).strong().color(TEXT))
+    game_button_with_rich_text(RichText::new(label).strong().color(TEXT))
+}
+
+/// One `.game-btn` with an explicit text size for emphasized popup choices.
+pub fn game_button_with_text_size(label: &str, size: f32) -> egui::Button<'static> {
+    game_button_with_rich_text(RichText::new(label).size(size).strong().color(TEXT))
+}
+
+fn game_button_with_rich_text(text: RichText) -> egui::Button<'static> {
+    egui::Button::new(text)
         .fill(BG)
         .stroke(Stroke::new(BUTTON_BORDER_PX, BORDER))
         .corner_radius(BUTTON_ROUNDING)

@@ -112,6 +112,10 @@ const RESULT_SYMBOL_PX: f32 = 160.0;
 const RESULT_TEXT_PX: f32 = 28.0;
 /// Content width of the setup popup, in px.
 const SETUP_POPUP_PX: f32 = 340.0;
+/// Font size of the time-control choices in the setup popup.
+const SETUP_TIME_CONTROL_TEXT_PX: f32 = 18.0;
+/// Font size of the selected max-Elo value in the setup popup.
+const SETUP_RATING_TEXT_PX: f32 = 20.0;
 /// Content width of the result popup, in px.
 const RESULT_POPUP_PX: f32 = 320.0;
 /// Vertical rhythm between the popup's sections, in px.
@@ -1812,7 +1816,17 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                     // selection visuals, so the state is spelled out.
                     let selected = setup.tc == tc;
                     let fill = if selected { style::ACCENT } else { style::BG };
-                    if ui.add(style::game_button(tc.label()).fill(fill).selected(selected)).clicked() {
+                    if ui
+                        .add(
+                            style::game_button_with_text_size(
+                                tc.label(),
+                                SETUP_TIME_CONTROL_TEXT_PX,
+                            )
+                            .fill(fill)
+                            .selected(selected),
+                        )
+                        .clicked()
+                    {
                         setup.tc = tc;
                     }
                 }
@@ -1833,8 +1847,13 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                 column.set_width(SETUP_POPUP_PX);
                 let slider_width = SETUP_POPUP_PX - 20.0;
                 column.add_sized(
-                    Vec2::new(SETUP_POPUP_PX, 20.0),
-                    egui::Label::new(setup.max_elo.to_string()).halign(egui::Align::Center),
+                    Vec2::new(SETUP_POPUP_PX, 26.0),
+                    egui::Label::new(
+                        RichText::new(setup.max_elo.to_string())
+                            .size(SETUP_RATING_TEXT_PX)
+                            .strong(),
+                    )
+                    .halign(egui::Align::Center),
                 );
                 column.horizontal(|row| {
                     row.add_space(10.0);
