@@ -1,0 +1,149 @@
+name: Native release builds
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  tag_guard:
+    name: Validate release tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate tag format and Cargo version
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag '$TAG_NAME' must use vMAJOR.MINOR.PATCH without leading zeroes."
+            exit 1
+          fi
+
+          cargo_version="$(python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              print(tomllib.load(manifest)["package"]["version"])
+          PY
+          )"
+          expected_tag="v${cargo_version}"
+
+          if [[ "$TAG_NAME" != "$expected_tag" ]]; then
+            echo "::error::Tag '$TAG_NAME' does not match package version '$expected_tag'."
+            exit 1
+          fi
+
+  build_ubuntu:
+    name: Build and test (Ubuntu GNU)
+    needs: tag_guard
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev
+
+      # ubuntu-24.04's native host target is x86_64-unknown-linux-gnu.
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Linux release
+        shell: bash
+        run: |
+          mkdir -p package-linux
+          install -Dm755 target/release/guzgan package-linux/guzgan
+          install -Dm644 README.md package-linux/README.md
+          install -Dm644 assets/fonts/LICENSE-DejaVu.txt package-linux/LICENSE-DejaVu.txt
+          tar -czf GuzGan-linux-x64.tar.gz -C package-linux .
+
+      - name: Upload Linux release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-x64
+          path: GuzGan-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build_windows:
+    name: Build and test (Windows MSVC)
+    needs: tag_guard
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # windows-latest's native host target is x86_64-pc-windows-msvc.
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package-windows | Out-Null
+          Copy-Item target/release/guzgan.exe package-windows/guzgan.exe
+          Copy-Item README.md package-windows/README.md
+          Copy-Item assets/fonts/LICENSE-DejaVu.txt package-windows/LICENSE-DejaVu.txt
+          Compress-Archive -Path package-windows/* -DestinationPath GuzGan-windows-x64.zip
+
+      - name: Upload Windows release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x64
+          path: GuzGan-windows-x64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs:
+      - build_ubuntu
+      - build_windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform release archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Verify release archives
+        shell: bash
+        run: |
+          test -f dist/GuzGan-linux-x64.tar.gz
+          test -f dist/GuzGan-windows-x64.zip
+
+      - name: Create GitHub release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
