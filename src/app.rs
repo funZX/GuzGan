@@ -1440,7 +1440,9 @@ impl eframe::App for GuiApp {
                 ui.horizontal_centered(|ui| {
                     toolbar = toolbar_row_ui(ui, &self.flow.screen);
                     if let Screen::Playing(session) = &self.flow.screen {
-                        ui.add_space(CLOCK_GAP);
+                        let clock_group_width =
+                            2.0 * CLOCK_TILE_PX + CLOCK_GAP + ui.spacing().item_spacing.x;
+                        ui.add_space((ui.available_width() - clock_group_width).max(0.0));
                         clock_readout_ui(ui, session);
                     }
                 });
@@ -1656,11 +1658,12 @@ fn icon_image(action: ToolbarAction) -> Image<'static> {
 /// Nothing else — no names, no ratings.
 fn clock_readout_ui(ui: &mut Ui, session: &GameSession) {
     let (bottom, top) = clock_order(session.orientation);
-    ui.horizontal(|ui| {
-        clock_tile(ui, session, bottom);
-        ui.add_space(CLOCK_GAP);
-        clock_tile(ui, session, top);
-    });
+    // Called inside the toolbar's already-centered horizontal layout.
+    // Do not add a nested `ui.horizontal`: its default interact-height
+    // is shorter than the 52px clock tiles and top-offsets the row.
+    clock_tile(ui, session, bottom);
+    ui.add_space(CLOCK_GAP);
+    clock_tile(ui, session, top);
 }
 
 /// One side's remaining time as a small fixed-width tile — the active

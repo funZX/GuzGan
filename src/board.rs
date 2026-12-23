@@ -599,13 +599,13 @@ fn paint_board(
         pieces::piece(piece.color, piece.role).paint_at(ui, piece_rect(drag_square, piece.role));
     }
 
-    // Cursor feedback: once a player's piece is lifted, keep the closed
-    // hand until the primary button is released—even outside the board
-    // or window, where `lifted` is intentionally None and the piece has
+    // Cursor feedback: once a player's piece is lifted, keep the picking
+    // hand until the primary button is released—even outside the board or
+    // window, where `lifted` is intentionally None and the piece has
     // visually returned home.
     let primary_down = ui.input(|i| i.pointer.primary_down());
     if drag_cursor(*state, primary_down).is_some() {
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     } else if response.hovered() {
         let liftable = response
             .hover_pos()
@@ -638,10 +638,10 @@ fn paint_board(
 
 /// Cursor override for an active piece drag. `None` means egui's normal
 /// per-frame cursor reset should restore the arrow; a held selected piece
-/// keeps the grabbing hand even when the pointer is outside the board.
+/// keeps the picking hand even when the pointer is outside the board.
 fn drag_cursor(state: InteractionState, primary_down: bool) -> Option<CursorIcon> {
     (primary_down && matches!(state, InteractionState::PieceSelected { .. }))
-        .then_some(CursorIcon::Grabbing)
+        .then_some(CursorIcon::PointingHand)
 }
 
 /// Keep the stored selection available to resolve the drop this frame,
@@ -861,12 +861,12 @@ mod tests {
     }
 
     #[test]
-    fn grabbing_cursor_persists_while_a_selected_piece_is_held() {
+    fn picking_hand_cursor_persists_while_a_selected_piece_is_held() {
         let selected = InteractionState::PieceSelected { from: Square::E2 };
         assert_eq!(
             drag_cursor(selected, true),
-            Some(CursorIcon::Grabbing),
-            "held drag keeps the grabbing hand, including outside the board"
+            Some(CursorIcon::PointingHand),
+            "held drag keeps the picking hand, including outside the board"
         );
         assert_eq!(drag_cursor(selected, false), None);
         assert_eq!(drag_cursor(InteractionState::Idle, true), None);
