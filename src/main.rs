@@ -184,11 +184,9 @@ fn prepare_boot() -> Boot {
             ));
         }
     };
-    let log_path = data.config.enable_log.then(config::engine_log_path);
-    let engine = match UciEngine::spawn_with_options_and_log(
+    let engine = match UciEngine::spawn_with_options(
         &data.config.engine_command,
         &data.config.engine_options,
-        log_path.as_deref(),
     ) {
         Ok(engine) => engine,
         Err(error) => {

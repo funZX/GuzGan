@@ -46,27 +46,33 @@ GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1
 
 GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
-To inspect engine output for troubleshooting, set `enable_log = true` in `config.toml`. GuzGan then writes the engine's output to `engine.log` in the same directory as the GuzGan executable, recreating the file on each run. With Rodent IV, also set its `Verbose` option to `true` in `config.toml` to receive search output:
+### Rodent IV
+
+Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Place the Rodent executable next to GuzGan so the default `engine_command` uses it, or set `engine_command` in your platform's `config.toml` to its path. Choose the desired maximum Elo in the New Game popup.
+
+To choose a Rodent personality, add a `Personality` option to `config.toml`, for example:
 
 ```toml
+[[engine_option]]
+name = "Personality"
+value = "Kasparov"
+```
+
+The available personality names are listed in the `basic.ini` file included with the Rodent engine release.
+
+To enable Rodent's engine log output, add these options to `config.toml`:
+
+```toml
+[[engine_option]]
+name = "LogFile"
+value = "rodent.log"
+
 [[engine_option]]
 name = "Verbose"
 value = "true"
 ```
 
-### Rodent IV
-
-Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Place the Rodent executable next to GuzGan so the default `engine_command` uses it, or set `engine_command` in your platform's `config.toml` to its path. Choose the desired maximum Elo in the New Game popup.
-
-To pick a Rodent personality, add a `Personality` option to `config.toml`, for example:
-
-```toml
-[[engine_option]]
-name = "Personality"
-value = "Grumpy"
-```
-
-The available names are listed in the `basic.ini` file included with the Rodent engine release.
+`LogFile` sets the log file name and `Verbose = true` enables the engine's search output.
 
 The config file is created on first run at:
 

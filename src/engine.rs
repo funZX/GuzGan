@@ -33,10 +33,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -451,26 +449,10 @@ impl UciEngine {
         command: &str,
         config_options: &[EngineOption],
     ) -> Result<Self, EngineError> {
-        Self::spawn_with_options_and_log(command, config_options, None)
-    }
-
-    /// Like [`Self::spawn_with_options`], but optionally writes the engine's
-    /// raw output to `log_path` (created or truncated before the engine
-    /// starts). A log file that cannot be opened is ignored: logging is
-    /// diagnostic and must never prevent the engine from starting.
-    pub fn spawn_with_options_and_log(
-        command: &str,
-        config_options: &[EngineOption],
-        log_path: Option<&Path>,
-    ) -> Result<Self, EngineError> {
-        let log = log_path.and_then(open_engine_log);
-        let (child, stdin, stdout, stderr) = spawn_process(command, log.is_some())?;
+        let (child, stdin, stdout) = spawn_process(command)?;
         let go_started = Arc::new(Mutex::new(None));
         let (sender, events) = mpsc::channel();
-        start_reader_thread(stdout, sender, Arc::clone(&go_started), log.clone());
-        if let (Some(stderr), Some(log)) = (stderr, log) {
-            start_stderr_logger(stderr, log);
-        }
+        start_reader_thread(stdout, sender, Arc::clone(&go_started));
         let mut engine = Self {
             child,
             stdin,
@@ -698,14 +680,11 @@ impl Drop for UciEngine {
     }
 }
 
-/// Launch the engine process with piped stdin/stdout. Stderr is discarded
-/// unless it is being logged: an engine's chatter must never corrupt the
-/// GUI's terminal. The returned child has its pipe handles already taken
-/// (owned by the caller / the reader threads).
-fn spawn_process(
-    command: &str,
-    capture_stderr: bool,
-) -> Result<(Child, ChildStdin, ChildStdout, Option<ChildStderr>), EngineError> {
+/// Launch the engine process with piped stdin/stdout. Stderr is discarded:
+/// an engine's chatter must never corrupt the GUI's terminal. The returned
+/// child has its stdin/stdout handles already taken (owned by the caller /
+/// the reader thread).
+fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), EngineError> {
     let mut words = command.split_whitespace();
     let program = words.next().ok_or_else(|| EngineError::Spawn {
         command: command.to_owned(),
@@ -716,7 +695,7 @@ fn spawn_process(
         .args(words.map(crate::config::expand_tilde))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(if capture_stderr { Stdio::piped() } else { Stdio::null() });
+        .stderr(Stdio::null());
     #[cfg(windows)]
     process.creation_flags(CREATE_NO_WINDOW);
     let mut child = process
@@ -726,46 +705,7 @@ fn spawn_process(
     // defensive anyway so a stdlib surprise becomes an error, not a panic.
     let stdin = take_pipe(&mut child.stdin, command, "engine stdin was not piped")?;
     let stdout = take_pipe(&mut child.stdout, command, "engine stdout was not piped")?;
-    let stderr = if capture_stderr {
-        Some(take_pipe(&mut child.stderr, command, "engine stderr was not piped")?)
-    } else {
-        None
-    };
-    Ok((child, stdin, stdout, stderr))
-}
-
-/// Open the shared engine log for this run, creating or truncating it.
-/// Returns `None` on any I/O failure so the app still starts without
-/// diagnostic logging.
-fn open_engine_log(path: &Path) -> Option<Arc<Mutex<File>>> {
-    match File::create(path) {
-        Ok(file) => Some(Arc::new(Mutex::new(file))),
-        Err(error) => {
-            log::warn!(
-                "could not open engine log {}: {error}",
-                path.display()
-            );
-            None
-        }
-    }
-}
-
-/// Write one raw engine output line to the shared log, if enabled. I/O
-/// errors are deliberately ignored: logging must never disrupt the UCI
-/// protocol.
-fn write_engine_log_line(log: &Arc<Mutex<File>>, line: &str) {
-    let mut file = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _ = writeln!(file, "{line}");
-}
-
-/// Drain the engine's stderr into the shared log when logging is enabled.
-fn start_stderr_logger(stderr: ChildStderr, log: Arc<Mutex<File>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines() {
-            let Ok(line) = line else { break };
-            write_engine_log_line(&log, &format!("[stderr] {line}"));
-        }
-    });
+    Ok((child, stdin, stdout))
 }
 
 /// Extract a piped child handle with a contextual error if it is missing.
@@ -785,14 +725,10 @@ fn start_reader_thread(
     stdout: ChildStdout,
     sender: Sender<EngineEvent>,
     go_started: Arc<Mutex<Option<Instant>>>,
-    log: Option<Arc<Mutex<File>>>,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            if let Some(log) = &log {
-                write_engine_log_line(log, &line);
-            }
             let Some(event) = parse_line(&line) else { continue };
             // bestmove carries the go → bestmove wall time (process
             // timing, not game-clock logic).
