@@ -1,10 +1,12 @@
-//! Procedural wooden click for engine moves.
+//! Wooden click played on engine moves.
 //!
-//! The click is synthesized once per audio player from fixed parameters —
-//! no asset file, no decoder, and identical samples every time. Playback
-//! runs on a dedicated audio thread so device setup and stream callbacks
-//! never block the UI. Any initialization or device failure degrades to a
-//! silent no-op player instead of failing the app.
+//! The click is a pre-rendered 16-bit PCM sample embedded in the binary as
+//! bytes and resampled once to the audio device's rate when the sound
+//! thread starts — no file is read at runtime and no decoder is needed.
+//! Identical samples play every time. Playback runs on a dedicated audio
+//! thread so device setup and stream callbacks never block the UI. Any
+//! initialization or device failure degrades to a silent no-op player
+//! instead of failing the app.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -13,20 +15,17 @@ use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 
-/// Synthesis rate used by the unit tests (production uses the output
-/// device's configured rate).
+/// Unit-test output rate (production uses the device's configured rate).
 #[cfg(test)]
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
-/// Audible length of the click in seconds.
-const CLICK_DURATION_SECONDS: f64 = 0.09;
 /// Peak amplitude after normalization; headroom below full scale.
 const CLICK_PEAK: f32 = 0.8;
-/// Maximum length of the linear attack ramp in seconds, preventing a pop.
-const ATTACK_SECONDS: f64 = 0.0015;
-/// Maximum length of the linear release ramp in seconds.
-const RELEASE_SECONDS: f64 = 0.003;
-/// Fixed LCG seed for the tiny noise transient — same every synthesis.
-const NOISE_SEED: u32 = 0x1234_5678;
+/// Sample rate of the embedded PCM click.
+const CLICK_PCM_SAMPLE_RATE: u32 = 24_000;
+/// Pre-rendered wooden click: 75 ms from the second click of the Pixabay
+/// "chess pieces" recording (sound 60890), mono signed 16-bit little-endian
+/// PCM at 24 kHz. Embedded at compile time as a byte array.
+const CLICK_PCM: &[u8] = include_bytes!("../assets/sound/wood_click.pcm");
 
 /// One playback request handled by the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,48 +76,41 @@ impl SoundPlayer {
     }
 }
 
-/// Pure, deterministic wooden-click synthesis. Calling this twice with the
-/// same sample rate returns identical samples; the generated buffer is
-/// reused verbatim for every playback.
+/// Decode and resample the embedded click to `sample_rate`, normalized to
+/// [`CLICK_PEAK`]. Called once when the audio thread starts; the returned
+/// buffer is reused verbatim for every playback.
 pub fn wooden_click_samples(sample_rate: u32) -> Vec<f32> {
     if sample_rate == 0 {
         return Vec::new();
     }
-    let total = ((sample_rate as f64) * CLICK_DURATION_SECONDS).round() as usize;
-    if total == 0 {
+    let source: Vec<f32> = CLICK_PCM
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|bytes| i16::from_le_bytes(*bytes) as f32 / 32_768.0)
+        .collect();
+    if source.is_empty() {
         return Vec::new();
     }
 
+    let ratio = CLICK_PCM_SAMPLE_RATE as f64 / sample_rate as f64;
+    let total = (source.len() as f64 * sample_rate as f64 / CLICK_PCM_SAMPLE_RATE as f64)
+        .round()
+        .max(1.0) as usize;
     let mut samples = Vec::with_capacity(total);
-    let mut noise_state = NOISE_SEED;
-    let mut filtered_noise = 0.0_f32;
-    let mut peak = 0.0_f32;
-
     for index in 0..total {
-        let t = index as f64 / sample_rate as f64;
-        let remaining = (total - index) as f64 / sample_rate as f64;
-        let attack = (t / ATTACK_SECONDS).min(1.0);
-        let release = (remaining / RELEASE_SECONDS).min(1.0);
-
-        // Damped wooden resonances: body, knock, and brightness.
-        let body = ((t * std::f64::consts::TAU * 720.0).sin() * (-t / 0.018).exp()) * 0.55;
-        let knock = ((t * std::f64::consts::TAU * 1_490.0).sin() * (-t / 0.011).exp()) * 0.30;
-        let bright = ((t * std::f64::consts::TAU * 2_630.0).sin() * (-t / 0.006).exp()) * 0.18;
-
-        // Deterministic noise transient with a fixed one-pole low-pass.
-        noise_state = noise_state
-            .wrapping_mul(1_664_525)
-            .wrapping_add(1_013_904_223);
-        let white = ((noise_state >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
-        filtered_noise = filtered_noise * 0.65 + white * 0.35;
-        let transient = filtered_noise * ((-t / 0.004).exp() as f32) * 0.35;
-
-        let envelope = attack * release;
-        let sample = ((body + knock + bright) as f32 + transient) * envelope as f32;
-        peak = peak.max(sample.abs());
-        samples.push(sample);
+        let position = index as f64 * ratio;
+        let base = position.floor() as usize;
+        let fraction = (position - base as f64) as f32;
+        let first = source.get(base).copied().unwrap_or(0.0);
+        let second = source.get(base + 1).copied().unwrap_or(first);
+        samples.push(first + (second - first) * fraction);
     }
 
+    let peak = samples
+        .iter()
+        .map(|sample| sample.abs())
+        .fold(0.0_f32, f32::max);
     if peak > f32::EPSILON {
         let gain = CLICK_PEAK / peak;
         for sample in &mut samples {
@@ -143,7 +135,7 @@ impl PlaybackState {
 }
 
 /// Read the next mono sample for the callback. Returning to silence after
-/// one pass keeps every click identical and bounded to the generated buffer.
+/// one pass keeps every click identical and bounded to the click buffer.
 fn next_sample(click: &[f32], state: &mut PlaybackState) -> f32 {
     if !state.playing || state.position >= click.len() {
         state.playing = false;
@@ -256,7 +248,7 @@ mod tests {
         let first = wooden_click_samples(DEFAULT_SAMPLE_RATE);
         let second = wooden_click_samples(DEFAULT_SAMPLE_RATE);
 
-        assert_eq!(first, second, "every synthesis must be identical");
+        assert_eq!(first, second, "every playback buffer must be identical");
         assert!(!first.is_empty());
         assert!(first.iter().all(|sample| sample.is_finite()));
         let peak = first
@@ -264,15 +256,40 @@ mod tests {
             .map(|sample| sample.abs())
             .fold(0.0_f32, f32::max);
         assert!((peak - CLICK_PEAK).abs() < 1e-6, "peak {peak}");
-        assert!(first[0].abs() < 1e-3, "attack ramp avoids an onset pop");
+        assert!(first[0].abs() < 1e-3, "faded onset avoids a pop");
         assert!(
             first.last().copied().unwrap_or(1.0).abs() < 1e-3,
-            "release ramp ends near silence"
+            "faded tail ends near silence"
         );
         assert!(
             first.iter().any(|sample| sample.abs() > 0.1),
             "click is audible"
         );
+    }
+
+    #[test]
+    fn embedded_click_resamples_to_common_device_rates() {
+        let source_frames = CLICK_PCM.len() / 2;
+        for rate in [CLICK_PCM_SAMPLE_RATE, DEFAULT_SAMPLE_RATE, 48_000] {
+            let samples = wooden_click_samples(rate);
+            let expected = ((source_frames as f64) * rate as f64 / CLICK_PCM_SAMPLE_RATE as f64)
+                .round() as usize;
+            assert_eq!(samples.len(), expected.max(1), "rate {rate}");
+            assert!(
+                samples.iter().all(|sample| sample.is_finite()),
+                "rate {rate} produced a non-finite sample"
+            );
+            let peak = samples
+                .iter()
+                .map(|sample| sample.abs())
+                .fold(0.0_f32, f32::max);
+            assert!((peak - CLICK_PEAK).abs() < 1e-6, "rate {rate} peak {peak}");
+        }
+    }
+
+    #[test]
+    fn invalid_sample_rate_produces_no_samples() {
+        assert!(wooden_click_samples(0).is_empty());
     }
 
     #[test]
