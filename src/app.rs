@@ -901,8 +901,8 @@ pub struct SetupState {
     /// successful start.
     pub error: Option<String>,
     /// A game start is in flight on the worker thread: the popup stays
-    /// open with its buttons disabled and a `Starting…` note until the
-    /// result arrives through [`GuiApp`]'s start channel.
+    /// open with its buttons disabled until the result arrives through
+    /// [`GuiApp`]'s start channel.
     pub starting: bool,
 }
 
@@ -1661,7 +1661,7 @@ impl GuiApp {
     /// The setup popup's Play: hand the blocking start flow to a worker
     /// thread ([`begin_start`]) so the engine's `isready` barriers never
     /// freeze the UI; the result arrives through the start channel and
-    /// is applied in `logic`. Until then the popup shows `Starting…`.
+    /// is applied in `logic`. Until then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
         self.start = Some(begin_start(
@@ -2738,11 +2738,6 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                     click = PopupClick::Play;
                 }
             });
-            if starting {
-                centered_popup_row(ui, 90.0, |row| {
-                    row.label(RichText::new("Starting…").weak());
-                });
-            }
         });
     click
 }
