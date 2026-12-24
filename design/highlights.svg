@@ -31,8 +31,6 @@
 
   <!-- Col 3 (x: 768): Extended Hairline Tapered Last-Move Arrow -->
   <g transform="translate(768, 0)">
-    <path d="M 128 14 L 133 26 L 129.6 26 L 128 242 L 126.4 26 L 123 26 Z"
-          fill="#cb973a" fill-opacity="0.92"
-          stroke="#231f1e" stroke-width="0.75" stroke-linejoin="round"/>
+    <path d="M 128 14 L 134.5 26 L 130.8 26 L 128 242 L 125.2 26 L 121.5 26 Z" fill="#cb973a" fill-opacity="0.92" stroke="#231f1e" stroke-width="0.75" stroke-linejoin="round"/>
   </g>
 </svg>
