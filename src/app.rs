@@ -797,6 +797,16 @@ pub fn toolbar_offers(screen: &Screen) -> &'static [ToolbarAction] {
     }
 }
 
+/// Review keyboard shortcuts: Left steps to the previous position, Right
+/// to the next. Pressing both (or neither) is not a navigation request.
+fn review_key_action(left_pressed: bool, right_pressed: bool) -> Option<ToolbarAction> {
+    match (left_pressed, right_pressed) {
+        (true, false) => Some(ToolbarAction::Prev),
+        (false, true) => Some(ToolbarAction::Next),
+        _ => None,
+    }
+}
+
 /// Whether one offered action is currently actionable — the pure
 /// availability model the toolbar renders from.
 pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
@@ -1846,6 +1856,20 @@ impl eframe::App for GuiApp {
             )
             .scale
         });
+        // Review keyboard shortcuts: Left/Right step through the finished
+        // game, unless a modal popup is covering the review screen.
+        if matches!(self.flow.overlay, Overlay::None)
+            && matches!(self.flow.screen, Screen::Review(_))
+            && let Some(action) = ui.input(|input| {
+                review_key_action(
+                    input.key_pressed(egui::Key::ArrowLeft),
+                    input.key_pressed(egui::Key::ArrowRight),
+                )
+            })
+        {
+            self.apply_toolbar(action);
+            ui.ctx().request_repaint();
+        }
         let root_pointer = self
             .root_pointer
             .pointer(ui.ctx().input(|input| input.pixels_per_point()));
@@ -4759,6 +4783,14 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .quit()
             .expect("mock exits cleanly");
+    }
+
+    #[test]
+    fn review_navigation_keys_step_back_and_forward() {
+        assert_eq!(review_key_action(true, false), Some(ToolbarAction::Prev));
+        assert_eq!(review_key_action(false, true), Some(ToolbarAction::Next));
+        assert_eq!(review_key_action(false, false), None);
+        assert_eq!(review_key_action(true, true), None);
     }
 
     #[test]
