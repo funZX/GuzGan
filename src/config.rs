@@ -125,7 +125,7 @@ fn default_config_toml(engine_command: &str) -> String {
 engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
-EnableLog = false              # write engine output to engine.log beside the executable
+enable_log = false             # write engine output to engine.log beside the executable
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -174,7 +174,7 @@ pub struct Config {
     pub sound: bool,
     /// Whether raw engine output is written to `engine.log` next to the
     /// executable. Optional; defaults to disabled.
-    #[serde(rename = "EnableLog", default)]
+    #[serde(default)]
     pub enable_log: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
@@ -634,15 +634,15 @@ mod tests {
     #[test]
     fn missing_enable_log_option_defaults_to_disabled() {
         let config = parse_config("engine_command = \"stockfish\"\n")
-            .expect("older configs without EnableLog remain valid");
+            .expect("older configs without enable_log remain valid");
 
         assert!(!config.enable_log);
     }
 
     #[test]
     fn enable_log_option_accepts_explicit_true() {
-        let config = parse_config("engine_command = \"stockfish\"\nEnableLog = true\n")
-            .expect("explicit EnableLog setting parses");
+        let config = parse_config("engine_command = \"stockfish\"\nenable_log = true\n")
+            .expect("explicit enable_log setting parses");
 
         assert!(config.enable_log);
     }
@@ -651,7 +651,7 @@ mod tests {
     fn default_config_documents_the_enable_log_option() {
         let text = default_config_toml("stockfish");
 
-        assert!(text.contains("EnableLog = false"));
+        assert!(text.contains("enable_log = false"));
         let config = parse_config(&text).expect("default template parses");
         assert!(!config.enable_log);
     }

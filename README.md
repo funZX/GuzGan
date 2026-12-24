@@ -46,7 +46,7 @@ GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1
 
 GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
-To inspect engine output for troubleshooting, set `EnableLog = true` in `config.toml`. GuzGan then writes the engine's output to `engine.log` in the same directory as the GuzGan executable, recreating the file on each run. With Rodent IV, also set its `Verbose` option to `true` in `config.toml` to receive search output:
+To inspect engine output for troubleshooting, set `enable_log = true` in `config.toml`. GuzGan then writes the engine's output to `engine.log` in the same directory as the GuzGan executable, recreating the file on each run. With Rodent IV, also set its `Verbose` option to `true` in `config.toml` to receive search output:
 
 ```toml
 [[engine_option]]
