@@ -50,7 +50,7 @@
 //! framework glue stays untested).
 
 use eframe::egui::{
-    Color32, CursorIcon, Id, Modal, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Color32, CursorIcon, Id, Key, Modal, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
@@ -212,7 +212,7 @@ pub fn show_with_max_square(
             }
         }
         Some(BoardRelease::PremoveCancelled) => {
-            log::debug!("right-click cancelled the queued premove");
+            log::debug!("right-click or Escape cancelled the queued premove");
             state = InteractionState::Idle;
             action = BoardAction::PremoveCancelled;
         }
@@ -633,7 +633,7 @@ fn arrow_placement(from_center: Pos2, to_center: Pos2, side: f32) -> (Rect, f32)
 enum BoardRelease {
     /// Press-drag-release that ended on `square`.
     Drop(Square),
-    /// Right-click on the board while a premove is queued.
+    /// Right-click on the board or Escape while a premove is queued.
     PremoveCancelled,
     /// The button came up without the pointer over the board — outside
     /// the window or beyond the board rect: the piece returns home and
@@ -647,10 +647,14 @@ struct PremoveState {
     pending: Option<PremoveIntent>,
 }
 
-/// Right-click cancels only a queued premove that is currently available to
-/// the board interaction.
-fn should_cancel_premove(secondary_clicked: bool, premove: PremoveState) -> bool {
-    secondary_clicked && premove.can_queue && premove.pending.is_some()
+/// Right-click or Escape cancels only a queued premove that is currently
+/// available to the board interaction.
+fn should_cancel_premove(
+    secondary_clicked: bool,
+    escape_pressed: bool,
+    premove: PremoveState,
+) -> bool {
+    (secondary_clicked || escape_pressed) && premove.can_queue && premove.pending.is_some()
 }
 
 fn paint_board(
@@ -759,7 +763,8 @@ fn paint_board(
         }
     }
 
-    if should_cancel_premove(response.secondary_clicked(), premove) {
+    let escape_pressed = ui.input(|input| input.key_pressed(Key::Escape));
+    if should_cancel_premove(response.secondary_clicked(), escape_pressed, premove) {
         return Some(BoardRelease::PremoveCancelled);
     }
 
@@ -1177,7 +1182,21 @@ mod tests {
             }),
         };
 
-        assert!(should_cancel_premove(true, premove));
+        assert!(should_cancel_premove(true, false, premove));
+    }
+
+    #[test]
+    fn escape_cancels_a_queued_premove() {
+        let premove = PremoveState {
+            can_queue: true,
+            pending: Some(PremoveIntent {
+                from: Square::E2,
+                to: Square::E4,
+                promotion: None,
+            }),
+        };
+
+        assert!(should_cancel_premove(false, true, premove));
     }
 
     #[test]
@@ -1187,7 +1206,8 @@ mod tests {
             pending: None,
         };
 
-        assert!(!should_cancel_premove(true, premove));
+        assert!(!should_cancel_premove(true, false, premove));
+        assert!(!should_cancel_premove(false, true, premove));
     }
 
     #[test]
@@ -1201,7 +1221,8 @@ mod tests {
             }),
         };
 
-        assert!(!should_cancel_premove(true, premove));
+        assert!(!should_cancel_premove(true, false, premove));
+        assert!(!should_cancel_premove(false, true, premove));
     }
 
     /// Italian-style opening that clears f1/g1 so White may castle kingside
