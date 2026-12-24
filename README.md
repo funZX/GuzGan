@@ -25,7 +25,7 @@ The board starts from the standard chess position. When playing Black, the engin
 - **Move**: drag a piece to a highlighted legal square. Castling is played by dropping the king on its destination square.
 - **Promotion**: choose Queen, Rook, Bishop, or Knight from the promotion popup.
 - **Premove**: while the engine is thinking, queue a move by dragging a piece. Promotion premoves ask for the piece first and are checked for legality after the engine replies.
-- **Cancel premove**: right-click over the board to cancel a queued premove.
+- **Cancel premove**: right-click over the board or press Escape to cancel a queued premove.
 - **Flip Board**: change which color is at the bottom.
 - **Take Back**: on your turn, undo your last move and the engine’s reply.
 - **Offer Draw**: the engine accepts when its evaluation is within 30 centipawns of equal and no mate is forced; otherwise play continues.
@@ -44,11 +44,11 @@ GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1
 
 ## UCI engine
 
-GuzGan does not include an engine. Install a UCI engine separately and set `engine_command` in `config.toml` to its executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
+GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
 ### Rodent IV
 
-Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Set `engine_command` in your platform's `config.toml` to the executable, and choose the desired maximum Elo in the New Game popup.
+Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Place the Rodent executable next to GuzGan so the default `engine_command` uses it, or set `engine_command` in your platform's `config.toml` to its path. Choose the desired maximum Elo in the New Game popup.
 
 The config file is created on first run at:
 
