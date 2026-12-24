@@ -60,6 +60,16 @@ value = "Kasparov"
 
 The available personality names are listed in the `basic.ini` file included with the Rodent engine release.
 
+Alternatively, set the `PersonalitySet` option to pick a random personality from a defined set:
+
+```toml
+[[engine_option]]
+name = "PersonalitySet"
+value = "distinct"
+```
+
+The available sets are defined in `basic.ini`.
+
 To enable Rodent's engine log output, add these options to `config.toml`:
 
 ```toml
