@@ -21,9 +21,9 @@ Native Linux and Windows CI builds, tests, and lints before publishing portable 
 
 ## Current Release
 
-**Cargo package version:** `1.0.0`
+**Cargo package version:** `1.0.1`
 
-**Matching tag:** `v1.0.0`
+**Matching tag:** `v1.0.1`
 
 ## Archive Contents
 
