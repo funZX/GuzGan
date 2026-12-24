@@ -125,7 +125,7 @@ fn default_config_toml(engine_command: &str) -> String {
 engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
-engine_log = false             # write engine output to engine.log beside the executable
+EnableLog = false              # write engine output to engine.log beside the executable
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -174,8 +174,8 @@ pub struct Config {
     pub sound: bool,
     /// Whether raw engine output is written to `engine.log` next to the
     /// executable. Optional; defaults to disabled.
-    #[serde(default)]
-    pub engine_log: bool,
+    #[serde(rename = "EnableLog", default)]
+    pub enable_log: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -323,7 +323,7 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
         engine_command: engine_command.to_owned(),
         player_name: default_player_name(),
         sound: default_sound_enabled(),
-        engine_log: false,
+        enable_log: false,
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(config, default_config_with_engine_command("stockfish"));
         assert_eq!(config.engine_command, "stockfish");
         assert_eq!(config.player_name, "Player");
-        assert!(!config.engine_log);
+        assert!(!config.enable_log);
         assert_eq!(
             config.engine_options,
             vec![
@@ -632,28 +632,28 @@ mod tests {
     }
 
     #[test]
-    fn missing_engine_log_option_defaults_to_disabled() {
+    fn missing_enable_log_option_defaults_to_disabled() {
         let config = parse_config("engine_command = \"stockfish\"\n")
-            .expect("older configs without engine_log remain valid");
+            .expect("older configs without EnableLog remain valid");
 
-        assert!(!config.engine_log);
+        assert!(!config.enable_log);
     }
 
     #[test]
-    fn engine_log_option_accepts_explicit_true() {
-        let config = parse_config("engine_command = \"stockfish\"\nengine_log = true\n")
-            .expect("explicit engine_log setting parses");
+    fn enable_log_option_accepts_explicit_true() {
+        let config = parse_config("engine_command = \"stockfish\"\nEnableLog = true\n")
+            .expect("explicit EnableLog setting parses");
 
-        assert!(config.engine_log);
+        assert!(config.enable_log);
     }
 
     #[test]
-    fn default_config_documents_the_engine_log_option() {
+    fn default_config_documents_the_enable_log_option() {
         let text = default_config_toml("stockfish");
 
-        assert!(text.contains("engine_log = false"));
+        assert!(text.contains("EnableLog = false"));
         let config = parse_config(&text).expect("default template parses");
-        assert!(!config.engine_log);
+        assert!(!config.enable_log);
     }
 
     #[test]
@@ -750,7 +750,7 @@ mod tests {
             engine_command: "myengine".to_owned(),
             player_name: "Ana".to_owned(),
             sound: false,
-            engine_log: true,
+            enable_log: true,
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),
