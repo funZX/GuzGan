@@ -4,7 +4,7 @@ GuzGan is a focused chess-training app for rated games against a UCI engine. Cho
 
 ## Visual preview
 
-![GuzGan gameplay preview](design/GuzGan.gif)
+<img src="design/GuzGan.gif" alt="GuzGan gameplay preview" width="450" />
 
 ## Artwork
 
