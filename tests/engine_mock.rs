@@ -327,6 +327,38 @@ fn multiple_score_lines_in_one_go_are_last_known_wins() {
     assert_eq!(standing, Some(EngineEvent::Score { cp: 0, mate: Some(3) }));
 }
 
+// ---------------------------------------------------------------------------
+// Optional engine-output log
+// ---------------------------------------------------------------------------
+
+#[test]
+fn engine_output_is_logged_when_a_log_path_is_given() {
+    // Arrange — a stale file at the target path must be replaced, and the
+    // mock replies to a move request after the handshake.
+    let log = TempLog::new("engine-output");
+    fs::write(&log.0, "stale output\n").expect("seed stale log");
+    let command = format!("{MOCK_ENGINE} --moves e2e4");
+    let mut engine = UciEngine::spawn_with_options_and_log(&command, &[], Some(&log.0))
+        .expect("mock starts with logging enabled");
+
+    // Act — drive one move request so the log receives gameplay traffic.
+    engine.start_new_game(1500).expect("strength limiting is supported");
+    engine
+        .request_move(&[], 300_000, 295_000, 2_000, 3_000)
+        .expect("move request is sent");
+    match next_event(&engine) {
+        EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "e2e4"),
+        other => panic!("expected BestMove, got {other:?}"),
+    }
+
+    // Assert — the log holds the engine's raw output for this run only.
+    let content = log.read();
+    assert!(!content.contains("stale output"), "log is truncated per run");
+    assert!(content.contains("id name MockGuzganEngine"), "{content}");
+    assert!(content.contains("uciok"), "{content}");
+    assert!(content.contains("bestmove e2e4"), "{content}");
+}
+
 #[test]
 fn mock_rejects_a_malformed_score_flag_before_any_uci_traffic() {
     // Arrange/Act — run the mock with a non-integer eval value; it must

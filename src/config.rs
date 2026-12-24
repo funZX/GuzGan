@@ -52,6 +52,8 @@ const MAX_WINDOW_POSITION: i32 = 1_000_000;
 
 /// Engine executable name shipped next to the application.
 const ENGINE_EXE_NAME: &str = "rodent";
+/// File name of the optional engine-output log next to the executable.
+const ENGINE_LOG_FILE: &str = "engine.log";
 
 /// Pure: the engine command pointing at the `rodent` executable in the same
 /// directory as `exe_path` (the platform separator comes from `Path::join`).
@@ -74,6 +76,26 @@ fn default_engine_command() -> String {
         .ok()
         .map(|exe| default_engine_command_from_exe(&exe))
         .unwrap_or_else(|| ENGINE_EXE_NAME.to_owned())
+}
+
+/// Pure: the engine log path in the same directory as `exe_path` (the
+/// platform separator comes from `Path::join`). Falls back to the bare file
+/// name when the path has no usable parent directory.
+fn engine_log_path_from_exe(exe_path: &Path) -> PathBuf {
+    match exe_path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(directory) => directory.join(ENGINE_LOG_FILE),
+        None => PathBuf::from(ENGINE_LOG_FILE),
+    }
+}
+
+/// The engine log path for this process: `engine.log` next to the running
+/// executable, or the bare file name if the executable path cannot be
+/// determined.
+pub fn engine_log_path() -> PathBuf {
+    env::current_exe()
+        .ok()
+        .map(|exe| engine_log_path_from_exe(&exe))
+        .unwrap_or_else(|| PathBuf::from(ENGINE_LOG_FILE))
 }
 
 /// Pure: escape a value for a TOML basic (double-quoted) string.
@@ -103,6 +125,7 @@ fn default_config_toml(engine_command: &str) -> String {
 engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
+engine_log = false             # write engine output to engine.log beside the executable
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -116,10 +139,6 @@ value = "1"
 [[engine_option]]
 name = "Ponder"
 value = "true"
-
-[[engine_option]]
-name = "Personality"
-value = "Grumpy"
 "#
     )
 }
@@ -153,6 +172,10 @@ pub struct Config {
     /// defaults to enabled so older configs get sound automatically.
     #[serde(default = "default_sound_enabled")]
     pub sound: bool,
+    /// Whether raw engine output is written to `engine.log` next to the
+    /// executable. Optional; defaults to disabled.
+    #[serde(default)]
+    pub engine_log: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -300,6 +323,7 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
         engine_command: engine_command.to_owned(),
         player_name: default_player_name(),
         sound: default_sound_enabled(),
+        engine_log: false,
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
@@ -312,10 +336,6 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
             EngineOption {
                 name: "Ponder".to_owned(),
                 value: "true".to_owned(),
-            },
-            EngineOption {
-                name: "Personality".to_owned(),
-                value: "Grumpy".to_owned(),
             },
         ],
         window: None,
@@ -522,6 +542,7 @@ mod tests {
         assert_eq!(config, default_config_with_engine_command("stockfish"));
         assert_eq!(config.engine_command, "stockfish");
         assert_eq!(config.player_name, "Player");
+        assert!(!config.engine_log);
         assert_eq!(
             config.engine_options,
             vec![
@@ -537,11 +558,11 @@ mod tests {
                     name: "Ponder".to_owned(),
                     value: "true".to_owned()
                 },
-                EngineOption {
-                    name: "Personality".to_owned(),
-                    value: "Grumpy".to_owned()
-                },
             ]
+        );
+        assert!(
+            !text.contains("Personality"),
+            "the default config must not ship engine-specific options"
         );
     }
 
@@ -608,6 +629,31 @@ mod tests {
         assert!(text.contains("sound = true"));
         let config = parse_config(&text).expect("default template parses");
         assert!(config.sound);
+    }
+
+    #[test]
+    fn missing_engine_log_option_defaults_to_disabled() {
+        let config = parse_config("engine_command = \"stockfish\"\n")
+            .expect("older configs without engine_log remain valid");
+
+        assert!(!config.engine_log);
+    }
+
+    #[test]
+    fn engine_log_option_accepts_explicit_true() {
+        let config = parse_config("engine_command = \"stockfish\"\nengine_log = true\n")
+            .expect("explicit engine_log setting parses");
+
+        assert!(config.engine_log);
+    }
+
+    #[test]
+    fn default_config_documents_the_engine_log_option() {
+        let text = default_config_toml("stockfish");
+
+        assert!(text.contains("engine_log = false"));
+        let config = parse_config(&text).expect("default template parses");
+        assert!(!config.engine_log);
     }
 
     #[test]
@@ -704,6 +750,7 @@ mod tests {
             engine_command: "myengine".to_owned(),
             player_name: "Ana".to_owned(),
             sound: false,
+            engine_log: true,
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),
@@ -790,6 +837,28 @@ mod tests {
         assert_eq!(
             default_engine_command_from_exe(Path::new("guzgan")),
             ENGINE_EXE_NAME
+        );
+    }
+
+    #[test]
+    fn engine_log_path_is_beside_the_executable() {
+        let path = engine_log_path_from_exe(Path::new("/opt/guzgan/guzgan"));
+
+        assert_eq!(path, Path::new("/opt/guzgan").join(ENGINE_LOG_FILE));
+        let expected_suffix =
+            format!("{sep}{ENGINE_LOG_FILE}", sep = std::path::MAIN_SEPARATOR);
+        assert!(
+            path.to_string_lossy().ends_with(&expected_suffix),
+            "{}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn engine_log_path_without_a_directory_falls_back_to_the_file_name() {
+        assert_eq!(
+            engine_log_path_from_exe(Path::new("guzgan")),
+            Path::new(ENGINE_LOG_FILE)
         );
     }
 
