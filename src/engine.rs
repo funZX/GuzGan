@@ -32,8 +32,10 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -690,7 +692,18 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
         command: command.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "the engine command is empty"),
     })?;
-    let mut process = Command::new(crate::config::expand_tilde(program));
+    let expanded_program = crate::config::expand_tilde(program);
+    let executable = resolve_executable(&expanded_program);
+    let mut process = Command::new(
+        executable
+            .as_deref()
+            .unwrap_or_else(|| Path::new(&expanded_program)),
+    );
+    if let Some(executable) = &executable
+        && let Some(directory) = executable.parent()
+    {
+        process.current_dir(directory);
+    }
     process
         .args(words.map(crate::config::expand_tilde))
         .stdin(Stdio::piped())
@@ -706,6 +719,49 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
     let stdin = take_pipe(&mut child.stdin, command, "engine stdin was not piped")?;
     let stdout = take_pipe(&mut child.stdout, command, "engine stdout was not piped")?;
     Ok((child, stdin, stdout))
+}
+
+/// Resolve an executable path without changing process state. Explicit
+/// relative paths are anchored to the current directory; bare names are
+/// searched through PATH. A resolved absolute path lets the child use the
+/// executable's parent as its working directory on all platforms.
+fn resolve_executable(program: &str) -> Option<PathBuf> {
+    let path = Path::new(program);
+    let has_directory = path.is_absolute() || path.components().count() > 1;
+    if has_directory {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            env::current_dir().ok()?.join(path)
+        };
+        return absolute.canonicalize().ok();
+    }
+
+    let search_path = env::var_os("PATH")?;
+    env::split_paths(&search_path)
+        .flat_map(|directory| executable_candidates(directory.join(path)))
+        .find_map(|candidate| candidate.canonicalize().ok())
+}
+
+/// Candidate paths used when looking up a bare executable name. Windows
+/// permits PATHEXT-based lookup for names without an explicit extension.
+fn executable_candidates(path: PathBuf) -> Vec<PathBuf> {
+    if path.is_file() {
+        return vec![path];
+    }
+
+    #[cfg(windows)]
+    if path.extension().is_none() {
+        let extensions = env::var_os("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        return extensions
+            .to_string_lossy()
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| path.with_extension(extension.trim_start_matches('.')))
+            .collect();
+    }
+
+    Vec::new()
 }
 
 /// Extract a piped child handle with a contextual error if it is missing.

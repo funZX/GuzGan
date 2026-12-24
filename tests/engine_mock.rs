@@ -23,7 +23,7 @@ mod config;
 mod engine;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -84,6 +84,19 @@ impl TempLog {
         Self(path)
     }
 
+    /// A unique relative-log target inside the mock executable's directory.
+    fn in_engine_directory(tag: &str) -> Self {
+        let directory = Path::new(MOCK_ENGINE)
+            .parent()
+            .expect("mock engine executable has a parent directory");
+        let path = directory.join(format!(
+            "guzgan-engine-cwd-{tag}-{}.log",
+            process::id()
+        ));
+        let _ = fs::remove_file(&path);
+        Self(path)
+    }
+
     /// The `--log` argument for the mock. Test paths never contain spaces.
     fn arg(&self) -> String {
         format!("--log {}", self.0.display())
@@ -124,6 +137,29 @@ fn handshake_collects_name_options_and_elo_bounds() {
     let elo = engine.elo_option().expect("UCI_Elo is a bounded spin");
     assert_eq!(elo.default.as_deref(), Some("1500"));
     engine.quit().expect("mock exits cleanly on quit");
+}
+
+#[test]
+fn engine_starts_in_the_directory_containing_its_executable() {
+    // Arrange — the mock writes received UCI lines to a relative path.
+    // That file appears beside the mock only if its cwd is correct.
+    let log = TempLog::in_engine_directory("working-directory");
+    let file_name = log
+        .0
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("log file name is valid UTF-8");
+    let command = format!("{MOCK_ENGINE} --log {file_name}");
+
+    // Act — spawning completes the UCI handshake and initialization barrier.
+    let engine = UciEngine::spawn_with_options(&command, &[])
+        .expect("mock starts in its executable directory");
+
+    // Assert — the relative output path resolved beside the executable.
+    let content = log.read();
+    assert!(content.contains("uci"), "mock log was not created: {content}");
+    assert!(content.contains("isready"), "mock log: {content}");
+    drop(engine);
 }
 
 #[test]
