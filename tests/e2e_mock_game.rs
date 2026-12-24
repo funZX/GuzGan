@@ -60,6 +60,10 @@ mod rating;
 #[path = "../src/root_pointer.rs"]
 mod root_pointer;
 
+#[path = "../src/sound.rs"]
+#[allow(dead_code)]
+mod sound;
+
 #[path = "../src/style.rs"]
 #[allow(dead_code)]
 mod style;
@@ -177,7 +181,9 @@ fn await_engine_reply(session: &mut GameSession) {
             engine.events().recv_timeout(remaining)
         };
         match event {
-            Ok(event) => session.on_engine_event(event),
+            Ok(event) => {
+                session.on_engine_event(event);
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
                 panic!("the mock engine exited before replying")

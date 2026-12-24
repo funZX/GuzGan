@@ -28,6 +28,7 @@ mod pieces;
 mod pgn;
 mod rating;
 mod root_pointer;
+mod sound;
 mod style;
 
 use eframe::egui;

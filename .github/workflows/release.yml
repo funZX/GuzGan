@@ -57,7 +57,8 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
-            libssl-dev
+            libssl-dev \
+            libasound2-dev
 
       - name: Build mock engine for unit tests
         run: cargo build --locked --bin mock_engine

@@ -87,6 +87,7 @@ use crate::game::{
 use crate::pgn::{self, PgnGame};
 use crate::pieces;
 use crate::rating::{Glicko2, RatingError, RatingSet, Score};
+use crate::sound::SoundPlayer;
 use crate::style;
 
 #[path = "layout.rs"]
@@ -1211,31 +1212,35 @@ impl GameSession {
     }
 
     /// Feed one forwarded engine event into the game. Events after the
-    /// game ended (a late reply, trailing scores) are ignored.
-    pub fn on_engine_event(&mut self, event: EngineEvent) {
+    /// game ended (a late reply, trailing scores) are ignored. Returns
+    /// `true` exactly when the event was the engine's move and it was
+    /// applied to the game (the caller plays the move click).
+    pub fn on_engine_event(&mut self, event: EngineEvent) -> bool {
         if !self.live() {
-            return;
+            return false;
         }
         match event {
             EngineEvent::BestMove { uci, elapsed } => self.on_best_move(uci, elapsed),
             EngineEvent::Score { cp, mate } => {
                 // Last-known-wins: each score supersedes the previous.
                 self.standing_score = Some(StandingScore { cp, mate });
+                false
             }
             // Handshake chatter never matters to a live game.
             EngineEvent::IdName(_) | EngineEvent::Option(_) | EngineEvent::UciOk
-            | EngineEvent::ReadyOk => {}
+            | EngineEvent::ReadyOk => false,
         }
     }
 
     /// One engine reply: settle its clock, validate the move against
-    /// the game, apply it, and check whether it ended the game.
-    fn on_best_move(&mut self, uci: String, elapsed: Duration) {
+    /// the game, apply it, and check whether it ended the game. Returns
+    /// whether a move was applied.
+    fn on_best_move(&mut self, uci: String, elapsed: Duration) -> bool {
         let engine_color = self.engine_color();
         if self.game.turn() != engine_color {
             // A reply outside the engine's turn (a duplicate, or one for
             // a game already ended) is unexpected and ignored.
-            return;
+            return false;
         }
         self.settle_engine_clock(elapsed, engine_color);
         if self.clock.flag(engine_color) {
@@ -1243,7 +1248,7 @@ impl GameSession {
             // or a draw if the player cannot mate.
             self.clear_premove();
             self.end_game(flag_outcome(self.game.position(), engine_color));
-            return;
+            return false;
         }
         if let Err(error) = self.game.apply_uci(&uci) {
             // Illegal or malformed bestmove: ignored defensively. The
@@ -1251,13 +1256,13 @@ impl GameSession {
             // persistently broken engine eventually loses on time.
             self.status =
                 Some(format!("the engine replied `{uci}`, not legal here ({error}); ignored"));
-            return;
+            return false;
         }
         self.clock.on_move_completed(engine_color);
         if let Some(outcome) = self.game.outcome() {
             self.clear_premove();
             self.end_game(outcome);
-            return;
+            return true;
         }
         if self.game.turn() == self.player_color
             && let Some(premove) = self.resolve_pending_premove()
@@ -1268,6 +1273,7 @@ impl GameSession {
             // completing it earns exactly one Fischer increment.
             self.complete_player_move();
         }
+        true
     }
 
     /// Charge the engine's measured thinking time to its clock. The
@@ -1599,6 +1605,9 @@ pub struct GuiApp {
     /// Loaded configuration (engine options initialize the engine once;
     /// the player name is used in each game's PGN).
     config: Config,
+    /// Procedural engine-move click; silent when `config.sound` is false or
+    /// audio output is unavailable.
+    sound: SoundPlayer,
     /// XDG locations for the game flow's saves.
     paths: BootPaths,
     /// Per-time-control ratings, applied at game end by
@@ -1648,10 +1657,12 @@ impl GuiApp {
         let engine = Arc::new(Mutex::new(engine));
         let (forward_tx, events) = mpsc::channel();
         spawn_forwarder(Arc::clone(&engine), cc.egui_ctx.clone(), forward_tx);
+        let sound = SoundPlayer::new(config.sound);
         Self {
             engine,
             events,
             config,
+            sound,
             paths,
             ratings,
             flow: Flow::new(bounds),
@@ -1740,17 +1751,20 @@ impl GuiApp {
 
     /// Engine events arrive here after the forwarder repainted us; a
     /// live game consumes replies and evaluations, everything else is
-    /// dropped. Nothing here may block or paint.
+    /// dropped. Nothing here may block or paint. A successfully applied
+    /// engine move triggers the click (the sound player itself stays
+    /// silent when disabled or when audio output is unavailable).
     fn handle_engine_event(&mut self, event: EngineEvent) {
         let Some(session) = self.playing_session_mut() else {
             return;
         };
-        match event {
-            EngineEvent::BestMove { .. } | EngineEvent::Score { .. } => {
-                session.on_engine_event(event);
-            }
-            EngineEvent::IdName(_) | EngineEvent::Option(_) | EngineEvent::UciOk
-            | EngineEvent::ReadyOk => {}
+        let is_game_event = matches!(
+            &event,
+            EngineEvent::BestMove { .. } | EngineEvent::Score { .. }
+        );
+        let engine_moved = is_game_event && session.on_engine_event(event);
+        if engine_moved {
+            self.sound.piece_moved();
         }
     }
 
@@ -3970,7 +3984,9 @@ mod tests {
                 engine.events().recv_timeout(slice)
             };
             match event {
-                Ok(event) => session.on_engine_event(event),
+                Ok(event) => {
+                    session.on_engine_event(event);
+                }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     panic!("the mock engine exited before replying")
@@ -5426,7 +5442,10 @@ mod tests {
         player_plays(&mut session, Square::E2, Square::E4);
 
         // Act — the bogus reply arrives and is ignored defensively.
-        session.on_engine_event(next_event(&session));
+        assert!(
+            !session.on_engine_event(next_event(&session)),
+            "a rejected engine reply is not an applied move"
+        );
 
         // Assert — nothing applied; the turn (and the running clock)
         // stay with the engine, with a status message explaining why.
@@ -5459,16 +5478,38 @@ mod tests {
         await_engine_reply(&mut session);
 
         // Act — a stray duplicate reply while it is the player's turn.
-        session.on_engine_event(EngineEvent::BestMove {
+        let applied = session.on_engine_event(EngineEvent::BestMove {
             uci: "e7e5".to_owned(),
             elapsed: Duration::ZERO,
         });
 
         // Assert — ignored: histories and turn unchanged.
+        assert!(!applied);
         let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
         assert_eq!(uci, ["e2e4", "e7e5"]);
         assert_eq!(session.game.turn(), Color::White);
         assert!(session.outcome.is_none());
+    }
+
+    #[test]
+    fn an_accepted_engine_move_is_reported_for_the_click() {
+        // Arrange — the player moved; it is the engine's turn.
+        let engine = mock_engine("");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        player_plays(&mut session, Square::E2, Square::E4);
+
+        // Act — a legal engine reply arrives.
+        let applied = session.on_engine_event(EngineEvent::BestMove {
+            uci: "e7e5".to_owned(),
+            elapsed: Duration::ZERO,
+        });
+
+        // Assert — the reply was applied and reported; the turn is the
+        // player's again.
+        assert!(applied);
+        let uci: Vec<&str> = session.game.uci_history().iter().map(String::as_str).collect();
+        assert_eq!(uci, ["e2e4", "e7e5"]);
+        assert_eq!(session.game.turn(), Color::White);
     }
 
     #[test]

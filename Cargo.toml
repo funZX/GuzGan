@@ -52,6 +52,11 @@ serde_json = "=1.0.157"
 # in main.rs that traces the eframe/winit window-close flow.
 log = "=0.4.35"
 
+# Audio output for the procedural engine-move click (ALSA on Linux,
+# WASAPI on Windows). Default features are empty — no extra backends,
+# no decoder or WAV file.
+cpal = { version = "=0.18.2", default-features = false }
+
 # Exact root pointer for app-managed Linux window movement. winit does not
 # expose its X11 connection, so a small pure-Rust secondary connection asks
 # the X server directly instead of reconstructing coordinates from lagging

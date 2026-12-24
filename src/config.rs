@@ -102,6 +102,7 @@ fn default_config_toml(engine_command: &str) -> String {
         r#"# GuzGan configuration
 engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
+sound = true                   # play a wooden click when the engine moves
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -148,6 +149,10 @@ pub struct Config {
     /// `"Player"`.
     #[serde(default = "default_player_name")]
     pub player_name: String,
+    /// Whether the wooden click plays when the engine moves. Optional;
+    /// defaults to enabled so older configs get sound automatically.
+    #[serde(default = "default_sound_enabled")]
+    pub sound: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -172,6 +177,11 @@ pub struct WindowState {
 /// Serde default for the optional `player_name` field.
 fn default_player_name() -> String {
     "Player".to_owned()
+}
+
+/// Serde default for the optional `sound` field.
+fn default_sound_enabled() -> bool {
+    true
 }
 
 /// Everything that can go wrong while resolving paths, reading, parsing, or
@@ -289,6 +299,7 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
     Config {
         engine_command: engine_command.to_owned(),
         player_name: default_player_name(),
+        sound: default_sound_enabled(),
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
@@ -575,6 +586,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_sound_option_defaults_to_enabled() {
+        let config = parse_config("engine_command = \"stockfish\"\n")
+            .expect("older configs without sound remain valid");
+
+        assert!(config.sound);
+    }
+
+    #[test]
+    fn sound_option_accepts_explicit_false() {
+        let config = parse_config("engine_command = \"stockfish\"\nsound = false\n")
+            .expect("explicit sound setting parses");
+
+        assert!(!config.sound);
+    }
+
+    #[test]
+    fn default_config_documents_the_sound_option() {
+        let text = default_config_toml("stockfish");
+
+        assert!(text.contains("sound = true"));
+        let config = parse_config(&text).expect("default template parses");
+        assert!(config.sound);
+    }
+
+    #[test]
     fn missing_engine_option_list_defaults_to_empty() {
         // Arrange
         let text = "engine_command = \"stockfish\"\nplayer_name = \"Ana\"\n";
@@ -667,6 +703,7 @@ mod tests {
         let config = Config {
             engine_command: "myengine".to_owned(),
             player_name: "Ana".to_owned(),
+            sound: false,
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),

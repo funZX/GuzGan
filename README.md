@@ -30,7 +30,9 @@ The board starts from the standard chess position. When playing Black, the engin
 - **Take Back**: on your turn, undo your last move and the engine’s reply.
 - **Offer Draw**: the engine accepts when its evaluation is within 30 centipawns of equal and no mate is forced; otherwise play continues.
 - **Resign**: end the game as a loss.
-- **Review**: after the result popup, use the arrows to browse the finished game.
+- **Review**: after the result popup, use the arrow buttons or the left/right arrow keys to browse the finished game.
+
+When the engine moves, GuzGan plays a short wooden click. Set `sound = false` in `config.toml` to turn it off.
 
 The window is resizable. The square board, toolbar, and clocks scale together; soft content-fit correction may snap the window to the app layout’s aspect ratio while resizing.
 
