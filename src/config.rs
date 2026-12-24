@@ -17,11 +17,11 @@
 
 // dead_code note: `default_config` — the in-memory shape of the shipped
 // default file — is test-facing only: the boot sequence writes the
-// DEFAULT_CONFIG_TOML const verbatim and parses that, so no non-test code
-// calls the function. The unit tests pin the const and the parsed shape
-// together through it; this is a binary crate, so `pub` alone does not
-// make it reachable from outside and the lint is silenced here, scoped to
-// this module only.
+// generated default file text and parses it, so no non-test code calls the
+// function. The unit tests pin the generated text and the parsed shape
+// together through it; this is a binary crate, so `pub` alone does not make
+// it reachable from outside and the lint is silenced here, scoped to this
+// module only.
 #![allow(dead_code)]
 
 use std::env;
@@ -50,12 +50,57 @@ const MAX_WINDOW_SCALE: f32 = 1.5;
 /// Keep persisted logical-point positions within a generous but finite range.
 const MAX_WINDOW_POSITION: i32 = 1_000_000;
 
-/// The default config file, written verbatim on first run. The comments are
-/// part of the file: they document every option for the user, which is the
-/// only documentation surface the UI offers (engine options are not editable
-/// from the UI by design).
-const DEFAULT_CONFIG_TOML: &str = r#"# GuzGan configuration
-engine_command = "stockfish"   # engine executable path or name found on PATH
+/// Engine executable name shipped next to the application.
+const ENGINE_EXE_NAME: &str = "rodent";
+
+/// Pure: the engine command pointing at the `rodent` executable in the same
+/// directory as `exe_path` (the platform separator comes from `Path::join`).
+/// Falls back to the bare name when the path has no usable parent directory.
+fn default_engine_command_from_exe(exe_path: &Path) -> String {
+    match exe_path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(directory) => directory
+            .join(ENGINE_EXE_NAME)
+            .to_string_lossy()
+            .into_owned(),
+        None => ENGINE_EXE_NAME.to_owned(),
+    }
+}
+
+/// The default engine command for this process: `rodent` next to the running
+/// executable, or the bare name resolved via `PATH` if the executable path
+/// cannot be determined.
+fn default_engine_command() -> String {
+    env::current_exe()
+        .ok()
+        .map(|exe| default_engine_command_from_exe(&exe))
+        .unwrap_or_else(|| ENGINE_EXE_NAME.to_owned())
+}
+
+/// Pure: escape a value for a TOML basic (double-quoted) string.
+fn escape_toml_basic_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// Pure: the documented default config file with `engine_command` filled in.
+/// The comments are part of the file: they document every option for the
+/// user, which is the only documentation surface the UI offers (engine
+/// options are not editable from the UI by design).
+fn default_config_toml(engine_command: &str) -> String {
+    let engine_command = escape_toml_basic_string(engine_command);
+    format!(
+        r#"# GuzGan configuration
+engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
@@ -74,7 +119,9 @@ value = "true"
 [[engine_option]]
 name = "Personality"
 value = "Grumpy"
-"#;
+"#
+    )
+}
 
 /// One `[[engine_option]]` entry: a `setoption name <name> value <value>`
 /// command applied to the engine once after the UCI handshake at startup.
@@ -231,11 +278,16 @@ impl Config {
     }
 }
 
-/// The in-memory default: exactly what `parse_config(DEFAULT_CONFIG_TOML)`
-/// yields. A unit test keeps this function and the file constant in sync.
+/// The in-memory default: exactly what parsing the generated default file for
+/// `engine_command` yields. A unit test keeps the two in sync.
 pub fn default_config() -> Config {
+    default_config_with_engine_command(&default_engine_command())
+}
+
+/// Pure shape of the default config for a given engine command.
+fn default_config_with_engine_command(engine_command: &str) -> Config {
     Config {
-        engine_command: "stockfish".to_owned(),
+        engine_command: engine_command.to_owned(),
         player_name: default_player_name(),
         engine_options: vec![
             EngineOption {
@@ -427,7 +479,7 @@ pub fn create_default_config(path: &Path) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, DEFAULT_CONFIG_TOML)?;
+    fs::write(path, default_config_toml(&default_engine_command()))?;
     Ok(())
 }
 
@@ -451,11 +503,12 @@ mod tests {
 
     #[test]
     fn parse_config_reads_the_default_file_shape() {
-        // Arrange – the shipped default content, comments included.
+        // Arrange – the generated default content, comments included.
+        let text = default_config_toml("stockfish");
         // Act
-        let config = parse_config(DEFAULT_CONFIG_TOML).expect("default must parse");
+        let config = parse_config(&text).expect("default must parse");
         // Assert
-        assert_eq!(config, default_config());
+        assert_eq!(config, default_config_with_engine_command("stockfish"));
         assert_eq!(config.engine_command, "stockfish");
         assert_eq!(config.player_name, "Player");
         assert_eq!(
@@ -672,9 +725,70 @@ mod tests {
         let path = dir.config_file();
         // Act
         create_default_config(&path).expect("default config is written");
-        // Assert – byte-for-byte the documented default, comments included.
+        // Assert – byte-for-byte the generated default, comments included,
+        // with the engine command pointing next to the running executable.
         let written = fs::read_to_string(&path).expect("file exists");
-        assert_eq!(written, DEFAULT_CONFIG_TOML);
+        assert_eq!(written, default_config_toml(&default_engine_command()));
+    }
+
+    #[test]
+    fn default_engine_command_is_the_sibling_rodent_executable() {
+        // Arrange – an absolute executable path in an arbitrary directory.
+        let exe = Path::new("/opt/guzgan/guzgan");
+
+        // Act
+        let command = default_engine_command_from_exe(exe);
+
+        // Assert – same directory, platform separator from `Path::join`.
+        assert_eq!(
+            command,
+            Path::new("/opt/guzgan").join(ENGINE_EXE_NAME).to_string_lossy()
+        );
+        let expected_suffix = format!("{sep}{ENGINE_EXE_NAME}", sep = std::path::MAIN_SEPARATOR);
+        assert!(command.ends_with(&expected_suffix), "{command}");
+    }
+
+    #[test]
+    fn default_engine_command_without_a_directory_falls_back_to_the_name() {
+        assert_eq!(
+            default_engine_command_from_exe(Path::new("guzgan")),
+            ENGINE_EXE_NAME
+        );
+    }
+
+    #[test]
+    fn generated_default_escapes_paths_for_toml() {
+        // Arrange – Windows-style separators and a quote must stay literal
+        // after TOML parsing.
+        let command = r"C:\Games\GuzGan\rodent";
+        let quoted = "C:\\Games\\\"quoted\"\\rodent";
+
+        // Act + Assert
+        let config = parse_config(&default_config_toml(command)).expect("escaped path parses");
+        assert_eq!(config.engine_command, command);
+        let config =
+            parse_config(&default_config_toml(quoted)).expect("escaped quote parses");
+        assert_eq!(config.engine_command, quoted);
+        assert_eq!(escape_toml_basic_string("a\nb\tc"), "a\\nb\\tc");
+    }
+
+    #[test]
+    fn first_run_config_uses_the_executable_relative_engine_command() {
+        // Arrange
+        let dir = TempDir::new("first-run-engine-path");
+        let path = dir.config_file();
+
+        // Act
+        let config = load_or_create_config(&path).expect("first run bootstraps");
+
+        // Assert
+        assert_eq!(config.engine_command, default_engine_command());
+        assert_eq!(config, default_config());
+        let sibling = std::env::current_exe()
+            .ok()
+            .map(|exe| default_engine_command_from_exe(&exe))
+            .unwrap_or_else(|| ENGINE_EXE_NAME.to_owned());
+        assert_eq!(config.engine_command, sibling);
     }
 
     #[test]
@@ -695,11 +809,11 @@ mod tests {
         // Arrange
         let dir = TempDir::new("load");
         let path = dir.config_file();
-        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed file");
+        fs::write(&path, default_config_toml("stockfish")).expect("seed file");
         // Act
         let config = load_config(&path).expect("valid file loads");
         // Assert
-        assert_eq!(config, default_config());
+        assert_eq!(config, default_config_with_engine_command("stockfish"));
     }
 
     #[test]
@@ -754,7 +868,7 @@ mod tests {
     fn save_window_state_creates_a_missing_window_section() {
         let dir = TempDir::new("save-window-new");
         let path = dir.config_file();
-        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed default config");
+        fs::write(&path, default_config_toml("stockfish")).expect("seed default config");
 
         save_window_state(
             &path,
@@ -767,7 +881,10 @@ mod tests {
 
         let config = load_config(&path).expect("updated config remains valid");
         assert_eq!(config.engine_command, "stockfish");
-        assert_eq!(config.engine_options, default_config().engine_options);
+        assert_eq!(
+            config.engine_options,
+            default_config_with_engine_command("stockfish").engine_options
+        );
         assert_eq!(
             config.window,
             Some(WindowState {
@@ -784,7 +901,7 @@ mod tests {
 
         let dir = TempDir::new("save-window-write-error");
         let path = dir.config_file();
-        fs::write(&path, DEFAULT_CONFIG_TOML).expect("seed config");
+        fs::write(&path, default_config_toml("stockfish")).expect("seed config");
         let mut permissions = fs::metadata(&path)
             .expect("config metadata")
             .permissions();
@@ -831,7 +948,7 @@ mod tests {
         assert!(path.is_file());
         // …and a second run loads that same file from disk.
         let second = load_or_create_config(&path).expect("second run loads");
-        assert_eq!(second, default_config());
+        assert_eq!(second, first);
     }
 
     #[test]
