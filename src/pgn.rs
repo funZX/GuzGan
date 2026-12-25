@@ -17,6 +17,11 @@
 //! [`crate::clock::TimeControl::label`]). Result and Termination both
 //! derive from the single [`crate::game::GameOutcome`], so the header
 //! Result and the movetext's closing result token can never disagree.
+//! GuzGanAdaptiveCap* tags record the cap toggle, selected/clamped UCI_Elo,
+//! declared bounds, scaling policy/version, per-control ceilings, clock
+//! budget formula, and response-time headroom subtracted from movetime.
+//! GuzGanRatingNote makes explicit that capped games remain rated by user
+//! choice even though practical engine strength may be below displayed Elo.
 //! Chess960 games additionally carry the PGN `Variant`, `SetUp` and
 //! starting `FEN` tags; standard games keep the original header bytes.
 //!
@@ -91,6 +96,12 @@ pub struct PgnGame {
     /// The control the game was played under — drives the `TimeControl`
     /// and `GuzGanTC` headers.
     pub time_control: TimeControl,
+    /// Whether this game's engine search used the adaptive movetime cap.
+    pub adaptive_cap_enabled: bool,
+    /// Engine-clamped UCI_Elo selected for this game, and the engine's
+    /// declared bounds used by the adaptive scaling policy.
+    pub selected_elo: i64,
+    pub elo_bounds: (i64, i64),
     /// Chess variant and, when needed, the initial position for PGN setup
     /// tags. Standard games intentionally omit these tags for compatibility.
     pub variant: PgnVariant,
@@ -149,6 +160,38 @@ impl PgnGame {
             ("BlackElo", format_elo(self.black_elo)),
             ("Termination", self.outcome.termination_str().to_owned()),
             ("GuzGanTC", self.time_control.label().to_owned()),
+            (
+                "GuzGanAdaptiveCapEnabled",
+                self.adaptive_cap_enabled.to_string(),
+            ),
+            ("GuzGanAdaptiveCapPolicy", "elo-scaled-v1".to_owned()),
+            (
+                "GuzGanAdaptiveCapScale",
+                "0.5 + 0.5 * clamp((selected_uci_elo - min_elo) / (max_elo - min_elo), 0, 1); equal bounds = 1.0".to_owned(),
+            ),
+            (
+                "GuzGanAdaptiveCapElo",
+                format!(
+                    "selected={};min={};max={}",
+                    self.selected_elo, self.elo_bounds.0, self.elo_bounds.1
+                ),
+            ),
+            (
+                "GuzGanAdaptiveCapCeilings",
+                "3+2=5s;5+3=8s;10+5=12s;15+10=15s".to_owned(),
+            ),
+            (
+                "GuzGanAdaptiveCapBudget",
+                "min(control ceiling, (remaining time + 20 increments) / 30, remaining time - reserve); reserve up to 500ms, scaled down at low clocks".to_owned(),
+            ),
+            (
+                "GuzGanAdaptiveCapHeadroom",
+                "min(100ms, max(1ms, 10% of pre-margin cap)); zero cap stays zero".to_owned(),
+            ),
+            (
+                "GuzGanRatingNote",
+                "completed games remain rated by user choice; adaptive-cap games may have practical engine strength below displayed UCI_Elo".to_owned(),
+            ),
         ];
         if let PgnVariant::Chess960 { initial_fen } = &self.variant {
             tags.extend([
@@ -453,6 +496,9 @@ mod tests {
             white_elo: 1512.6,
             black_elo: 1600.0,
             time_control: TimeControl::Blitz3Plus2,
+            adaptive_cap_enabled: true,
+            selected_elo: 1600,
+            elo_bounds: (1320, 3190),
             variant: PgnVariant::Standard,
             outcome: GameOutcome::Win {
                 winner: Color::White,
@@ -495,6 +541,14 @@ mod tests {
             "[BlackElo \"1600\"]\n",
             "[Termination \"normal\"]\n",
             "[GuzGanTC \"3+2\"]\n",
+            "[GuzGanAdaptiveCapEnabled \"true\"]\n",
+            "[GuzGanAdaptiveCapPolicy \"elo-scaled-v1\"]\n",
+            "[GuzGanAdaptiveCapScale \"0.5 + 0.5 * clamp((selected_uci_elo - min_elo) / (max_elo - min_elo), 0, 1); equal bounds = 1.0\"]\n",
+            "[GuzGanAdaptiveCapElo \"selected=1600;min=1320;max=3190\"]\n",
+            "[GuzGanAdaptiveCapCeilings \"3+2=5s;5+3=8s;10+5=12s;15+10=15s\"]\n",
+            "[GuzGanAdaptiveCapBudget \"min(control ceiling, (remaining time + 20 increments) / 30, remaining time - reserve); reserve up to 500ms, scaled down at low clocks\"]\n",
+            "[GuzGanAdaptiveCapHeadroom \"min(100ms, max(1ms, 10% of pre-margin cap)); zero cap stays zero\"]\n",
+            "[GuzGanRatingNote \"completed games remain rated by user choice; adaptive-cap games may have practical engine strength below displayed UCI_Elo\"]\n",
             "\n",
             "1. e4 e5 2. Nf3 1-0\n",
         );
@@ -640,10 +694,10 @@ mod tests {
 
         // Assert — backslash doubled, quote escaped, `]` replaced, the
         // newline collapsed to a space, all inside one header line (so
-        // the header section still has exactly 13 lines + blank +
-        // movetext = 15).
+        // the header section still has exactly 21 lines + blank +
+        // movetext = 23).
         assert!(text.contains("[White \"A)B\\\"C\\\\D E\"]\n"));
-        assert_eq!(text.lines().count(), 15);
+        assert_eq!(text.lines().count(), 23);
     }
 
     #[test]

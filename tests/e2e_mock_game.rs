@@ -81,8 +81,9 @@ use std::time::{Duration, Instant};
 use shakmaty::{CastlingMode, Color, Square};
 
 use app::{
-    boot_load, finish_game, start_session, start_session_with_game, BootData, BootPaths, Flow,
-    GameSession, Overlay, ReviewState, Screen, ToolbarAction,
+    boot_load, finish_game, start_session, start_session_with_game,
+    start_session_with_game_and_cap, BootData, BootPaths, Flow, GameSession, Overlay,
+    ReviewState, Screen, ToolbarAction,
 };
 use board::Orientation;
 use clock::TimeControl;
@@ -130,15 +131,25 @@ impl TempDir {
     /// of the command is a valid TOML basic string (a plain absolute
     /// path).
     fn seed_config(&self, extra_args: &str) {
+        self.seed_config_with_cap(extra_args, None);
+    }
+
+    /// Seed an explicit adaptive cap setting when testing the real GUI
+    /// start-path configuration handoff.
+    fn seed_config_with_cap(&self, extra_args: &str, adaptive_cap: Option<bool>) {
         let command = if extra_args.is_empty() {
             MOCK_ENGINE.to_owned()
         } else {
             format!("{MOCK_ENGINE} {extra_args}")
         };
+        let cap_setting = adaptive_cap
+            .map(|enabled| format!("adaptive_engine_time_cap = {enabled}\n"))
+            .unwrap_or_default();
         let text = format!(
             "# GuzGan configuration\n\
              engine_command = {command:?}\n\
              player_name = \"Adrian\"\n\
+             {cap_setting}\
              \n\
              [[engine_option]]\n\
              name = \"Hash\"\n\
@@ -280,12 +291,14 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
 
     // Act — Start Game: a strength-limited session with a selected max
     // rating far above the mock's declared 3190.
-    let mut session = start_session(
+    let mut session = start_session_with_game_and_cap(
         &engine,
         TimeControl::Blitz3Plus2,
         Color::White,
         9999,
         &config.player_name,
+        GameState::new(),
+        config.adaptive_engine_time_cap,
     )
     .expect("the mock supports strength limiting");
 
@@ -294,6 +307,8 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     // the config option was initialized before the readiness barrier and
     // the game-start variant/strength/ucinewgame sequence.
     assert_eq!(session.max_elo, 3190);
+    assert_eq!(session.elo_bounds, (1320, 3190));
+    assert!(session.adaptive_engine_time_cap);
     assert_eq!(session.engine_name, "MockGuzganEngine");
     let wire = fs::read_to_string(&log).unwrap_or_default();
     let lines: Vec<&str> = wire.lines().collect();
@@ -352,6 +367,12 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     assert!(wire.contains("position startpos moves f2f3 e7e5 g2g4"));
     assert!(wire.contains("go wtime "));
     assert!(wire.contains(" winc 2000 binc 2000"));
+    assert!(
+        wire.lines()
+            .filter(|line| line.starts_with("go "))
+            .all(|line| line.ends_with("movetime 4900")),
+        "Black's engine replies use the 3+2 Elo-scaled cap"
+    );
 
     // Act — finalize exactly like the app does at game end.
     let mut ratings = ratings;
@@ -418,13 +439,148 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     assert!(pgn.contains("[BlackElo \"3190\"]\n"));
     assert!(pgn.contains("[Termination \"normal\"]\n"));
     assert!(pgn.contains("[GuzGanTC \"3+2\"]\n"));
-    assert_eq!(pgn.lines().count(), 15, "13 headers, blank line, movetext");
+    assert!(pgn.contains("[GuzGanAdaptiveCapEnabled \"true\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapPolicy \"elo-scaled-v1\"]\n"));
+    assert!(pgn.contains(
+        "[GuzGanAdaptiveCapScale \"0.5 + 0.5 * clamp((selected_uci_elo - min_elo) / (max_elo - min_elo), 0, 1); equal bounds = 1.0\"]\n"
+    ));
+    assert!(pgn.contains("[GuzGanAdaptiveCapElo \"selected=3190;min=1320;max=3190\"]\n"));
+    assert!(pgn.contains(
+        "[GuzGanAdaptiveCapCeilings \"3+2=5s;5+3=8s;10+5=12s;15+10=15s\"]\n"
+    ));
+    assert!(pgn.contains("[GuzGanAdaptiveCapBudget \"min(control ceiling, (remaining time + 20 increments) / 30, remaining time - reserve); reserve up to 500ms, scaled down at low clocks\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapHeadroom \"min(100ms, max(1ms, 10% of pre-margin cap)); zero cap stays zero\"]\n"));
+    assert!(pgn.contains("[GuzGanRatingNote \"completed games remain rated by user choice; adaptive-cap games may have practical engine strength below displayed UCI_Elo\"]\n"));
+    assert_eq!(pgn.lines().count(), 23, "21 headers, blank line, movetext");
     let movetext = pgn.split("\n\n").nth(1).expect("the movetext section exists");
     for line in movetext.trim_end().split('\n') {
         assert!(line.len() <= 80, "movetext stays within 80 columns: {line:?}");
     }
     assert_eq!(movetext, "1. f3 e5 2. g4 Qh4# 0-1\n");
 
+    quit(&engine);
+}
+
+#[test]
+fn disabled_config_keeps_uncapped_go_and_measured_clock_settlement() {
+    let dir = TempDir::new("cap-disabled-clock-settlement");
+    let paths = dir.paths();
+    let log = dir.0.join("mock.log");
+    dir.seed_config_with_cap(
+        &format!("--moves e7e5 --log {}", log.display()),
+        Some(false),
+    );
+    let BootData { config, .. } = boot(&paths);
+    assert!(!config.adaptive_engine_time_cap);
+
+    let engine = spawn_engine(&config);
+    let mut session = start_session_with_game_and_cap(
+        &engine,
+        TimeControl::Blitz3Plus2,
+        Color::White,
+        1500,
+        &config.player_name,
+        GameState::new(),
+        config.adaptive_engine_time_cap,
+    )
+    .expect("mock supports strength limiting");
+    assert!(!session.adaptive_engine_time_cap);
+
+    player_plays(&mut session, Square::E2, Square::E4);
+    session.on_tick(Duration::from_millis(100));
+    let applied = session.on_engine_event(engine::EngineEvent::BestMove {
+        uci: "e7e5".to_owned(),
+        elapsed: Duration::from_millis(250),
+    });
+    assert!(applied);
+    assert_eq!(
+        session.clock.remaining(Color::Black),
+        TimeControl::Blitz3Plus2.initial_time() - Duration::from_millis(250)
+            + TimeControl::Blitz3Plus2.increment(),
+        "measured go-to-bestmove time settles only the un-ticked remainder before increment"
+    );
+    assert_eq!(
+        session.clock.remaining(Color::White),
+        TimeControl::Blitz3Plus2.initial_time() + TimeControl::Blitz3Plus2.increment(),
+        "the player's Fischer increment remains unchanged"
+    );
+
+    let wire = fs::read_to_string(&log).expect("mock logged its commands");
+    let go_commands: Vec<&str> = wire.lines().filter(|line| line.starts_with("go ")).collect();
+    assert_eq!(go_commands.len(), 1);
+    assert!(
+        !go_commands[0].contains("movetime"),
+        "disabled configuration preserves the original uncapped command"
+    );
+    session.resign();
+    let report = finish_game(session, &mut RatingSet::default(), &paths);
+    assert_eq!(report.rating_category, RatingCategory::StandardBlitz);
+    let (_, pgn) = sole_pgn(&paths);
+    assert!(pgn.contains("[Result \"0-1\"]\n"));
+    assert!(pgn.contains("[Termination \"resignation\"]\n"));
+    assert!(pgn.contains("[GuzGanTC \"3+2\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapEnabled \"false\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapPolicy \"elo-scaled-v1\"]\n"));
+    assert!(pgn.contains(
+        "[GuzGanAdaptiveCapScale \"0.5 + 0.5 * clamp((selected_uci_elo - min_elo) / (max_elo - min_elo), 0, 1); equal bounds = 1.0\"]\n"
+    ));
+    assert!(pgn.contains("[GuzGanAdaptiveCapElo \"selected=1500;min=1320;max=3190\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapCeilings \"3+2=5s;5+3=8s;10+5=12s;15+10=15s\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapBudget \"min(control ceiling, (remaining time + 20 increments) / 30, remaining time - reserve); reserve up to 500ms, scaled down at low clocks\"]\n"));
+    assert!(pgn.contains("[GuzGanAdaptiveCapHeadroom \"min(100ms, max(1ms, 10% of pre-margin cap)); zero cap stays zero\"]\n"));
+    assert!(pgn.contains("[GuzGanRatingNote \"completed games remain rated by user choice; adaptive-cap games may have practical engine strength below displayed UCI_Elo\"]\n"));
+    quit(&engine);
+}
+
+#[test]
+fn adaptive_cap_uses_black_clock_for_a_black_engine_opening() {
+    let dir = TempDir::new("black-engine-opening-cap");
+    let log = dir.0.join("mock.log");
+    let engine = Arc::new(Mutex::new(
+        UciEngine::spawn(&format!(
+            "{MOCK_ENGINE} --moves e7e5 --log {}",
+            log.display()
+        ))
+        .expect("mock engine starts"),
+    ));
+    let black_to_move = GameState::from_fen(
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1",
+        CastlingMode::Standard,
+    )
+    .expect("black-to-move test position parses");
+
+    let session = start_session_with_game_and_cap(
+        &engine,
+        TimeControl::Blitz3Plus2,
+        Color::White,
+        3190,
+        "Adrian",
+        black_to_move,
+        true,
+    )
+    .expect("mock supports strength limiting");
+    assert_eq!(session.elo_bounds, (1320, 3190));
+    assert_eq!(session.max_elo, 3190);
+    session
+        .request_results
+        .recv_timeout(EVENT_WAIT)
+        .expect("opening request write completes")
+        .expect("opening request reaches the mock");
+    let response = engine
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .events()
+        .recv_timeout(EVENT_WAIT)
+        .expect("mock receives and answers the opening request");
+    assert!(matches!(response, engine::EngineEvent::BestMove { .. }));
+
+    let wire = fs::read_to_string(&log).expect("mock logged its commands");
+    assert!(
+        wire.lines().any(|line| {
+            line == "go wtime 180000 btime 180000 winc 2000 binc 2000 movetime 4900"
+        }),
+        "a Black engine opening receives its adaptive movetime alongside both clocks"
+    );
     quit(&engine);
 }
 

@@ -19,6 +19,8 @@
 
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/clock.rs"]
+mod clock;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/game.rs"]
@@ -31,7 +33,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use config::EngineOption;
-use engine::{EngineError, EngineEvent, OptionType, UciEngine};
+use clock::{adaptive_time_cap, TimeControl};
+use engine::{EngineClockTimes, EngineError, EngineEvent, OptionType, UciEngine};
 use game::GameState;
 use shakmaty::CastlingMode;
 
@@ -305,10 +308,12 @@ fn variant_game_start_and_castling_history_use_mode_correct_uci() {
         .request_move_from_fen(
             Some(&chess960_fen),
             &chess960_moves,
-            300_000,
-            295_000,
-            2_000,
-            3_000,
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
         )
         .expect("Chess960 FEN and castling history are sent");
     assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
@@ -330,10 +335,12 @@ fn variant_game_start_and_castling_history_use_mode_correct_uci() {
         .request_move_from_fen(
             Some(&standard_fen),
             &standard_moves,
-            300_000,
-            295_000,
-            2_000,
-            3_000,
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
         )
         .expect("standard FEN and castling history are sent");
     assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
@@ -402,7 +409,15 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
     engine.start_new_game(1500).expect("strength limiting is supported");
     // Act — first move request.
     engine
-        .request_move(&["e2e4"], 300_000, 295_000, 2_000, 3_000)
+        .request_move(
+            &["e2e4"],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     // Assert — the scripted reply arrives with a positive measured latency.
     match next_event(&engine) {
@@ -420,7 +435,15 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
 
     // Act — the second request follows the script…
     engine
-        .request_move(&["e2e4", "e7e5"], 300_000, 290_000, 2_000, 3_000)
+        .request_move(
+            &["e2e4", "e7e5"],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 290_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     match next_event(&engine) {
         EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "d8h4"),
@@ -428,12 +451,111 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
     }
     // …and the third finds the script exhausted (null move).
     engine
-        .request_move(&["e2e4", "e7e5", "g2g4"], 300_000, 285_000, 2_000, 3_000)
+        .request_move(
+            &["e2e4", "e7e5", "g2g4"],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 285_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     match next_event(&engine) {
         EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "0000"),
         other => panic!("expected BestMove, got {other:?}"),
     }
+}
+
+#[test]
+fn request_move_appends_the_elo_scaled_movetime_after_clock_parameters() {
+    let log = TempLog::new("go-with-cap");
+    let mut engine = spawn_mock(&log.arg());
+    engine.start_new_game(1500).expect("strength limiting is supported");
+    let cap = adaptive_time_cap(
+        TimeControl::Blitz3Plus2,
+        Duration::from_secs(180),
+        1500,
+        1000,
+        2000,
+    );
+
+    engine
+        .request_move_with_cap(
+            &["e2e4"],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+            Some(cap),
+        )
+        .expect("capped move request is sent");
+    assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
+
+    assert_eq!(
+        log.read(),
+        concat!(
+            "uci\n",
+            "isready\n",
+            "setoption name UCI_Chess960 value false\n",
+            "setoption name UCI_Elo value 1500\n",
+            "setoption name UCI_LimitStrength value true\n",
+            "ucinewgame\n",
+            "isready\n",
+            "position startpos moves e2e4\n",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000 movetime 3650\n",
+        ),
+        "movetime reflects the midpoint Elo multiplier and follows clock fields"
+    );
+}
+
+#[test]
+fn disabled_adaptive_cap_preserves_the_exact_clock_managed_go_command() {
+    let log = TempLog::new("go-cap-disabled");
+    let mut engine = spawn_mock(&log.arg());
+    engine.start_new_game(1500).expect("strength limiting is supported");
+    let adaptive_engine_time_cap = false;
+    let cap = adaptive_engine_time_cap.then(|| {
+        adaptive_time_cap(
+            TimeControl::Blitz3Plus2,
+            Duration::from_secs(180),
+            1500,
+            1000,
+            2000,
+        )
+    });
+
+    engine
+        .request_move_with_cap(
+            &[],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+            cap,
+        )
+        .expect("uncapped move request is sent");
+    assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
+
+    assert_eq!(
+        log.read(),
+        concat!(
+            "uci\n",
+            "isready\n",
+            "setoption name UCI_Chess960 value false\n",
+            "setoption name UCI_Elo value 1500\n",
+            "setoption name UCI_LimitStrength value true\n",
+            "ucinewgame\n",
+            "isready\n",
+            "position startpos\n",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000\n",
+        ),
+        "disabling the policy leaves the legacy go line byte-for-byte unchanged"
+    );
 }
 
 #[test]
@@ -447,10 +569,12 @@ fn request_move_serializes_an_initial_fen_and_mode_aware_history() {
         .request_move_from_fen(
             Some(fen),
             &["b1g1", "e8e7"],
-            300_000,
-            295_000,
-            2_000,
-            3_000,
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
         )
         .expect("FEN position request is sent");
     match next_event(&engine) {
@@ -476,7 +600,15 @@ fn request_move_with_score_cp_delivers_the_score_before_bestmove() {
     engine.start_new_game(1500).expect("strength limiting is supported");
     // Act — a move request exactly like the app issues it.
     engine
-        .request_move(&[], 300_000, 295_000, 2_000, 3_000)
+        .request_move(
+            &[],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     // Assert — the Score event arrives first…
     match next_event(&engine) {
@@ -497,7 +629,15 @@ fn request_move_with_score_mate_delivers_mate_before_bestmove() {
     engine.start_new_game(1500).expect("strength limiting is supported");
     // Act
     engine
-        .request_move(&[], 300_000, 295_000, 2_000, 3_000)
+        .request_move(
+            &[],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     // Assert — the mate arrives with the documented cp placeholder of 0…
     match next_event(&engine) {
@@ -521,7 +661,15 @@ fn multiple_score_lines_in_one_go_are_last_known_wins() {
     // Act — request a move and consume the go's events the way the app
     // will: every Score supersedes the previous one.
     engine
-        .request_move(&[], 300_000, 295_000, 2_000, 3_000)
+        .request_move(
+            &[],
+            EngineClockTimes {
+                white_ms: 300_000,
+                black_ms: 295_000,
+                white_increment_ms: 2_000,
+                black_increment_ms: 3_000,
+            },
+        )
         .expect("move request is sent");
     let mut standing = None;
     let reply = loop {

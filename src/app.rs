@@ -54,8 +54,8 @@
 //! `logic()` drains the forwarded queue with `try_recv` every frame
 //! and does no painting; while a game is live it schedules the ~10 Hz
 //! repaint cadence. The forwarder holds the lock only in bounded
-//! [`FORWARD_POLL`] slices, so `ui`/`logic` never block on engine I/O
-//! beyond engine.rs's own bounded waits.
+//! nonblocking polls and sleeps between them without the lock, so the
+//! engine request worker is not held behind a channel wait.
 //!
 //! Clocks: `logic()` measures each frame as the delta of egui's input
 //! time and hands it to [`GameSession::on_tick`], which ticks the
@@ -69,18 +69,18 @@
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, Frame, Image, RichText, Sense, StrokeKind, Stroke, Ui, Vec2};
 use shakmaty::{CastlingMode, Chess, Color, Move, Role, Square};
 
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{Clock, SpeedGroup, TimeControl};
+use crate::clock::{self, Clock, SpeedGroup, TimeControl};
 use crate::config::{self, Config, ConfigError};
-use crate::engine::{EngineError, EngineEvent, UciEngine};
+use crate::engine::{EngineClockTimes, EngineError, EngineEvent, UciEngine};
 use crate::game::{
     DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError, WinReason,
     chess960_from_scharnagl,
@@ -100,9 +100,8 @@ use self::layout::LayoutMetrics;
 const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
 /// Max rating selected on a fresh install, clamped into the bounds.
 const DEFAULT_SELECTED_ELO: i64 = 2000;
-/// How long the forwarder thread polls the engine channel per slice.
-/// Bounds the worst-case lock hold, so GUI-side engine commands never
-/// wait longer than this for the mutex.
+/// Maximum delay between nonblocking engine-event polls. The forwarder
+/// never holds the engine mutex while waiting for this interval.
 const FORWARD_POLL: Duration = Duration::from_millis(50);
 /// Live-game repaint cadence per the immediate-mode repaint guidance.
 const LIVE_REPAINT: Duration = Duration::from_millis(100);
@@ -1156,6 +1155,10 @@ pub struct GameSession {
     /// Effective max engine rating actually sent via `UCI_Elo` (clamped
     /// into the declared bounds at start).
     pub max_elo: i64,
+    /// Bounds declared by the engine's `UCI_Elo` option.
+    pub elo_bounds: (i64, i64),
+    /// Whether this game's engine requests use the adaptive movetime cap.
+    pub adaptive_engine_time_cap: bool,
     /// Engine `id name` for the PGN headers.
     pub engine_name: String,
     /// Player name from the config, for the PGN headers.
@@ -1222,20 +1225,50 @@ impl GameSession {
         let increment_ms = self.clock.time_control().increment().as_millis() as u64;
         let wtime_ms = self.clock.remaining(Color::White).as_millis() as u64;
         let btime_ms = self.clock.remaining(Color::Black).as_millis() as u64;
+        let movetime = self.adaptive_engine_time_cap.then(|| {
+            clock::adaptive_time_cap(
+                self.clock.time_control(),
+                self.clock.remaining(self.engine_color()),
+                elo_as_i32(self.max_elo),
+                elo_as_i32(self.elo_bounds.0),
+                elo_as_i32(self.elo_bounds.1),
+            )
+        });
+        let request_queued_at = Instant::now();
+        log::debug!(
+            "engine request queued at {:?}: side={:?}, control={}, remaining={:?}, cap={movetime:?}",
+            SystemTime::now(),
+            self.engine_color(),
+            self.clock.time_control().label(),
+            self.clock.remaining(self.engine_color())
+        );
         let engine = Arc::clone(&self.engine);
         let results = self.request_result_sender.clone();
         thread::spawn(move || {
+            let worker_delay = request_queued_at.elapsed();
+            let lock_started_at = Instant::now();
             let move_refs: Vec<&str> = moves.iter().map(String::as_str).collect();
             let result = {
                 let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                engine.request_move_from_fen(
+                let mutex_wait = lock_started_at.elapsed();
+                let write_started_at = Instant::now();
+                let result = engine.request_move_from_fen_with_cap(
                     initial_fen.as_deref(),
                     &move_refs,
-                    wtime_ms,
-                    btime_ms,
-                    increment_ms,
-                    increment_ms,
-                )
+                    EngineClockTimes {
+                        white_ms: wtime_ms,
+                        black_ms: btime_ms,
+                        white_increment_ms: increment_ms,
+                        black_increment_ms: increment_ms,
+                    },
+                    movetime,
+                );
+                log::debug!(
+                    "engine request write finished at {:?}: queued-to-worker={worker_delay:?}, mutex-wait={mutex_wait:?}, write-duration={:?}",
+                    SystemTime::now(),
+                    write_started_at.elapsed()
+                );
+                result
             };
             let _ = results.send(result);
         });
@@ -1321,7 +1354,17 @@ impl GameSession {
             // a game already ended) is unexpected and ignored.
             return false;
         }
+        log::debug!(
+            "app applying bestmove at {:?}: move={uci}, engine-elapsed={elapsed:?}, frame-ticked={:?}, engine-clock-before={:?}",
+            SystemTime::now(),
+            self.ticked_since_request,
+            self.clock.remaining(engine_color)
+        );
         self.settle_engine_clock(elapsed, engine_color);
+        log::debug!(
+            "app engine clock after settlement: {:?}",
+            self.clock.remaining(engine_color)
+        );
         if self.clock.flag(engine_color) {
             // The reply arrived after the engine's flag: loss on time,
             // or a draw if the player cannot mate.
@@ -1498,6 +1541,15 @@ pub struct Report {
 // Start flow + end of game (GUI-free so headless tests drive the mock)
 // ---------------------------------------------------------------------------
 
+/// User-selected values that determine the new game's setup and policy.
+pub struct GameStartOptions {
+    pub tc: TimeControl,
+    pub player_color: Color,
+    pub max_elo: i64,
+    pub player_name: String,
+    pub adaptive_engine_time_cap: bool,
+}
+
 /// The Start Game flow: apply strength limiting to the engine, then build
 /// the fresh [`GameSession`]. Config-file options were applied once during
 /// engine initialization. An engine that cannot limit strength is refused
@@ -1507,10 +1559,9 @@ pub struct Report {
 /// `max_elo` is clamped into the engine's effective bounds so the
 /// stored session value matches the `UCI_Elo` actually sent (engine.rs
 /// clamps again on its side — same rule, defense in depth). One lock
-/// guard spans the whole start sequence (the engine's `isready` barrier
-/// waits inside), so the forwarder's poll slices cannot steal its reply.
-/// When the player chose Black, the engine is asked for its opening move
-/// right away.
+/// guard spans the whole start sequence, including the engine's `isready`
+/// barrier. When the player chose Black, the engine is asked for its
+/// opening move right away.
 #[cfg(test)]
 pub fn start_session(
     engine: &Arc<Mutex<UciEngine>>,
@@ -1532,6 +1583,7 @@ pub fn start_session(
 /// Start a session from the chosen initial game state. This is the
 /// headless/API seam for mode-specific starts; the GUI may provide the
 /// selected Chess960 preview without coupling variant selection to UI code.
+#[allow(dead_code)] // Compatibility helper: legacy callers keep uncapped behavior.
 pub fn start_session_with_game(
     engine: &Arc<Mutex<UciEngine>>,
     tc: TimeControl,
@@ -1540,14 +1592,44 @@ pub fn start_session_with_game(
     player_name: &str,
     game: GameState,
 ) -> Result<GameSession, EngineError> {
-    let (effective_elo, engine_name) = {
+    start_session_with_game_and_cap(engine, tc, player_color, max_elo, player_name, game, false)
+}
+
+/// Start a session with an explicitly selected adaptive-cap setting. The
+/// legacy headless/API constructor above remains uncapped for compatibility.
+pub fn start_session_with_game_and_cap(
+    engine: &Arc<Mutex<UciEngine>>,
+    tc: TimeControl,
+    player_color: Color,
+    max_elo: i64,
+    player_name: &str,
+    game: GameState,
+    adaptive_engine_time_cap: bool,
+) -> Result<GameSession, EngineError> {
+    let start_started_at = Instant::now();
+    let lock_started_at = Instant::now();
+    let (effective_elo, elo_bounds, engine_name) = {
         let mut guard = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let effective = clamp_elo(max_elo, effective_elo_bounds(guard.elo_bounds()));
-        guard.start_new_game_for_variant(
+        log::debug!(
+            "game start acquired engine mutex at {:?}: lock-wait={:?}",
+            SystemTime::now(),
+            lock_started_at.elapsed()
+        );
+        let bounds = guard
+            .elo_bounds()
+            .unwrap_or_else(|| effective_elo_bounds(None));
+        let effective = clamp_elo(max_elo, bounds);
+        let result = guard.start_new_game_for_variant(
             effective,
             game.castling_mode() == CastlingMode::Chess960,
-        )?;
-        (effective, engine_display_name(guard.engine_name()))
+        );
+        log::debug!(
+            "game start engine setup finished at {:?}: elapsed={:?}, result={result:?}",
+            SystemTime::now(),
+            start_started_at.elapsed()
+        );
+        result?;
+        (effective, bounds, engine_display_name(guard.engine_name()))
     };
     let (request_result_sender, request_results) = mpsc::channel();
     let mut session = GameSession {
@@ -1555,6 +1637,8 @@ pub fn start_session_with_game(
         clock: Clock::new(tc),
         player_color,
         max_elo: effective_elo,
+        elo_bounds,
+        adaptive_engine_time_cap,
         engine_name,
         player_name: player_name.to_owned(),
         engine: Arc::clone(engine),
@@ -1604,6 +1688,7 @@ pub fn begin_start(
 /// Fire-and-forget [`start_session_with_game`] for a selected initial
 /// position. Kept separate from toolbar handling so mode selection is
 /// supplied as state rather than GUI-specific engine logic.
+#[allow(dead_code)] // Compatibility helper used by legacy/test start flows.
 pub fn begin_start_with_game(
     engine: Arc<Mutex<UciEngine>>,
     tc: TimeControl,
@@ -1613,14 +1698,61 @@ pub fn begin_start_with_game(
     game: GameState,
     ctx: egui::Context,
 ) -> Receiver<Result<GameSession, EngineError>> {
+    begin_start_with_game_and_cap(
+        engine,
+        GameStartOptions {
+            tc,
+            player_color,
+            max_elo,
+            player_name,
+            adaptive_engine_time_cap: false,
+        },
+        game,
+        ctx,
+    )
+}
+
+/// Asynchronous selected-position start with the game's cap policy carried
+/// into the resulting session.
+pub fn begin_start_with_game_and_cap(
+    engine: Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    ctx: egui::Context,
+) -> Receiver<Result<GameSession, EngineError>> {
     let (sender, receiver) = mpsc::channel();
+    let start_queued_at = Instant::now();
+    log::debug!("async game start queued at {:?}", SystemTime::now());
     thread::spawn(move || {
-        let result =
-            start_session_with_game(&engine, tc, player_color, max_elo, &player_name, game);
+        log::debug!(
+            "async game start worker began at {:?}: queued-to-worker={:?}",
+            SystemTime::now(),
+            start_queued_at.elapsed()
+        );
+        let result = start_session_with_game_and_cap(
+            &engine,
+            options.tc,
+            options.player_color,
+            options.max_elo,
+            &options.player_name,
+            game,
+            options.adaptive_engine_time_cap,
+        );
+        log::debug!(
+            "async game start result ready at {:?}: queued-to-result={:?}",
+            SystemTime::now(),
+            start_queued_at.elapsed()
+        );
         let _ = sender.send(result);
         ctx.request_repaint();
     });
     receiver
+}
+
+/// Keep the clock policy's compact integer interface safe for engines
+/// declaring unusually wide `UCI_Elo` bounds.
+fn elo_as_i32(elo: i64) -> i32 {
+    elo.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 /// A [`GameState`] holding exactly the given UCI history, replayed from
@@ -1739,6 +1871,9 @@ fn build_pgn(
         white_elo,
         black_elo,
         time_control: tc,
+        adaptive_cap_enabled: session.adaptive_engine_time_cap,
+        selected_elo: session.max_elo,
+        elo_bounds: session.elo_bounds,
         variant: match session.game.castling_mode() {
             CastlingMode::Standard => PgnVariant::Standard,
             CastlingMode::Chess960 => PgnVariant::Chess960 {
@@ -1844,12 +1979,15 @@ impl GuiApp {
     /// is applied in `logic`. Until then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
-        self.start = Some(begin_start_with_game(
+        self.start = Some(begin_start_with_game_and_cap(
             Arc::clone(&self.engine),
-            self.flow.setup.tc,
-            self.flow.setup.player_color,
-            self.flow.setup.max_elo,
-            self.config.player_name.clone(),
+            GameStartOptions {
+                tc: self.flow.setup.tc,
+                player_color: self.flow.setup.player_color,
+                max_elo: self.flow.setup.max_elo,
+                player_name: self.config.player_name.clone(),
+                adaptive_engine_time_cap: self.config.adaptive_engine_time_cap,
+            },
             self.flow.selected_start.clone(),
             ctx,
         ));
@@ -1981,6 +2119,11 @@ impl eframe::App for GuiApp {
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             if let Some(result) = result {
+                log::debug!(
+                    "app received async game start result at {:?}: success={}",
+                    SystemTime::now(),
+                    result.is_ok()
+                );
                 self.start = None;
                 self.flow.setup.starting = false;
                 self.flow.apply_start_result(result);
@@ -1994,6 +2137,15 @@ impl eframe::App for GuiApp {
         });
         self.last_tick = Some(now);
         if let Screen::Playing(session) = &mut self.flow.screen {
+            if delta > Duration::from_secs(1) {
+                log::debug!(
+                    "large GUI logic frame at {:?}: delta={delta:?}, active-clock={:?}, white={:?}, black={:?}",
+                    SystemTime::now(),
+                    session.clock.active(),
+                    session.clock.remaining(Color::White),
+                    session.clock.remaining(Color::Black)
+                );
+            }
             session.on_tick(delta);
             // Keep frames coming for the clock while a game is live;
             // Start, Review and the popups stay purely event-driven —
@@ -2271,17 +2423,15 @@ impl eframe::App for GuiApp {
 // Repaint forwarder (background-threads-mpsc.md pattern)
 // ---------------------------------------------------------------------------
 
-/// Spawn the forwarder thread: poll the engine's event channel in
-/// bounded [`FORWARD_POLL`] slices, forward each event into the
-/// app-owned queue and request a repaint per message. Exits when the
-/// engine's channel disconnects (engine exited) or the app side hung up.
+/// Spawn a forwarder that briefly locks the engine to `try_recv`, then
+/// sleeps outside the mutex when there are no events. Each received
+/// event is forwarded and requests a repaint. Exits when the engine's
+/// channel disconnects or the app side has hung up.
 fn spawn_forwarder(engine: Arc<Mutex<UciEngine>>, ctx: egui::Context, events: Sender<EngineEvent>) {
     thread::spawn(move || loop {
-        // The lock is held only for the poll slice, never across a
-        // send, so GUI-side engine commands wait at most FORWARD_POLL.
         let received = {
             let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            engine.events().recv_timeout(FORWARD_POLL)
+            engine.events().try_recv()
         };
         match received {
             Ok(event) => {
@@ -2291,8 +2441,8 @@ fn spawn_forwarder(engine: Arc<Mutex<UciEngine>>, ctx: egui::Context, events: Se
                 // Wake the UI thread NOW, even if it was fully idle.
                 ctx.request_repaint();
             }
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => thread::sleep(FORWARD_POLL),
+            Err(mpsc::TryRecvError::Disconnected) => break,
         }
     });
 }
@@ -3147,6 +3297,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::Path;
+    use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
     use shakmaty::Position;

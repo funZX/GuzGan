@@ -40,7 +40,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -129,6 +129,15 @@ pub enum EngineEvent {
     /// time measured from when `go` was sent to when the line arrived.
     /// (Process timing only — game clocks live in the `clock` module.)
     BestMove { uci: String, elapsed: Duration },
+}
+
+/// Remaining clocks and increments sent with a UCI `go` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineClockTimes {
+    pub white_ms: u64,
+    pub black_ms: u64,
+    pub white_increment_ms: u64,
+    pub black_increment_ms: u64,
 }
 
 /// Everything that can go wrong around the engine process. Hand-rolled (no
@@ -400,6 +409,22 @@ fn position_command(initial_fen: Option<&str>, uci_moves: &[&str]) -> String {
     }
 }
 
+/// Format the clock-managed `go` command, appending an optional hard
+/// movetime cap without changing the uncapped wire representation.
+fn go_command(
+    wtime_ms: u64,
+    btime_ms: u64,
+    winc_ms: u64,
+    binc_ms: u64,
+    movetime: Option<Duration>,
+) -> String {
+    let clocks = format!("go wtime {wtime_ms} btime {btime_ms} winc {winc_ms} binc {binc_ms}");
+    match movetime {
+        Some(cap) => format!("{clocks} movetime {}", cap.as_millis()),
+        None => clocks,
+    }
+}
+
 /// Pure: the declared `UCI_Elo`, but only if it is a `spin` with both
 /// bounds declared — anything else cannot be clamped against.
 fn declared_elo(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDecl> {
@@ -585,8 +610,20 @@ impl UciEngine {
             &clamp_elo(max_elo, elo_min, elo_max).to_string(),
         ))?;
         self.send(&setoption_line("UCI_LimitStrength", "true"))?;
+        log::debug!("UCI sending ucinewgame at {:?}", SystemTime::now());
         self.send("ucinewgame")?;
-        self.wait_ready()
+        let ready_started_at = Instant::now();
+        log::debug!(
+            "UCI per-game readiness barrier started at {:?}",
+            SystemTime::now()
+        );
+        let result = self.wait_ready();
+        log::debug!(
+            "UCI per-game readiness barrier finished at {:?}: elapsed={:?}, result={result:?}",
+            SystemTime::now(),
+            ready_started_at.elapsed()
+        );
+        result
     }
 
     /// Apply configured engine options in file order. Values may be
@@ -613,12 +650,21 @@ impl UciEngine {
     pub fn request_move(
         &mut self,
         uci_moves: &[&str],
-        wtime_ms: u64,
-        btime_ms: u64,
-        winc_ms: u64,
-        binc_ms: u64,
+        times: EngineClockTimes,
     ) -> Result<(), EngineError> {
-        self.request_move_from_fen(None, uci_moves, wtime_ms, btime_ms, winc_ms, binc_ms)
+        self.request_move_with_cap(uci_moves, times, None)
+    }
+
+    /// Ask the engine to move with an optional maximum search duration.
+    /// When present, `movetime` is appended after the existing clock
+    /// parameters; `None` preserves the legacy `go` command exactly.
+    pub fn request_move_with_cap(
+        &mut self,
+        uci_moves: &[&str],
+        times: EngineClockTimes,
+        movetime: Option<Duration>,
+    ) -> Result<(), EngineError> {
+        self.request_move_from_fen_with_cap(None, uci_moves, times, movetime)
     }
 
     /// Request a move from a standard start position or a supplied initial
@@ -628,18 +674,33 @@ impl UciEngine {
         &mut self,
         initial_fen: Option<&str>,
         uci_moves: &[&str],
-        wtime_ms: u64,
-        btime_ms: u64,
-        winc_ms: u64,
-        binc_ms: u64,
+        times: EngineClockTimes,
+    ) -> Result<(), EngineError> {
+        self.request_move_from_fen_with_cap(initial_fen, uci_moves, times, None)
+    }
+
+    /// Request a move with an optional maximum search duration from a
+    /// standard start position or supplied initial FEN.
+    pub fn request_move_from_fen_with_cap(
+        &mut self,
+        initial_fen: Option<&str>,
+        uci_moves: &[&str],
+        times: EngineClockTimes,
+        movetime: Option<Duration>,
     ) -> Result<(), EngineError> {
         let position = position_command(initial_fen, uci_moves);
         self.send(&position)?;
         // Stamp before `go` leaves so a fast reply can never race the stamp.
         store_go_start(&self.go_started);
-        self.send(&format!(
-            "go wtime {wtime_ms} btime {btime_ms} winc {winc_ms} binc {binc_ms}"
-        ))
+        let go = go_command(
+            times.white_ms,
+            times.black_ms,
+            times.white_increment_ms,
+            times.black_increment_ms,
+            movetime,
+        );
+        log::debug!("UCI sending go at {:?}: {go}", SystemTime::now());
+        self.send(&go)
     }
 
     /// The event channel end owned by the UI; drain with `try_recv` in the
@@ -868,6 +929,10 @@ fn start_reader_thread(
                 EngineEvent::BestMove { uci, .. } => {
                     let elapsed = take_go_start(&go_started)
                         .map_or(Duration::ZERO, |go| go.elapsed());
+                    log::debug!(
+                        "UCI bestmove read at {:?}: move={uci}, go-to-bestmove={elapsed:?}",
+                        SystemTime::now()
+                    );
                     EngineEvent::BestMove { uci, elapsed }
                 }
                 other => other,

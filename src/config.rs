@@ -105,11 +105,12 @@ engine_command = "{engine_command}"   # engine executable path or name found on 
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
 chess960 = true                # show the Chess960 new-game toolbar option
+adaptive_engine_time_cap = true # cap engine move time according to the game clock
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
 name = "Hash"
-value = "2048"
+value = "64"
 
 [[engine_option]]
 name = "Threads"
@@ -155,6 +156,10 @@ pub struct Config {
     /// defaults to enabled so older configs retain access to Chess960.
     #[serde(default = "default_chess960_enabled")]
     pub chess960: bool,
+    /// Whether engine searches use an adaptive time cap. Optional; defaults
+    /// to enabled so older configs get the cap automatically.
+    #[serde(default = "default_adaptive_engine_time_cap_enabled")]
+    pub adaptive_engine_time_cap: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -188,6 +193,11 @@ fn default_sound_enabled() -> bool {
 
 /// Serde default for the optional `chess960` field.
 fn default_chess960_enabled() -> bool {
+    true
+}
+
+/// Serde default for the optional adaptive engine time cap field.
+fn default_adaptive_engine_time_cap_enabled() -> bool {
     true
 }
 
@@ -308,10 +318,11 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
         player_name: default_player_name(),
         sound: default_sound_enabled(),
         chess960: default_chess960_enabled(),
+        adaptive_engine_time_cap: default_adaptive_engine_time_cap_enabled(),
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
-                value: "2048".to_owned(),
+                value: "64".to_owned(),
             },
             EngineOption {
                 name: "Threads".to_owned(),
@@ -539,7 +550,7 @@ mod tests {
             vec![
                 EngineOption {
                     name: "Hash".to_owned(),
-                    value: "2048".to_owned()
+                    value: "64".to_owned()
                 },
                 EngineOption {
                     name: "Threads".to_owned(),
@@ -614,6 +625,24 @@ mod tests {
     }
 
     #[test]
+    fn missing_adaptive_engine_time_cap_option_defaults_to_enabled() {
+        let config = parse_config("engine_command = \"stockfish\"\n")
+            .expect("older configs without adaptive_engine_time_cap remain valid");
+
+        assert!(config.adaptive_engine_time_cap);
+    }
+
+    #[test]
+    fn adaptive_engine_time_cap_option_accepts_explicit_false() {
+        let config = parse_config(
+            "engine_command = \"stockfish\"\nadaptive_engine_time_cap = false\n",
+        )
+        .expect("explicit adaptive engine time cap setting parses");
+
+        assert!(!config.adaptive_engine_time_cap);
+    }
+
+    #[test]
     fn chess960_option_accepts_explicit_false() {
         let config = parse_config("engine_command = \"stockfish\"\nchess960 = false\n")
             .expect("explicit chess960 setting parses");
@@ -629,6 +658,16 @@ mod tests {
         let config = parse_config(&text).expect("default template parses");
         assert!(config.chess960);
         assert!(default_config_with_engine_command("stockfish").chess960);
+    }
+
+    #[test]
+    fn default_config_documents_and_enables_adaptive_engine_time_cap() {
+        let text = default_config_toml("stockfish");
+
+        assert!(text.contains("adaptive_engine_time_cap = true"));
+        let config = parse_config(&text).expect("default template parses");
+        assert!(config.adaptive_engine_time_cap);
+        assert!(default_config_with_engine_command("stockfish").adaptive_engine_time_cap);
     }
 
     #[test]
@@ -743,6 +782,7 @@ mod tests {
             player_name: "Ana".to_owned(),
             sound: false,
             chess960: true,
+            adaptive_engine_time_cap: false,
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),

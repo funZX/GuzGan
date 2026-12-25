@@ -128,9 +128,8 @@ fn native_options(window: Option<WindowState>) -> eframe::NativeOptions {
 }
 
 /// Minimal stderr logger for the [`log`] facade, installed only when
-/// `RUST_LOG` is present in the environment. GuzGan emits nothing
-/// itself; this exists so `RUST_LOG=eframe=debug,winit=debug` can
-/// trace the framework's window lifecycle on exotic setups.
+/// `RUST_LOG` is present in the environment. It enables framework and
+/// engine-timing diagnostics without adding output to normal launches.
 static DIAG_LOGGER: DiagLogger = DiagLogger;
 
 struct DiagLogger;

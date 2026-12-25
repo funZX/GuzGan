@@ -55,6 +55,27 @@ Every category starts at the default Glicko-2 values: rating 1500, rating deviat
 
 Category ratings are stored in `rating_categories.json` in GuzGan's data directory. On upgrade, the old `rating.json` is retained unchanged as a backup; its values are not imported, merged, or used to initialize the new categories.
 
+### Adaptive engine time cap
+
+The generated `config.toml` enables `adaptive_engine_time_cap = true`; configs that omit it also default to enabled. Set it to `false` to disable the cap:
+
+```toml
+adaptive_engine_time_cap = false
+```
+
+When enabled, each engine move has a ceiling based on the time control:
+
+| Time control | Ceiling |
+| --- | ---: |
+| 3+2 | 5 seconds |
+| 5+3 | 8 seconds |
+| 10+5 | 12 seconds |
+| 15+10 | 15 seconds |
+
+The clock budget adapts to the engine's remaining time using `(remaining time + 20 × increment) / 30`, capped by the table above. A safety reserve of up to 500 ms is kept. The resulting ceiling is then scaled linearly from 0.5× to 1.0× according to the selected, engine-clamped `UCI_Elo` normalized against the engine-declared bounds; equal bounds use 1.0×. GuzGan subtracts up to 100 ms of response headroom from the resulting `movetime`, compensating for approximate UCI/OS delivery. For small positive budgets, the margin scales down to 10% (at least 1 ms when possible); a zero budget remains zero.
+
+Capped games remain rated when you choose rated play, but capped engine play can be weaker than the displayed `UCI_Elo` suggests. The PGN records the cap policy.
+
 ## UCI engine
 
 GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options.

@@ -1,6 +1,6 @@
 [package]
 name = "guzgan"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 description = "GuzGan: a minimal chess training app for rated games against a UCI engine"
 license = "MIT"

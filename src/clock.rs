@@ -148,6 +148,78 @@ impl TimeControl {
     }
 }
 
+/// Maximum time kept available for clock-delivery and scheduling overhead
+/// when an adaptive engine move budget is calculated.
+pub const ADAPTIVE_CAP_SAFETY_RESERVE: Duration = Duration::from_millis(500);
+/// Maximum UCI return-time headroom subtracted from the calculated cap.
+pub const ADAPTIVE_CAP_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
+/// Minimum response headroom for positive caps that are too small for 10%.
+const ADAPTIVE_CAP_MIN_RESPONSE_MARGIN: Duration = Duration::from_millis(1);
+
+/// Returns the pre-Elo adaptive search budget for a control and remaining
+/// engine clock.
+///
+/// The clock contributes one thirtieth of its remaining time plus twenty
+/// increments, divided across an estimated thirty moves. The result is
+/// capped by the control's ceiling and retains a reserve of up to
+/// [`ADAPTIVE_CAP_SAFETY_RESERVE`], scaled down with very low clocks.
+#[must_use]
+pub fn adaptive_time_budget(time_control: TimeControl, remaining: Duration) -> Duration {
+    let ceiling = Duration::from_secs(match time_control {
+        TimeControl::Blitz3Plus2 => 5,
+        TimeControl::Blitz5Plus3 => 8,
+        TimeControl::Rapid10Plus5 => 12,
+        TimeControl::Rapid15Plus10 => 15,
+    });
+    let clock_budget =
+        remaining.saturating_add(time_control.increment().saturating_mul(20)) / 30;
+    let safety_reserve = ADAPTIVE_CAP_SAFETY_RESERVE.min(remaining / 10);
+    let available_after_reserve = remaining.saturating_sub(safety_reserve);
+
+    clock_budget
+        .min(ceiling)
+        .min(available_after_reserve)
+}
+
+/// Scales the adaptive search budget by the selected engine-clamped UCI_Elo
+/// and subtracts a small headroom because UCI movetime is approximate.
+///
+/// Selected Elo is normalized against the engine-declared range and clamped
+/// to that range. Equal declared bounds imply a multiplier of `1.0`.
+#[must_use]
+pub fn adaptive_time_cap(
+    time_control: TimeControl,
+    remaining: Duration,
+    selected_elo: i32,
+    min_elo: i32,
+    max_elo: i32,
+) -> Duration {
+    let pre_margin_cap = adaptive_time_budget(time_control, remaining)
+        .mul_f64(adaptive_elo_multiplier(selected_elo, min_elo, max_elo));
+    adaptive_cap_with_response_margin(pre_margin_cap)
+}
+
+fn adaptive_cap_with_response_margin(pre_margin_cap: Duration) -> Duration {
+    if pre_margin_cap.is_zero() {
+        return Duration::ZERO;
+    }
+
+    let proportional_margin = (pre_margin_cap / 10).max(ADAPTIVE_CAP_MIN_RESPONSE_MARGIN);
+    pre_margin_cap.saturating_sub(proportional_margin.min(ADAPTIVE_CAP_RESPONSE_MARGIN))
+}
+
+fn adaptive_elo_multiplier(selected_elo: i32, min_elo: i32, max_elo: i32) -> f64 {
+    let normalized = if min_elo == max_elo {
+        1.0
+    } else {
+        ((f64::from(selected_elo) - f64::from(min_elo))
+            / (f64::from(max_elo) - f64::from(min_elo)))
+        .clamp(0.0, 1.0)
+    };
+
+    0.5 + 0.5 * normalized
+}
+
 /// FIDE-style chess clock: remaining time per side plus the running side.
 ///
 /// Pure state — the caller owns time measurement and passes the elapsed
@@ -239,7 +311,11 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, SpeedGroup, TimeControl};
+    use super::{
+        adaptive_cap_with_response_margin, adaptive_elo_multiplier, adaptive_time_budget,
+        adaptive_time_cap, ADAPTIVE_CAP_RESPONSE_MARGIN, ADAPTIVE_CAP_SAFETY_RESERVE, Clock,
+        SpeedGroup, TimeControl,
+    };
     use shakmaty::Color;
     use std::time::Duration;
 
@@ -498,5 +574,143 @@ mod tests {
         assert_eq!(clock.remaining(Color::White), Duration::ZERO);
         assert!(clock.flag(Color::White));
         assert_eq!(clock.remaining(Color::Black), Duration::from_secs(180));
+    }
+
+    // --- Adaptive engine search cap ---
+
+    #[test]
+    fn adaptive_budget_obeys_each_control_ceiling() {
+        let ceilings = [
+            (TimeControl::Blitz3Plus2, 5),
+            (TimeControl::Blitz5Plus3, 8),
+            (TimeControl::Rapid10Plus5, 12),
+            (TimeControl::Rapid15Plus10, 15),
+        ];
+
+        for (time_control, ceiling_secs) in ceilings {
+            let budget = adaptive_time_budget(time_control, time_control.initial_time());
+            assert_eq!(budget, Duration::from_secs(ceiling_secs));
+            assert!(budget <= Duration::from_secs(ceiling_secs));
+        }
+    }
+
+    #[test]
+    fn elo_multiplier_scales_minimum_midpoint_maximum_and_equal_bounds() {
+        assert_eq!(adaptive_elo_multiplier(1_000, 1_000, 2_000), 0.5);
+        assert_eq!(adaptive_elo_multiplier(1_500, 1_000, 2_000), 0.75);
+        assert_eq!(adaptive_elo_multiplier(2_000, 1_000, 2_000), 1.0);
+        assert_eq!(adaptive_elo_multiplier(1_500, 1_500, 1_500), 1.0);
+    }
+
+    #[test]
+    fn adaptive_cap_applies_elo_multiplier_to_the_budget() {
+        let remaining = Duration::from_secs(180);
+
+        assert_eq!(
+            adaptive_time_cap(TimeControl::Blitz3Plus2, remaining, 1_000, 1_000, 2_000),
+            Duration::from_millis(2_400)
+        );
+        assert_eq!(
+            adaptive_time_cap(TimeControl::Blitz3Plus2, remaining, 1_500, 1_000, 2_000),
+            Duration::from_millis(3_650)
+        );
+        assert_eq!(
+            adaptive_time_cap(TimeControl::Blitz3Plus2, remaining, 2_000, 1_000, 2_000),
+            Duration::from_millis(4_900)
+        );
+        assert_eq!(
+            adaptive_time_cap(TimeControl::Blitz3Plus2, remaining, 1_500, 1_500, 1_500),
+            Duration::from_millis(4_900)
+        );
+    }
+
+    #[test]
+    fn response_margin_is_bounded_proportional_and_zero_safe() {
+        assert_eq!(
+            adaptive_cap_with_response_margin(Duration::from_secs(5)),
+            Duration::from_millis(4_900)
+        );
+        assert_eq!(
+            adaptive_cap_with_response_margin(Duration::from_millis(50)),
+            Duration::from_millis(45)
+        );
+        assert_eq!(
+            adaptive_cap_with_response_margin(Duration::from_millis(5)),
+            Duration::from_millis(4)
+        );
+        assert_eq!(
+            adaptive_cap_with_response_margin(Duration::ZERO),
+            Duration::ZERO
+        );
+        assert_eq!(ADAPTIVE_CAP_RESPONSE_MARGIN, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn adaptive_cap_clamps_selected_elo_outside_declared_bounds() {
+        assert_eq!(adaptive_elo_multiplier(500, 1_000, 2_000), 0.5);
+        assert_eq!(adaptive_elo_multiplier(2_500, 1_000, 2_000), 1.0);
+    }
+
+    #[test]
+    fn low_clock_reduces_the_budget_for_every_control() {
+        for time_control in TimeControl::ALL {
+            let healthy = adaptive_time_budget(time_control, Duration::from_secs(30));
+            let low = adaptive_time_budget(time_control, Duration::from_secs(10));
+            let critical = adaptive_time_budget(time_control, Duration::from_secs(5));
+
+            assert!(
+                healthy > low,
+                "{}: {healthy:?} must exceed {low:?}",
+                time_control.label()
+            );
+            assert!(
+                low > critical,
+                "{}: {low:?} must exceed {critical:?}",
+                time_control.label()
+            );
+        }
+    }
+
+    #[test]
+    fn low_clock_budget_retains_a_scaled_safety_reserve_for_every_control() {
+        for remaining in [Duration::from_secs(2), Duration::from_millis(100)] {
+            for time_control in TimeControl::ALL {
+                let budget = adaptive_time_budget(time_control, remaining);
+                let reserve = ADAPTIVE_CAP_SAFETY_RESERVE.min(remaining / 10);
+
+                assert!(budget > Duration::ZERO, "{}", time_control.label());
+                assert!(
+                    remaining.saturating_sub(budget) >= reserve,
+                    "{}: {budget:?} must retain {reserve:?}",
+                    time_control.label()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_budget_uses_remaining_clock_plus_twenty_increments_over_thirty_moves() {
+        let remaining = Duration::from_secs(20);
+
+        for time_control in TimeControl::ALL {
+            let budget = adaptive_time_budget(time_control, remaining);
+            let clock_budget =
+                remaining.saturating_add(time_control.increment().saturating_mul(20)) / 30;
+            let ceiling = Duration::from_secs(match time_control {
+                TimeControl::Blitz3Plus2 => 5,
+                TimeControl::Blitz5Plus3 => 8,
+                TimeControl::Rapid10Plus5 => 12,
+                TimeControl::Rapid15Plus10 => 15,
+            });
+            let reserve = ADAPTIVE_CAP_SAFETY_RESERVE.min(remaining / 10);
+            assert_eq!(
+                budget,
+                clock_budget
+                    .min(ceiling)
+                    .min(remaining.saturating_sub(reserve)),
+                "{}",
+                time_control.label()
+            );
+        }
     }
 }
