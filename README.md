@@ -80,6 +80,31 @@ Capped games remain rated when you choose rated play, but capped engine play can
 
 GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
+### Polyglot opening book
+
+Opening-book use is opt-in. The generated config sets `polyglot_book_enabled = false`; configs that omit it also default to disabled. GuzGan bundles no book. Enable it and set the exact `.bin` path with:
+
+```toml
+polyglot_book_enabled = true
+polyglot_book_path = "/path/to/openings.bin"
+```
+
+The generated `polyglot_book_path` defaults to the running executable's absolute parent directory joined with `rodent.bin`. Set `polyglot_book_path` to override that location. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
+
+The selected engine Elo sets a book-depth cap. GuzGan splits the engine's declared `UCI_Elo` range into seven equal-width bands; the highest Elo is unlimited:
+
+| Elo band, low to high | Maximum book depth |
+| --- | ---: |
+| 1 | 3 plies |
+| 2 | 5 plies |
+| 3 | 7 plies |
+| 4 | 9 plies |
+| 5 | 12 plies |
+| 6 | 15 plies |
+| 7 (including the maximum Elo) | Unlimited |
+
+Depth counts individual plies from the game's starting position, including moves by both sides; a cap of 3 allows book moves only from positions before the fourth ply.
+
 ### Rodent IV
 
 Install Rodent IV from [here](https://github.com/funZX/rodent-iv.git). Each release provides Windows and Linux executables in separate archives, plus a `data.zip` containing the `books/` and `personalities/` folders. Extract the executable and data folders together so those folders remain beside the executable. Place the Rodent executable next to GuzGan so the default `engine_command` uses it, or set `engine_command` in your platform's `config.toml` to its path. Choose the desired maximum Elo in the New Game popup.

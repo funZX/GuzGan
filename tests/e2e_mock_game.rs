@@ -51,6 +51,10 @@ mod game;
 #[allow(dead_code)]
 mod pieces;
 
+#[path = "../src/polyglot.rs"]
+#[allow(dead_code)]
+mod polyglot;
+
 #[path = "../src/pgn.rs"]
 mod pgn;
 
@@ -505,7 +509,18 @@ fn disabled_config_keeps_uncapped_go_and_measured_clock_settlement() {
         "the player's Fischer increment remains unchanged"
     );
 
-    let wire = fs::read_to_string(&log).expect("mock logged its commands");
+    let deadline = Instant::now() + EVENT_WAIT;
+    let wire = loop {
+        let wire = fs::read_to_string(&log).expect("mock logged its commands");
+        if wire.lines().any(|line| line.starts_with("go ")) {
+            break wire;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mock did not log the UCI go command within {EVENT_WAIT:?}: {wire}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
     let go_commands: Vec<&str> = wire.lines().filter(|line| line.starts_with("go ")).collect();
     assert_eq!(go_commands.len(), 1);
     assert!(

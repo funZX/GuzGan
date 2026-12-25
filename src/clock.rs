@@ -156,6 +156,70 @@ pub const ADAPTIVE_CAP_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
 /// Minimum response headroom for positive caps that are too small for 10%.
 const ADAPTIVE_CAP_MIN_RESPONSE_MARGIN: Duration = Duration::from_millis(1);
 
+/// Maximum opening-book depth derived from the selected engine Elo.
+///
+/// Finite values are plies counted from the game's starting position,
+/// including both players' moves. [`BookDepth::allows_move_at_ply`] takes
+/// the absolute ply count from that start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookDepth {
+    /// Permit book moves while fewer than this many plies have been played.
+    Plies(usize),
+    /// Do not impose a depth limit.
+    Unlimited,
+}
+
+impl BookDepth {
+    /// Whether a book move is allowed at this absolute ply from game start.
+    #[must_use]
+    pub fn allows_move_at_ply(self, plies_from_game_start: usize) -> bool {
+        match self {
+            Self::Plies(limit) => plies_from_game_start < limit,
+            Self::Unlimited => true,
+        }
+    }
+}
+
+/// Map selected engine Elo to an opening-book depth using the declared
+/// `UCI_Elo` range.
+///
+/// The selected value is clamped before band selection. The valid range is
+/// split into seven equal-width bands, from 3 plies through unlimited;
+/// the exact maximum Elo is always unlimited. Degenerate bounds therefore
+/// map to unlimited, while reversed (invalid) bounds conservatively use the
+/// shallowest cap because no meaningful Elo span exists.
+#[must_use]
+pub fn opening_book_depth(selected_elo: i64, min_elo: i64, max_elo: i64) -> BookDepth {
+    if min_elo > max_elo {
+        return BookDepth::Plies(3);
+    }
+
+    let selected_elo = if selected_elo < min_elo {
+        min_elo
+    } else if selected_elo > max_elo {
+        max_elo
+    } else {
+        selected_elo
+    };
+
+    if selected_elo == max_elo {
+        return BookDepth::Unlimited;
+    }
+
+    let span = (i128::from(max_elo) - i128::from(min_elo)) as u128;
+    let offset = (i128::from(selected_elo) - i128::from(min_elo)) as u128;
+    let band = (offset * 7 / span) as usize;
+    match band {
+        0 => BookDepth::Plies(3),
+        1 => BookDepth::Plies(5),
+        2 => BookDepth::Plies(7),
+        3 => BookDepth::Plies(9),
+        4 => BookDepth::Plies(12),
+        5 => BookDepth::Plies(15),
+        _ => BookDepth::Unlimited,
+    }
+}
+
 /// Returns the pre-Elo adaptive search budget for a control and remaining
 /// engine clock.
 ///
@@ -208,7 +272,7 @@ fn adaptive_cap_with_response_margin(pre_margin_cap: Duration) -> Duration {
     pre_margin_cap.saturating_sub(proportional_margin.min(ADAPTIVE_CAP_RESPONSE_MARGIN))
 }
 
-fn adaptive_elo_multiplier(selected_elo: i32, min_elo: i32, max_elo: i32) -> f64 {
+    fn adaptive_elo_multiplier(selected_elo: i32, min_elo: i32, max_elo: i32) -> f64 {
     let normalized = if min_elo == max_elo {
         1.0
     } else {
@@ -313,8 +377,8 @@ impl Clock {
 mod tests {
     use super::{
         adaptive_cap_with_response_margin, adaptive_elo_multiplier, adaptive_time_budget,
-        adaptive_time_cap, ADAPTIVE_CAP_RESPONSE_MARGIN, ADAPTIVE_CAP_SAFETY_RESERVE, Clock,
-        SpeedGroup, TimeControl,
+        adaptive_time_cap, opening_book_depth, BookDepth, ADAPTIVE_CAP_RESPONSE_MARGIN,
+        ADAPTIVE_CAP_SAFETY_RESERVE, Clock, SpeedGroup, TimeControl,
     };
     use shakmaty::Color;
     use std::time::Duration;
@@ -600,6 +664,64 @@ mod tests {
         assert_eq!(adaptive_elo_multiplier(1_500, 1_000, 2_000), 0.75);
         assert_eq!(adaptive_elo_multiplier(2_000, 1_000, 2_000), 1.0);
         assert_eq!(adaptive_elo_multiplier(1_500, 1_500, 1_500), 1.0);
+    }
+
+    #[test]
+    fn opening_book_elo_bands_change_at_each_equal_width_boundary() {
+        let expected = [
+            (1_000, BookDepth::Plies(3)),
+            (1_099, BookDepth::Plies(3)),
+            (1_100, BookDepth::Plies(5)),
+            (1_199, BookDepth::Plies(5)),
+            (1_200, BookDepth::Plies(7)),
+            (1_299, BookDepth::Plies(7)),
+            (1_300, BookDepth::Plies(9)),
+            (1_399, BookDepth::Plies(9)),
+            (1_400, BookDepth::Plies(12)),
+            (1_499, BookDepth::Plies(12)),
+            (1_500, BookDepth::Plies(15)),
+            (1_599, BookDepth::Plies(15)),
+            (1_600, BookDepth::Unlimited),
+            (1_700, BookDepth::Unlimited),
+        ];
+
+        for (elo, expected_depth) in expected {
+            assert_eq!(opening_book_depth(elo, 1_000, 1_700), expected_depth, "{elo}");
+        }
+    }
+
+    #[test]
+    fn opening_book_depth_clamps_elo_and_handles_degenerate_or_reversed_bounds() {
+        assert_eq!(
+            opening_book_depth(500, 1_000, 1_700),
+            BookDepth::Plies(3)
+        );
+        assert_eq!(opening_book_depth(2_000, 1_000, 1_700), BookDepth::Unlimited);
+
+        // With no Elo span, the selected value clamps to the exact maximum.
+        assert_eq!(opening_book_depth(1_000, 1_500, 1_500), BookDepth::Unlimited);
+
+        // A reversed declaration has no usable bands; fail conservatively.
+        for selected in [500, 1_500, 2_500] {
+            assert_eq!(
+                opening_book_depth(selected, 2_000, 1_000),
+                BookDepth::Plies(3)
+            );
+        }
+    }
+
+    #[test]
+    fn opening_book_depth_uses_plies_from_game_start_not_engine_turns() {
+        let depth = BookDepth::Plies(3);
+
+        // The cap is an absolute ply count from the initial position,
+        // regardless of which side is the engine or when it next moves.
+        assert!(depth.allows_move_at_ply(0));
+        assert!(depth.allows_move_at_ply(1));
+        assert!(depth.allows_move_at_ply(2));
+        assert!(!depth.allows_move_at_ply(3));
+        assert!(!depth.allows_move_at_ply(4));
+        assert!(BookDepth::Unlimited.allows_move_at_ply(usize::MAX));
     }
 
     #[test]

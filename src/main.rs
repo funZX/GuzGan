@@ -26,16 +26,19 @@ mod engine;
 mod game;
 mod pieces;
 mod pgn;
+mod polyglot;
 mod rating;
 mod root_pointer;
 mod sound;
 mod style;
 
 use eframe::egui;
+use std::sync::Arc;
 
 use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
 use config::WindowState;
 use engine::UciEngine;
+use polyglot::PolyglotBook;
 
 /// Fixed custom titlebar and southeast grip, in logical points.
 const WINDOW_CHROME_HEIGHT_PX: f32 =
@@ -195,6 +198,20 @@ fn prepare_boot() -> Boot {
             ));
         }
     };
+    let opening_book = if data.config.polyglot_book_enabled {
+        match PolyglotBook::load(&data.config.polyglot_book_path) {
+            Ok(book) => Some(Arc::new(book)),
+            Err(error) => {
+                log::warn!(
+                    "could not load opening book `{}`: {error}; continuing without it",
+                    data.config.polyglot_book_path.display()
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     // The engine's `id name` is not carried into the app: the PGN
     // headers take it from each session, where `start_session` records
     // it fresh at game start.
@@ -202,6 +219,7 @@ fn prepare_boot() -> Boot {
         config: data.config,
         ratings: data.ratings,
         engine,
+        opening_book,
         paths,
     }))
 }

@@ -78,7 +78,7 @@ use eframe::egui::{self, Color32, Frame, Image, RichText, Sense, StrokeKind, Str
 use shakmaty::{CastlingMode, Chess, Color, Move, Role, Square};
 
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{self, Clock, SpeedGroup, TimeControl};
+use crate::clock::{self, BookDepth, Clock, SpeedGroup, TimeControl};
 use crate::config::{self, Config, ConfigError};
 use crate::engine::{EngineClockTimes, EngineError, EngineEvent, UciEngine};
 use crate::game::{
@@ -86,6 +86,7 @@ use crate::game::{
     chess960_from_scharnagl,
 };
 use crate::pgn::{self, PgnGame, PgnVariant};
+use crate::polyglot::PolyglotBook;
 use crate::pieces;
 use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet, Score};
 use crate::sound::SoundPlayer;
@@ -460,6 +461,8 @@ pub struct ReadyBoot {
     pub ratings: RatingSet,
     /// Handshaked engine; shared with the forwarder thread via `Arc<Mutex>`.
     pub engine: UciEngine,
+    /// Validated optional opening book loaded before the UI starts.
+    pub opening_book: Option<Arc<PolyglotBook>>,
     /// XDG locations the game flow saves into.
     pub paths: BootPaths,
 }
@@ -1159,6 +1162,10 @@ pub struct GameSession {
     pub elo_bounds: (i64, i64),
     /// Whether this game's engine requests use the adaptive movetime cap.
     pub adaptive_engine_time_cap: bool,
+    /// Loaded book shared by engine-turn scheduling workers.
+    opening_book: Option<Arc<PolyglotBook>>,
+    /// Elo-derived book cap measured from the game's initial position.
+    opening_book_depth: BookDepth,
     /// Engine `id name` for the PGN headers.
     pub engine_name: String,
     /// Player name from the config, for the PGN headers.
@@ -1189,6 +1196,8 @@ pub struct GameSession {
     /// waiting on the engine mutex in the UI thread.
     pub(crate) request_results: Receiver<Result<(), EngineError>>,
     request_result_sender: Sender<Result<(), EngineError>>,
+    book_moves: Receiver<String>,
+    book_move_sender: Sender<String>,
 }
 
 impl GameSession {
@@ -1220,6 +1229,12 @@ impl GameSession {
         }
         self.ticked_since_request = Duration::ZERO;
         let moves = self.game.uci_history().to_vec();
+        let position = self.game.position().clone();
+        let castling_mode = self.game.castling_mode();
+        let ply = moves.len();
+        let opening_book = self.opening_book.clone();
+        let book_depth = self.opening_book_depth;
+        let book_moves = self.book_move_sender.clone();
         let initial_fen = (self.game.castling_mode() == CastlingMode::Chess960)
             .then(|| self.game.initial_fen());
         let increment_ms = self.clock.time_control().increment().as_millis() as u64;
@@ -1246,6 +1261,18 @@ impl GameSession {
         let results = self.request_result_sender.clone();
         thread::spawn(move || {
             let worker_delay = request_queued_at.elapsed();
+            if book_depth.allows_move_at_ply(ply)
+                && let Some(book) = opening_book
+                && let Ok(Some(book_move)) = book.choose_move_with_rng(
+                    &position,
+                    castling_mode,
+                    rand::random_range,
+                )
+            {
+                let uci = book_move.to_uci(castling_mode).to_string();
+                let _ = book_moves.send(uci);
+                return;
+            }
             let lock_started_at = Instant::now();
             let move_refs: Vec<&str> = moves.iter().map(String::as_str).collect();
             let result = {
@@ -1416,17 +1443,21 @@ impl GameSession {
     /// (egui's input-time deltas in the GUI, test-chosen deltas in the
     /// headless tests). The active side pays; a fallen flag ends the
     /// game — a loss on time, or a draw when the opponent cannot mate.
-    pub fn on_tick(&mut self, elapsed: Duration) {
+    pub fn on_tick(&mut self, elapsed: Duration) -> bool {
         if !self.live() {
-            return;
+            return false;
         }
         while let Ok(result) = self.request_results.try_recv() {
             if let Err(error) = result {
                 self.status = Some(format!("could not ask the engine to move: {error}"));
             }
         }
+        let mut book_move_applied = false;
+        while let Ok(uci) = self.book_moves.try_recv() {
+            book_move_applied |= self.on_best_move(uci, Duration::ZERO);
+        }
         if !self.clock_started {
-            return;
+            return book_move_applied;
         }
         self.clock.tick(elapsed);
         self.ticked_since_request = self.ticked_since_request.saturating_add(elapsed);
@@ -1434,6 +1465,7 @@ impl GameSession {
         if self.clock.flag(active) {
             self.end_game(flag_outcome(self.game.position(), active));
         }
+        book_move_applied
     }
 
     /// Flip Board: pure view state — the board renders from the other
@@ -1606,6 +1638,26 @@ pub fn start_session_with_game_and_cap(
     game: GameState,
     adaptive_engine_time_cap: bool,
 ) -> Result<GameSession, EngineError> {
+    start_session_with_game_and_cap_and_book(
+        engine,
+        GameStartOptions {
+            tc,
+            player_color,
+            max_elo,
+            player_name: player_name.to_owned(),
+            adaptive_engine_time_cap,
+        },
+        game,
+        None,
+    )
+}
+
+fn start_session_with_game_and_cap_and_book(
+    engine: &Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    opening_book: Option<Arc<PolyglotBook>>,
+) -> Result<GameSession, EngineError> {
     let start_started_at = Instant::now();
     let lock_started_at = Instant::now();
     let (effective_elo, elo_bounds, engine_name) = {
@@ -1618,7 +1670,7 @@ pub fn start_session_with_game_and_cap(
         let bounds = guard
             .elo_bounds()
             .unwrap_or_else(|| effective_elo_bounds(None));
-        let effective = clamp_elo(max_elo, bounds);
+        let effective = clamp_elo(options.max_elo, bounds);
         let result = guard.start_new_game_for_variant(
             effective,
             game.castling_mode() == CastlingMode::Chess960,
@@ -1632,17 +1684,24 @@ pub fn start_session_with_game_and_cap(
         (effective, bounds, engine_display_name(guard.engine_name()))
     };
     let (request_result_sender, request_results) = mpsc::channel();
+    let (book_move_sender, book_moves) = mpsc::channel();
     let mut session = GameSession {
         game,
-        clock: Clock::new(tc),
-        player_color,
+        clock: Clock::new(options.tc),
+        player_color: options.player_color,
         max_elo: effective_elo,
         elo_bounds,
-        adaptive_engine_time_cap,
+        adaptive_engine_time_cap: options.adaptive_engine_time_cap,
+        opening_book,
+        opening_book_depth: clock::opening_book_depth(
+            effective_elo,
+            elo_bounds.0,
+            elo_bounds.1,
+        ),
         engine_name,
-        player_name: player_name.to_owned(),
+        player_name: options.player_name,
         engine: Arc::clone(engine),
-        orientation: Orientation::for_player(player_color),
+        orientation: Orientation::for_player(options.player_color),
         standing_score: None,
         pending_premove: None,
         status: None,
@@ -1652,11 +1711,31 @@ pub fn start_session_with_game_and_cap(
         clock_started: false,
         request_results,
         request_result_sender,
+        book_moves,
+        book_move_sender,
     };
     if session.game.turn() == session.engine_color() {
         session.request_engine_move();
     }
     Ok(session)
+}
+
+/// Test-only constructor exposed to path-based integration targets that
+/// need to verify the book-aware session transition.
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn start_session_with_game_and_cap_and_book_for_test(
+    engine: &Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    opening_book: Option<Arc<PolyglotBook>>,
+) -> Result<GameSession, EngineError> {
+    start_session_with_game_and_cap_and_book(
+        engine,
+        options,
+        game,
+        opening_book,
+    )
 }
 
 /// Fire-and-forget [`start_session`]: the blocking engine sequence runs
@@ -1720,6 +1799,16 @@ pub fn begin_start_with_game_and_cap(
     game: GameState,
     ctx: egui::Context,
 ) -> Receiver<Result<GameSession, EngineError>> {
+    begin_start_with_game_and_cap_and_book(engine, options, game, None, ctx)
+}
+
+fn begin_start_with_game_and_cap_and_book(
+    engine: Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    opening_book: Option<Arc<PolyglotBook>>,
+    ctx: egui::Context,
+) -> Receiver<Result<GameSession, EngineError>> {
     let (sender, receiver) = mpsc::channel();
     let start_queued_at = Instant::now();
     log::debug!("async game start queued at {:?}", SystemTime::now());
@@ -1729,15 +1818,8 @@ pub fn begin_start_with_game_and_cap(
             SystemTime::now(),
             start_queued_at.elapsed()
         );
-        let result = start_session_with_game_and_cap(
-            &engine,
-            options.tc,
-            options.player_color,
-            options.max_elo,
-            &options.player_name,
-            game,
-            options.adaptive_engine_time_cap,
-        );
+        let result =
+            start_session_with_game_and_cap_and_book(&engine, options, game, opening_book);
         log::debug!(
             "async game start result ready at {:?}: queued-to-result={:?}",
             SystemTime::now(),
@@ -1899,6 +1981,8 @@ pub struct GuiApp {
     /// Loaded configuration (engine options initialize the engine once;
     /// the player name is used in each game's PGN).
     config: Config,
+    /// Validated book loaded during pre-window boot, if enabled and usable.
+    opening_book: Option<Arc<PolyglotBook>>,
     /// Procedural engine-move click; silent when `config.sound` is false or
     /// audio output is unavailable.
     sound: SoundPlayer,
@@ -1946,7 +2030,7 @@ impl GuiApp {
     /// here remains fallible.
     pub fn new(ready: ReadyBoot, cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let ReadyBoot { config, ratings, engine, paths } = ready;
+        let ReadyBoot { config, ratings, engine, opening_book, paths } = ready;
         let bounds = effective_elo_bounds(engine.elo_bounds());
         let engine = Arc::new(Mutex::new(engine));
         let (forward_tx, events) = mpsc::channel();
@@ -1956,6 +2040,7 @@ impl GuiApp {
             engine,
             events,
             config,
+            opening_book,
             sound,
             paths,
             ratings,
@@ -1979,7 +2064,7 @@ impl GuiApp {
     /// is applied in `logic`. Until then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
-        self.start = Some(begin_start_with_game_and_cap(
+        self.start = Some(begin_start_with_game_and_cap_and_book(
             Arc::clone(&self.engine),
             GameStartOptions {
                 tc: self.flow.setup.tc,
@@ -1989,6 +2074,7 @@ impl GuiApp {
                 adaptive_engine_time_cap: self.config.adaptive_engine_time_cap,
             },
             self.flow.selected_start.clone(),
+            self.opening_book.clone(),
             ctx,
         ));
     }
@@ -2146,7 +2232,10 @@ impl eframe::App for GuiApp {
                     session.clock.remaining(Color::Black)
                 );
             }
-            session.on_tick(delta);
+            let book_move_applied = session.on_tick(delta);
+            if book_move_applied {
+                self.sound.piece_moved();
+            }
             // Keep frames coming for the clock while a game is live;
             // Start, Review and the popups stay purely event-driven —
             // the forwarder still wakes us if the engine ever speaks.
