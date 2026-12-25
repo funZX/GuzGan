@@ -968,9 +968,10 @@ mod tests {
 
     #[test]
     fn default_polyglot_book_path_is_absolute_beside_the_executable() {
-        let exe = Path::new("/opt/guzgan/bin/guzgan");
+        let exe = env::current_exe().expect("test executable path is available");
+        assert!(exe.is_absolute(), "{exe:?}");
 
-        let book_path = default_polyglot_book_path_from_exe(exe);
+        let book_path = default_polyglot_book_path_from_exe(&exe);
 
         assert!(book_path.is_absolute(), "{book_path:?}");
         assert_eq!(book_path.parent(), exe.parent());
