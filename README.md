@@ -38,7 +38,7 @@ The window is resizable. The square board, toolbar, and clocks scale together; s
 
 ## Clocks, ratings, and results
 
-White’s clock starts when the game begins. After each completed move, that player receives the time-control increment. A flag loses unless the opponent lacks mating material, in which case the result is a draw. Stalemate, insufficient material, threefold repetition, and the fifty-move rule are also detected automatically.
+Clocks remain paused until the first move is played; after each completed move, that player receives the time-control increment and the opponent's clock starts. A flag loses unless the opponent lacks mating material, in which case the result is a draw. Stalemate, insufficient material, threefold repetition, and the fifty-move rule are also detected automatically.
 
 GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1500. Only completed rated games change ratings. Games ended by resignation or timeout are rated; games abandoned by closing the app are saved without changing the rating.
 

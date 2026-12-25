@@ -1112,6 +1112,8 @@ pub struct GameSession {
     /// Wall time the frame ticking has charged to the engine's clock
     /// since its `go` went out (see [`GameSession::settle_engine_clock`]).
     ticked_since_request: Duration,
+    /// The first legal move has been applied; the initial position is untimed.
+    clock_started: bool,
     /// Completion results for per-move UCI command writes. Keeping the
     /// receiver in the session lets `on_tick` surface failures without
     /// waiting on the engine mutex in the UI thread.
@@ -1207,6 +1209,7 @@ impl GameSession {
 
     /// Finish a move by the player after its game state was applied.
     fn complete_player_move(&mut self) {
+        self.clock_started = true;
         self.clock.on_move_completed(self.player_color);
         self.clear_premove();
         self.status = None;
@@ -1265,6 +1268,7 @@ impl GameSession {
             return false;
         }
         self.clock.on_move_completed(engine_color);
+        self.clock_started = true;
         if let Some(outcome) = self.game.outcome() {
             self.clear_premove();
             self.end_game(outcome);
@@ -1288,7 +1292,7 @@ impl GameSession {
     /// after its move is exactly `remaining-at-go - elapsed +
     /// increment`, never charged twice.
     fn settle_engine_clock(&mut self, elapsed: Duration, engine_color: Color) {
-        if self.clock.active() != engine_color {
+        if !self.clock_started || self.clock.active() != engine_color {
             return; // defensive: never charge the player's clock
         }
         let unmeasured = elapsed.saturating_sub(self.ticked_since_request);
@@ -1307,6 +1311,9 @@ impl GameSession {
             if let Err(error) = result {
                 self.status = Some(format!("could not ask the engine to move: {error}"));
             }
+        }
+        if !self.clock_started {
+            return;
         }
         self.clock.tick(elapsed);
         self.ticked_since_request = self.ticked_since_request.saturating_add(elapsed);
@@ -1461,6 +1468,7 @@ pub fn start_session(
         started_utc: SystemTime::now(),
         outcome: None,
         ticked_since_request: Duration::ZERO,
+        clock_started: false,
         request_results,
         request_result_sender,
     };
@@ -2652,7 +2660,9 @@ fn clock_readout_ui(ui: &mut Ui, session: &GameSession, scale: f32) {
 /// One side's remaining time as a small fixed-width tile — the active
 /// side's is accent-filled with strong ink, the resting side's plain.
 fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color, scale: f32) {
-    let running = session.outcome.is_none() && session.clock.active() == color;
+    let running = session.outcome.is_none()
+        && session.clock_started
+        && session.clock.active() == color;
     let (rect, _) = ui.allocate_exact_size(clock_tile_size(scale), Sense::hover());
     let (fill, stroke, text) = if running {
         (
@@ -5359,6 +5369,17 @@ mod tests {
         let engine = mock_engine("--moves e2e4,g1f3");
         let mut session = mock_session(&engine, Color::Black, TimeControl::Blitz5Plus3);
         assert_eq!(session.orientation, Orientation::Black);
+        let (base, increment) = (
+            TimeControl::Blitz5Plus3.initial_time(),
+            TimeControl::Blitz5Plus3.increment(),
+        );
+
+        // The opening search is untimed; even a delayed first engine move
+        // cannot run down White's clock before the first move is applied.
+        session.on_tick(Duration::from_secs(30));
+        assert!(!session.clock_started);
+        assert_eq!(session.clock.remaining(Color::White), base);
+        assert!(session.outcome.is_none());
 
         // Act — the engine's opening arrives through the event channel.
         await_engine_reply(&mut session);
@@ -5370,12 +5391,8 @@ mod tests {
         assert_eq!(uci, ["e2e4"]);
         assert_eq!(session.game.turn(), Color::Black);
         let engine_left = session.clock.remaining(Color::White);
-        let (base, increment) = (
-            TimeControl::Blitz5Plus3.initial_time(),
-            TimeControl::Blitz5Plus3.increment(),
-        );
-        assert!(engine_left <= base + increment, "at most base + increment");
-        assert!(engine_left > base - Duration::from_secs(5), "the reply was near-instant");
+        assert_eq!(engine_left, base + increment);
+        assert!(session.clock_started);
         assert_eq!(session.clock.active(), Color::Black);
 
         // Act — the player answers; the engine's next request carries
@@ -5387,14 +5404,53 @@ mod tests {
     }
 
     #[test]
+    fn player_white_clock_waits_until_the_first_move() {
+        let engine = mock_engine("--moves e7e5");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        let base = TimeControl::Blitz3Plus2.initial_time();
+
+        session.on_tick(base);
+        assert!(!session.clock_started);
+        assert_eq!(session.clock.remaining(Color::White), base);
+        assert!(session.outcome.is_none());
+
+        player_plays(&mut session, Square::E2, Square::E4);
+        assert!(session.clock_started);
+        assert_eq!(session.clock.active(), Color::Black);
+        assert_eq!(
+            session.clock.remaining(Color::White),
+            base + TimeControl::Blitz3Plus2.increment()
+        );
+
+        session.on_tick(Duration::from_secs(3));
+        assert_eq!(
+            session.clock.remaining(Color::Black),
+            base - Duration::from_secs(3)
+        );
+        await_engine_reply(&mut session);
+        engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
     fn a_falling_flag_ends_the_game_on_time() {
         // Arrange — a live 5+3 game, the player (White) to move.
         let dir = TempDir::new("flag");
-        let engine = mock_engine("");
+        let engine = mock_engine("--moves e7e5");
         let mut session = mock_session(&engine, Color::White, TimeControl::Blitz5Plus3);
 
-        // Act — the whole base time elapses on White's clock in one tick.
+        // The initial position is untimed; start the clock with White's
+        // first move, let the engine reply, then flag White on its next turn.
         session.on_tick(TimeControl::Blitz5Plus3.initial_time());
+        assert!(session.outcome.is_none());
+        player_plays(&mut session, Square::E2, Square::E4);
+        await_engine_reply(&mut session);
+        assert_eq!(session.clock.active(), Color::White);
+        let white_remaining = session.clock.remaining(Color::White);
+        session.on_tick(white_remaining);
 
         // Assert — a loss on time (the opponent can mate from the
         // startpos), recorded as a time forfeit and rated as a loss.
