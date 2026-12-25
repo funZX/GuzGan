@@ -133,6 +133,33 @@ value = "true"
 
 `LogFile` sets the log file name and `Verbose = true` enables the engine's search output.
 
+### Stockfish
+
+Download a command-line build from the [official Stockfish download page](https://stockfishchess.org/download/) or [official GitHub releases](https://github.com/official-stockfish/Stockfish/releases/latest). Choose the build for your operating system and CPU. Set `engine_command` to `stockfish` if it is on `PATH`, or to the full executable path:
+
+```toml
+engine_command = "stockfish"
+```
+
+Current Stockfish builds provide the `UCI_LimitStrength` and bounded `UCI_Elo` options GuzGan requires for rated play.
+
+Stockfish does not need its own opening-book support: GuzGan handles Polyglot book moves itself. Enable it in the application config:
+
+```toml
+polyglot_book_enabled = true
+polyglot_book_path = "/absolute/path/to/rodent.bin"
+```
+
+To save Stockfish's UCI/debug output, append this engine option to `config.toml`:
+
+```toml
+[[engine_option]]
+name = "Debug Log File"
+value = "/tmp/stockfish.log"
+```
+
+Use an absolute, writable log path and make sure its parent directory exists. A relative path is resolved from the engine process's working directory (the engine executable's directory), not from `config.toml`; Stockfish replaces the old log contents when it opens the file. On Windows, use an absolute path such as `C:\\Users\\Alice\\AppData\\Local\\GuzGan\\stockfish.log`.
+
 The config file is created on first run at:
 
 - **Linux**: `~/.config/guzgan/config.toml` (or `$XDG_CONFIG_HOME/guzgan/config.toml`).
