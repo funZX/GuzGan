@@ -789,7 +789,8 @@ pub enum ToolbarAction {
     TakeBack,
     /// Resign (Playing only).
     Resign,
-    /// Offer Draw (Playing, once the engine's first evaluation arrived).
+    /// Offer Draw (Playing, the player's turn only, once the engine's
+    /// first evaluation arrived).
     OfferDraw,
     /// Previous position (Review only).
     Prev,
@@ -1441,9 +1442,10 @@ impl GameSession {
     /// Offer Draw (user decision 8): the engine judges by its standing
     /// evaluation — it accepts iff no mate is forced and its evaluation
     /// is within 30cp; otherwise it declines with a status message and
-    /// the game continues.
+    /// the game continues. Player's turn only: a mid-search score is
+    /// provisional while the engine still owns the turn.
     pub fn offer_draw(&mut self) {
-        if !self.live() {
+        if !self.live() || self.game.turn() != self.player_color {
             return;
         }
         let Some(score) = self.standing_score else {
@@ -1461,10 +1463,12 @@ impl GameSession {
         }
     }
 
-    /// Whether the Offer Draw button is offered: it stays disabled
-    /// until the engine's first evaluation arrived.
+    /// Whether the Offer Draw button is offered: on the player's turn,
+    /// after the engine's evaluation for that position arrived.
     pub fn draw_offer_available(&self) -> bool {
-        self.live() && self.standing_score.is_some()
+        self.live()
+            && self.game.turn() == self.player_color
+            && self.standing_score.is_some()
     }
 }
 
@@ -5543,14 +5547,20 @@ mod tests {
         );
         assert!(!action_available(ToolbarAction::NewGame, &flow.screen));
 
-        // The player moves — the engine's turn disables takeback.
+        // The player moves — the engine's turn disables takeback, and a
+        // mid-search score must not enable Offer Draw before the reply.
         {
             let Screen::Playing(session) = &mut flow.screen else {
                 panic!("the game is live");
             };
             player_plays(session, Square::E2, Square::E4);
+            session.on_engine_event(EngineEvent::Score { cp: 0, mate: None });
         }
         assert!(!action_available(ToolbarAction::TakeBack, &flow.screen));
+        assert!(
+            !action_available(ToolbarAction::OfferDraw, &flow.screen),
+            "the engine is still thinking"
+        );
         // The reply arrives with its score — both re-enable.
         {
             let Screen::Playing(session) = &mut flow.screen else {
@@ -6465,6 +6475,36 @@ mod tests {
         assert!(pgn.contains("[Result \"1/2-1/2\"]\n"));
         assert!(pgn.contains("[Termination \"agreed\"]\n"));
         assert!(pgn.contains("1. e4 e5 1/2-1/2\n"));
+    }
+
+    #[test]
+    fn a_score_while_the_engine_is_thinking_does_not_enable_or_apply_a_draw_offer() {
+        // Arrange — the player moves; the engine owns the turn and its
+        // search streams a score before the bestmove is on the board.
+        let engine = mock_engine("--moves e7e5");
+        let mut session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
+        player_plays(&mut session, Square::E2, Square::E4);
+        assert_ne!(session.game.turn(), session.player_color);
+        assert!(!session.on_engine_event(EngineEvent::Score { cp: 0, mate: None }));
+        assert_eq!(session.standing_score, Some(StandingScore { cp: 0, mate: None }));
+
+        // Assert — the offer is unavailable and a direct call is a no-op.
+        assert!(!session.draw_offer_available());
+        session.offer_draw();
+        assert!(session.outcome.is_none(), "the game stays live");
+        assert!(!session.draw_offer_available());
+
+        // Act — the engine's reply arrives; it is now the player's turn.
+        await_engine_reply(&mut session);
+        assert_eq!(session.game.turn(), session.player_color);
+        assert!(session.draw_offer_available());
+        session.offer_draw();
+        assert_eq!(
+            session.outcome,
+            Some(GameOutcome::Draw {
+                reason: DrawReason::Agreed,
+            })
+        );
     }
 
     #[test]
