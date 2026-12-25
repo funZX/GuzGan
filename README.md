@@ -91,6 +91,8 @@ polyglot_book_path = "/path/to/openings.bin"
 
 The generated `polyglot_book_path` defaults to the running executable's absolute parent directory joined with `rodent.bin`. Set `polyglot_book_path` to override that location. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
 
+When using Rodent IV's `Personality` option, it is recommended to set `polyglot_book_enabled = false` so GuzGan's external book does not override Rodent's personality-specific opening choices.
+
 The selected engine Elo sets a book-depth cap. GuzGan splits the engine's declared `UCI_Elo` range into seven equal-width bands; the highest Elo is unlimited:
 
 | Elo band, low to high | Maximum book depth |
