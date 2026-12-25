@@ -538,10 +538,11 @@ impl UciEngine {
         declared_chess960(&self.options)
     }
 
-    /// Per-game setup: validate strength support, set the clamped
-    /// `UCI_Elo` then `UCI_LimitStrength=true`, send
-    /// `ucinewgame`, then pass an `isready` barrier. Configured options are
-    /// applied once during spawn and are not replayed for each game.
+    /// Per-game setup: validate strength support, set `UCI_Chess960` when
+    /// declared, then set the clamped `UCI_Elo` and
+    /// `UCI_LimitStrength=true`, send `ucinewgame`, then pass an `isready`
+    /// barrier. Configured options are applied once during spawn and are
+    /// not replayed for each game.
     ///
     /// `max_elo` is clamped to the engine's declared `UCI_Elo` bounds.
     ///
@@ -576,14 +577,14 @@ impl UciEngine {
                 self.chess960_gap_message(),
             ));
         }
+        if let Some(value) = variant_option_value(chess960, self.chess960_option().is_some()) {
+            self.send(&setoption_line("UCI_Chess960", value))?;
+        }
         self.send(&setoption_line(
             "UCI_Elo",
             &clamp_elo(max_elo, elo_min, elo_max).to_string(),
         ))?;
         self.send(&setoption_line("UCI_LimitStrength", "true"))?;
-        if let Some(value) = variant_option_value(chess960, self.chess960_option().is_some()) {
-            self.send(&setoption_line("UCI_Chess960", value))?;
-        }
         self.send("ucinewgame")?;
         self.wait_ready()
     }

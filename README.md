@@ -57,7 +57,7 @@ Category ratings are stored in `rating_categories.json` in GuzGan's data directo
 
 ## UCI engine
 
-GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. Optional `[[engine_option]]` entries in the config set engine-specific options.
+GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
 ### Rodent IV
 

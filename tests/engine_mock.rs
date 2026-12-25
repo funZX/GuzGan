@@ -184,8 +184,8 @@ fn config_options_are_initialized_once_before_each_strength_limited_game() {
     engine.start_new_game(5000).expect("strength limiting is supported");
     engine.start_new_game(2000).expect("the next game starts successfully");
     // Assert — config options follow uciok and precede the initialization
-    // barrier. They are never resent; each game sets strength before
-    // ucinewgame and waits for readyok.
+    // barrier. They are never resent; each game sets the variant before
+    // strength, then sends ucinewgame and waits for readyok.
     let received = log.read();
     let sent: Vec<&str> = received.lines().collect();
     assert_eq!(
@@ -195,14 +195,14 @@ fn config_options_are_initialized_once_before_each_strength_limited_game() {
             "setoption name Hash value 128",
             "setoption name Threads value 2",
             "isready",
+            "setoption name UCI_Chess960 value false",
             "setoption name UCI_Elo value 3190",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
+            "setoption name UCI_Chess960 value false",
             "setoption name UCI_Elo value 2000",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
@@ -229,9 +229,9 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
         [
             "uci",
             "isready",
+            "setoption name UCI_Chess960 value false",
             "setoption name UCI_Elo value 1320",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
@@ -338,9 +338,9 @@ fn variant_game_start_and_castling_history_use_mode_correct_uci() {
         .expect("standard FEN and castling history are sent");
     assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
 
-    // Assert — the option is set before each ucinewgame, with false
-    // explicitly restoring standard mode; both exact FENs and mode-correct
-    // castling tokens reach the mock through the UCI bridge.
+    // Assert — the option is set before strength options and each
+    // ucinewgame, with false explicitly restoring standard mode; both
+    // exact FENs and mode-correct castling tokens reach the mock.
     let received = log.read();
     let sent: Vec<&str> = received.lines().collect();
     assert_eq!(
@@ -348,16 +348,16 @@ fn variant_game_start_and_castling_history_use_mode_correct_uci() {
         [
             "uci",
             "isready",
+            "setoption name UCI_Chess960 value true",
             "setoption name UCI_Elo value 1500",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value true",
             "ucinewgame",
             "isready",
             "position fen 4k3/8/8/8/8/8/8/RK4R1 w KQ - 0 1 moves b1g1",
             "go wtime 300000 btime 295000 winc 2000 binc 3000",
+            "setoption name UCI_Chess960 value false",
             "setoption name UCI_Elo value 1500",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
             "position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1g1",

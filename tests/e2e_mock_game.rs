@@ -292,7 +292,7 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     // Assert — the selection was clamped into the declared bounds before
     // anything was sent, the handshake identity reached the session, and
     // the config option was initialized before the readiness barrier and
-    // the game-start strength/ucinewgame sequence.
+    // the game-start variant/strength/ucinewgame sequence.
     assert_eq!(session.max_elo, 3190);
     assert_eq!(session.engine_name, "MockGuzganEngine");
     let wire = fs::read_to_string(&log).unwrap_or_default();
@@ -303,9 +303,9 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
             "uci",
             "setoption name Hash value 128",
             "isready",
+            "setoption name UCI_Chess960 value false",
             "setoption name UCI_Elo value 3190",
             "setoption name UCI_LimitStrength value true",
-            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
