@@ -130,8 +130,6 @@ const SETUP_RATING_LABEL_HEIGHT_PX: f32 = 18.0;
 const SETUP_RATING_LABEL_GAP_PX: f32 = 4.0;
 /// Horizontal margin around the rating slider, in px.
 const SETUP_SLIDER_MARGIN_PX: f32 = 10.0;
-/// Font size of the selected max-Elo value in the setup popup.
-const SETUP_RATING_TEXT_PX: f32 = 20.0;
 /// Content width of the result popup, in px.
 const RESULT_POPUP_PX: f32 = 320.0;
 /// Vertical rhythm between the popup's sections, in px.
@@ -2969,8 +2967,8 @@ fn setup_elo_slider_ui(ui: &mut Ui, setup: &mut SetupState) {
             Vec2::new(SETUP_POPUP_PX, 26.0),
             egui::Label::new(
                 RichText::new(setup.max_elo.to_string())
-                    .size(SETUP_RATING_TEXT_PX)
-                    .strong(),
+                    .font(style::bold_font_id(SETUP_RATING_LABEL_TEXT_PX))
+                    .color(style::TEXT_STRONG),
             )
             .halign(egui::Align::Center),
         );
@@ -5197,6 +5195,7 @@ mod tests {
         let ctx = egui::Context::default();
         style::apply(&ctx);
         let mut flow = Flow::new((1320, 3190));
+        flow.setup.max_elo = 2345;
         let mut popup_left = 0.0;
         let screen_rect =
             egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
@@ -5224,7 +5223,25 @@ mod tests {
                 _ => None,
             })
             .expect("the slider rail should span the padded popup width");
+        let value_font = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "2345" => {
+                    Some(text.galley.job.sections[0].format.font_id.clone())
+                }
+                _ => None,
+            })
+            .expect("the selected Elo value should be rendered");
         output.textures_delta.clear();
+
+        // Assert — the selected Elo uses the same true-bold face and size
+        // as the player's Blitz/Rapid labels.
+        assert_eq!(
+            value_font.family,
+            egui::FontFamily::Name(style::CLOCK_BOLD_FONT.into())
+        );
+        assert_eq!(value_font.size, SETUP_RATING_LABEL_TEXT_PX);
 
         // Assert — equal margins on both sides and the rail centered in the popup.
         let popup_right = popup_left + SETUP_POPUP_PX;
