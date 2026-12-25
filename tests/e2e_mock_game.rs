@@ -740,11 +740,14 @@ fn new_game_actions_from_review_show_the_selected_start_before_setup() {
     assert!(matches!(flow.overlay, Overlay::Setup));
     assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Chess960);
     assert!(matches!(
-        app::toolbar_offers(&Screen::Review(Box::new(ReviewState {
-            game: GameState::new(),
-            view_ply: 0,
-            orientation: Orientation::White,
-        }))),
+        app::toolbar_offers(
+            &Screen::Review(Box::new(ReviewState {
+                game: GameState::new(),
+                view_ply: 0,
+                orientation: Orientation::White,
+            })),
+            true,
+        ),
         [ToolbarAction::NewGame, ToolbarAction::NewGameChess960, ..]
     ));
     assert!(app::action_available(

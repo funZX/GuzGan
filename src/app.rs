@@ -118,6 +118,18 @@ const RESULT_SYMBOL_PX: f32 = 160.0;
 const SETUP_POPUP_PX: f32 = 340.0;
 /// Font size of the time-control choices in the setup popup.
 const SETUP_TIME_CONTROL_TEXT_PX: f32 = 18.0;
+/// Fixed width of each time-control button so all four fit in the popup.
+const SETUP_TIME_CONTROL_WIDTH_PX: f32 = 72.0;
+/// Height of the time-control buttons.
+const SETUP_TIME_CONTROL_HEIGHT_PX: f32 = 40.0;
+/// Font size of the compact variant rating labels above the time controls.
+const SETUP_RATING_LABEL_TEXT_PX: f32 = 13.0;
+/// Height reserved for one rating label row.
+const SETUP_RATING_LABEL_HEIGHT_PX: f32 = 18.0;
+/// Gap between the rating labels and their time controls, in px.
+const SETUP_RATING_LABEL_GAP_PX: f32 = 4.0;
+/// Horizontal margin around the rating slider, in px.
+const SETUP_SLIDER_MARGIN_PX: f32 = 10.0;
 /// Font size of the selected max-Elo value in the setup popup.
 const SETUP_RATING_TEXT_PX: f32 = 20.0;
 /// Content width of the result popup, in px.
@@ -801,20 +813,29 @@ impl ToolbarAction {
     }
 }
 
-/// The actions the toolbar offers on a screen, in display order.
-pub fn toolbar_offers(screen: &Screen) -> &'static [ToolbarAction] {
+/// The actions the toolbar offers on a screen, in display order. The
+/// Chess960 action is omitted entirely when disabled in config and while
+/// playing, matching the Standard New Game action.
+pub fn toolbar_offers(screen: &Screen, chess960_enabled: bool) -> &'static [ToolbarAction] {
     match screen {
-        Screen::Start => &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960],
+        Screen::Start if chess960_enabled => {
+            &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
+        }
+        Screen::Start => &[ToolbarAction::NewGame],
         Screen::Playing(_) => &[
             ToolbarAction::Flip,
             ToolbarAction::TakeBack,
             ToolbarAction::Resign,
             ToolbarAction::OfferDraw,
+        ],
+        Screen::Review(_) if chess960_enabled => &[
+            ToolbarAction::NewGame,
             ToolbarAction::NewGameChess960,
+            ToolbarAction::Prev,
+            ToolbarAction::Next,
         ],
         Screen::Review(_) => &[
             ToolbarAction::NewGame,
-            ToolbarAction::NewGameChess960,
             ToolbarAction::Prev,
             ToolbarAction::Next,
         ],
@@ -845,18 +866,6 @@ pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
         (ToolbarAction::Next, Screen::Review(review)) => review.can_next(),
         _ => false,
     }
-}
-
-/// Whether one toolbar action is enabled with the current variant setting.
-/// The Chess960 control stays visible when disabled so its availability is
-/// discoverable, including during a live game.
-fn toolbar_action_enabled(
-    action: ToolbarAction,
-    screen: &Screen,
-    chess960_enabled: bool,
-) -> bool {
-    action_available(action, screen)
-        && (action != ToolbarAction::NewGameChess960 || chess960_enabled)
 }
 
 // ---------------------------------------------------------------------------
@@ -2768,13 +2777,13 @@ fn toolbar_row_ui(
     chess960_enabled: bool,
 ) -> Option<ToolbarAction> {
     let mut clicked = None;
-    for action in toolbar_offers(screen) {
+    for action in toolbar_offers(screen, chess960_enabled) {
         let tooltip = action.tooltip();
         let widget = icon_image(*action)
             .fit_to_exact_size(Vec2::splat(style::icon_button_size(scale)))
             .sense(Sense::click())
             .alt_text(tooltip);
-        let enabled = toolbar_action_enabled(*action, screen, chess960_enabled);
+        let enabled = action_available(*action, screen);
         let response = ui.add_enabled(enabled, widget).on_hover_text(tooltip);
         style::paint_pressed_overlay(ui, &response, (7.0 * scale).round() as u8);
         if response.clicked() {
@@ -2874,30 +2883,7 @@ fn setup_popup_ui(
             // the whole monitor, expanding the popup to full-window size.
             ui.set_width(SETUP_POPUP_PX);
             let item_spacing = ui.spacing().item_spacing.x;
-            centered_popup_row(ui, 3.0 * 96.0 + 2.0 * item_spacing, |ui| {
-                for tc in TimeControl::ALL {
-                    // The chosen control paints as the accent tile — the
-                    // explicit builder fill would otherwise override the
-                    // selection visuals, so the state is spelled out.
-                    let selected = setup.tc == tc;
-                    let fill = if selected { style::ACCENT } else { style::BG };
-                    let response = ui.add(
-                        style::game_button_with_text_size(
-                            tc.label(),
-                            SETUP_TIME_CONTROL_TEXT_PX,
-                        )
-                        .fill(fill)
-                        .selected(selected),
-                    );
-                    style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
-                    if response.clicked() {
-                        setup.tc = tc;
-                    }
-                }
-            });
-            ui.add_space(POPUP_GAP);
-
-            setup_rating_summary_ui(ui, ratings);
+            setup_time_controls_ui(ui, &mut setup.tc, ratings);
             ui.add_space(POPUP_GAP);
 
             centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |ui| {
@@ -2909,35 +2895,7 @@ fn setup_popup_ui(
             });
             ui.add_space(POPUP_GAP);
 
-            let (min, max) = setup.elo_bounds;
-            ui.vertical(|column| {
-                column.set_width(SETUP_POPUP_PX);
-                let slider_width = SETUP_POPUP_PX - 20.0;
-                column.add_sized(
-                    Vec2::new(SETUP_POPUP_PX, 26.0),
-                    egui::Label::new(
-                        RichText::new(setup.max_elo.to_string())
-                            .size(SETUP_RATING_TEXT_PX)
-                            .strong(),
-                    )
-                    .halign(egui::Align::Center),
-                );
-                column.horizontal(|row| {
-                    row.add_space(10.0);
-                    // Slider::desired_size uses spacing.slider_width;
-                    // add_sized only caps its size and cannot widen the
-                    // slider by itself.
-                    row.spacing_mut().slider_width = slider_width;
-                    row.scope(|slider_ui| {
-                        style_rating_slider_track(slider_ui);
-                        slider_ui.add_sized(
-                            Vec2::new(slider_width, 24.0),
-                            egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
-                        );
-                    });
-                    row.add_space(10.0);
-                });
-            });
+            setup_elo_slider_ui(ui, setup);
             ui.add_space(POPUP_GAP);
 
             if let Some(error) = setup.error.as_deref() {
@@ -2996,14 +2954,113 @@ fn setup_rating_rows(
     ]
 }
 
-/// Render exactly one Blitz and one Rapid rating in the setup popup.
-fn setup_rating_summary_ui(ui: &mut Ui, ratings: [(&'static str, i64); 2]) {
-    let item_spacing = ui.spacing().item_spacing.x;
-    centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |row| {
-        for (speed, rating) in ratings {
-            row.label(format!("{speed}: {rating}"));
-        }
+/// The selected max-Elo value with a slider spanning the popup's inner
+/// width, leaving equal margins on both sides.
+fn setup_elo_slider_ui(ui: &mut Ui, setup: &mut SetupState) {
+    let (min, max) = setup.elo_bounds;
+    ui.vertical(|column| {
+        column.set_width(SETUP_POPUP_PX);
+        let slider_width = SETUP_POPUP_PX - 2.0 * SETUP_SLIDER_MARGIN_PX;
+        column.add_sized(
+            Vec2::new(SETUP_POPUP_PX, 26.0),
+            egui::Label::new(
+                RichText::new(setup.max_elo.to_string())
+                    .size(SETUP_RATING_TEXT_PX)
+                    .strong(),
+            )
+            .halign(egui::Align::Center),
+        );
+        column.allocate_ui_with_layout(
+            Vec2::new(SETUP_POPUP_PX, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |row| {
+                row.spacing_mut().item_spacing.x = 0.0;
+                row.spacing_mut().slider_width = slider_width;
+                row.add_space(SETUP_SLIDER_MARGIN_PX);
+                row.scope(|slider_ui| {
+                    style_rating_slider_track(slider_ui);
+                    slider_ui.add_sized(
+                        Vec2::new(slider_width, 24.0),
+                        egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
+                    );
+                });
+                row.add_space(SETUP_SLIDER_MARGIN_PX);
+            },
+        );
     });
+}
+
+/// Total width of the four equal time-control buttons plus their gaps.
+fn setup_time_controls_width(item_spacing: f32) -> f32 {
+    let count = TimeControl::ALL.len() as f32;
+    count * SETUP_TIME_CONTROL_WIDTH_PX + (count - 1.0) * item_spacing
+}
+
+/// Render the variant ratings above the centered four-control selector.
+fn setup_time_controls_ui(
+    ui: &mut Ui,
+    selected_tc: &mut TimeControl,
+    ratings: [(&'static str, i64); 2],
+) {
+    let item_spacing = ui.spacing().item_spacing.x;
+    let controls_width = setup_time_controls_width(item_spacing);
+    centered_popup_row(ui, controls_width, |row| {
+        row.vertical(|column| {
+            column.set_width(controls_width);
+            setup_rating_labels_ui(column, ratings, controls_width);
+            column.add_space(SETUP_RATING_LABEL_GAP_PX);
+            column.horizontal(|controls| {
+                for tc in TimeControl::ALL {
+                    // The chosen control paints as the accent tile — the
+                    // explicit builder fill would otherwise override the
+                    // selection visuals, so the state is spelled out.
+                    let selected = *selected_tc == tc;
+                    let fill = if selected { style::ACCENT } else { style::BG };
+                    let response = controls.add(
+                        style::game_button_with_text_size(
+                            tc.label(),
+                            SETUP_TIME_CONTROL_TEXT_PX,
+                        )
+                        .min_size(Vec2::new(
+                            SETUP_TIME_CONTROL_WIDTH_PX,
+                            SETUP_TIME_CONTROL_HEIGHT_PX,
+                        ))
+                        .fill(fill)
+                        .selected(selected),
+                    );
+                    style::paint_pressed_overlay(controls, &response, style::BUTTON_ROUNDING);
+                    if response.clicked() {
+                        *selected_tc = tc;
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// Render the two rounded ratings: Blitz left-aligned over its two controls
+/// and Rapid right-aligned over the other two.
+fn setup_rating_labels_ui(ui: &mut Ui, ratings: [(&'static str, i64); 2], width: f32) {
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(width, SETUP_RATING_LABEL_HEIGHT_PX),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    let font = style::bold_font_id(SETUP_RATING_LABEL_TEXT_PX);
+    painter.text(
+        egui::pos2(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        format!("{}: {}", ratings[0].0, ratings[0].1),
+        font.clone(),
+        style::TEXT_STRONG,
+    );
+    painter.text(
+        egui::pos2(rect.right(), rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        format!("{}: {}", ratings[1].0, ratings[1].1),
+        font,
+        style::TEXT_STRONG,
+    );
 }
 
 /// Match the rating slider rail to the toolbar without recoloring other
@@ -4859,22 +4916,20 @@ mod tests {
         assert_eq!(flow.setup.player_color, Color::White);
         assert_eq!(flow.setup.max_elo, 2000);
         assert!(flow.setup.error.is_none());
-        // Both new-game variants are offered; the Chess960 action is
-        // actionable by default.
+        // Both new-game variants are offered by default; the Chess960
+        // action is omitted entirely when disabled in config.
         assert_eq!(
-            toolbar_offers(&flow.screen),
+            toolbar_offers(&flow.screen, true),
             &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
         );
+        assert_eq!(
+            toolbar_offers(&flow.screen, false),
+            &[ToolbarAction::NewGame]
+        );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
-        assert!(toolbar_action_enabled(
+        assert!(action_available(
             ToolbarAction::NewGameChess960,
-            &flow.screen,
-            true
-        ));
-        assert!(!toolbar_action_enabled(
-            ToolbarAction::NewGameChess960,
-            &flow.screen,
-            false
+            &flow.screen
         ));
     }
 
@@ -5010,8 +5065,10 @@ mod tests {
         assert_eq!(standard_rows, [("Blitz", 1713), ("Rapid", 1623)]);
         let render_labels = |rows| {
             let ctx = egui::Context::default();
+            style::apply(&ctx);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                setup_rating_summary_ui(ui, rows);
+                ui.set_width(SETUP_POPUP_PX);
+                setup_rating_labels_ui(ui, rows, SETUP_POPUP_PX - 2.0 * SETUP_SLIDER_MARGIN_PX);
             });
             let labels = output
                 .shapes
@@ -5045,6 +5102,133 @@ mod tests {
             [("Blitz", 1713), ("Rapid", 1623)],
             "returning to Standard must not expose Chess960 rating values"
         );
+    }
+
+    #[test]
+    fn setup_time_controls_are_centered_with_ratings_above_their_controls() {
+        // Arrange — render the selector inside the popup's content width.
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        let mut selected = TimeControl::Blitz3Plus2;
+        let ratings = [("Blitz", 1713), ("Rapid", 1623)];
+        let mut popup_left = 0.0;
+        let screen_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(SETUP_POPUP_PX);
+                popup_left = ui.cursor().left();
+                setup_time_controls_ui(ui, &mut selected, ratings);
+            },
+        );
+
+        // Act — collect the four button frames and the rating text shapes.
+        let mut button_rects = Vec::new();
+        let mut labels = std::collections::HashMap::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if (rect.rect.width() - SETUP_TIME_CONTROL_WIDTH_PX).abs() < 0.5
+                        && (rect.rect.height() - SETUP_TIME_CONTROL_HEIGHT_PX).abs() < 0.5 =>
+                {
+                    button_rects.push(rect.rect);
+                }
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    let font = text.galley.job.sections[0].format.font_id.clone();
+                    labels.insert(text.galley.job.text.clone(), (rect, font));
+                }
+                _ => {}
+            }
+        }
+        button_rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        output.textures_delta.clear();
+
+        // Assert — all four controls fit inside the popup and share equal
+        // left/right margins.
+        assert_eq!(button_rects.len(), 4);
+        assert_eq!(selected, TimeControl::Blitz3Plus2);
+        let popup_right = popup_left + SETUP_POPUP_PX;
+        let left_margin = button_rects[0].left() - popup_left;
+        let right_margin = popup_right - button_rects[3].right();
+        assert!(
+            (left_margin - right_margin).abs() < 0.5,
+            "time controls must be centered: left {left_margin}, right {right_margin}"
+        );
+        assert!(left_margin >= 0.0 && right_margin >= 0.0);
+
+        // Assert — Blitz is left-aligned over 3+2/5+3, Rapid is
+        // right-aligned over 10+5/15+10, and both sit above the buttons
+        // in the true bold face at the smaller label size.
+        let (blitz_rect, blitz_font) = labels.get("Blitz: 1713").expect("Blitz rating label");
+        let (rapid_rect, rapid_font) = labels.get("Rapid: 1623").expect("Rapid rating label");
+        assert!(
+            (blitz_rect.left() - button_rects[0].left()).abs() < 0.5,
+            "Blitz label {} vs controls {}",
+            blitz_rect.left(),
+            button_rects[0].left()
+        );
+        assert!(
+            (rapid_rect.right() - button_rects[3].right()).abs() < 0.5,
+            "Rapid label {} vs controls {}",
+            rapid_rect.right(),
+            button_rects[3].right()
+        );
+        assert!(blitz_rect.bottom() <= button_rects[0].top());
+        assert!(rapid_rect.bottom() <= button_rects[0].top());
+        let bold_family = egui::FontFamily::Name(style::CLOCK_BOLD_FONT.into());
+        for font in [blitz_font, rapid_font] {
+            assert_eq!(font.family, bold_family);
+            assert_eq!(font.size, SETUP_RATING_LABEL_TEXT_PX);
+        }
+    }
+
+    #[test]
+    fn setup_elo_slider_fits_centered_with_equal_side_margins() {
+        // Arrange — render the slider section inside the popup width.
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        let mut flow = Flow::new((1320, 3190));
+        let mut popup_left = 0.0;
+        let screen_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(SETUP_POPUP_PX);
+                popup_left = ui.cursor().left();
+                setup_elo_slider_ui(ui, &mut flow.setup);
+            },
+        );
+
+        // Act — find the full-width slider rail.
+        let slider_width = SETUP_POPUP_PX - 2.0 * SETUP_SLIDER_MARGIN_PX;
+        let rail = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if (rect.rect.width() - slider_width).abs() < 0.5 => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("the slider rail should span the padded popup width");
+        output.textures_delta.clear();
+
+        // Assert — equal margins on both sides and the rail centered in the popup.
+        let popup_right = popup_left + SETUP_POPUP_PX;
+        let left_margin = rail.left() - popup_left;
+        let right_margin = popup_right - rail.right();
+        assert!((left_margin - SETUP_SLIDER_MARGIN_PX).abs() < 0.5);
+        assert!((right_margin - SETUP_SLIDER_MARGIN_PX).abs() < 0.5);
+        assert!((rail.center().x - (popup_left + SETUP_POPUP_PX * 0.5)).abs() < 0.5);
     }
 
     #[test]
@@ -5294,22 +5478,20 @@ mod tests {
         let engine = mock_engine("--score-cp 0 --moves e7e5");
         let mut flow = Flow::new((1320, 3190));
 
-        // Start: both new-game choices are present and enabled unless
-        // the variant is disabled in config.
+        // Start: both new-game choices are present by default; disabling
+        // Chess960 in config removes its action from the toolbar.
         assert_eq!(
-            toolbar_offers(&flow.screen),
+            toolbar_offers(&flow.screen, true),
             &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
         );
+        assert_eq!(
+            toolbar_offers(&flow.screen, false),
+            &[ToolbarAction::NewGame]
+        );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
-        assert!(toolbar_action_enabled(
+        assert!(action_available(
             ToolbarAction::NewGameChess960,
-            &flow.screen,
-            true
-        ));
-        assert!(!toolbar_action_enabled(
-            ToolbarAction::NewGameChess960,
-            &flow.screen,
-            false
+            &flow.screen
         ));
         for action in [
             ToolbarAction::Flip,
@@ -5322,29 +5504,32 @@ mod tests {
             assert!(!action_available(action, &flow.screen), "{action:?} on Start");
         }
 
-        // Playing: the in-game icons plus a visible, disabled Chess960
-        // selector; takeback waits for the player's turn, the draw offer
-        // for the engine's evaluation.
+        // Playing: only the in-game icons — New Game and Chess960 are
+        // hidden during gameplay. Takeback waits for the player's turn and
+        // the draw offer for the engine's evaluation.
         let session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
         flow.screen = Screen::Playing(Box::new(session));
         assert_eq!(
-            toolbar_offers(&flow.screen),
+            toolbar_offers(&flow.screen, true),
             &[
                 ToolbarAction::Flip,
                 ToolbarAction::TakeBack,
                 ToolbarAction::Resign,
                 ToolbarAction::OfferDraw,
-                ToolbarAction::NewGameChess960,
+            ]
+        );
+        assert_eq!(
+            toolbar_offers(&flow.screen, false),
+            &[
+                ToolbarAction::Flip,
+                ToolbarAction::TakeBack,
+                ToolbarAction::Resign,
+                ToolbarAction::OfferDraw,
             ]
         );
         assert!(!action_available(
             ToolbarAction::NewGameChess960,
             &flow.screen
-        ));
-        assert!(!toolbar_action_enabled(
-            ToolbarAction::NewGameChess960,
-            &flow.screen,
-            true
         ));
         assert!(action_available(ToolbarAction::Flip, &flow.screen));
         assert!(action_available(ToolbarAction::Resign, &flow.screen));
@@ -5376,16 +5561,16 @@ mod tests {
         assert!(action_available(ToolbarAction::TakeBack, &flow.screen));
         assert!(action_available(ToolbarAction::OfferDraw, &flow.screen));
 
-        // Review: [New Game, Prev, Next]; the arrows disable at the
-        // bounds, the view starting at the final position — Prev
-        // available, Next not.
+        // Review: [New Game, Chess960, Prev, Next]; the arrows disable at
+        // the bounds, the view starting at the final position — Prev
+        // available, Next not. Disabling Chess960 removes only that action.
         flow.screen = Screen::Review(Box::new(ReviewState {
             game: replayed_game(&history(&["e2e4", "e7e5"])),
             view_ply: 2,
             orientation: Orientation::White,
         }));
         assert_eq!(
-            toolbar_offers(&flow.screen),
+            toolbar_offers(&flow.screen, true),
             &[
                 ToolbarAction::NewGame,
                 ToolbarAction::NewGameChess960,
@@ -5393,11 +5578,18 @@ mod tests {
                 ToolbarAction::Next,
             ]
         );
+        assert_eq!(
+            toolbar_offers(&flow.screen, false),
+            &[
+                ToolbarAction::NewGame,
+                ToolbarAction::Prev,
+                ToolbarAction::Next,
+            ]
+        );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
-        assert!(toolbar_action_enabled(
+        assert!(action_available(
             ToolbarAction::NewGameChess960,
-            &flow.screen,
-            true
+            &flow.screen
         ));
         assert!(action_available(ToolbarAction::Prev, &flow.screen), "at the final ply");
         assert!(!action_available(ToolbarAction::Next, &flow.screen), "at the final ply");

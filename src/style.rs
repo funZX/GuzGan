@@ -31,12 +31,17 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, RichText, Stroke, Vec2};
 /// changes egui's emphasis color; it does not select a heavier font.
 pub const CLOCK_BOLD_FONT: &str = "GuzGanClockBold";
 
-/// Font id for a true bold clock glyph at `size` points.
-pub fn clock_font_id(size: f32) -> egui::FontId {
+/// Font id for a true bold glyph at `size` points.
+pub fn bold_font_id(size: f32) -> egui::FontId {
     egui::FontId::new(
         size,
         egui::FontFamily::Name(CLOCK_BOLD_FONT.into()),
     )
+}
+
+/// Font id for a true bold clock glyph at `size` points.
+pub fn clock_font_id(size: f32) -> egui::FontId {
+    bold_font_id(size)
 }
 
 /// Window/container background — the mock's `#f6f2ea` paper fill.
