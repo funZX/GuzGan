@@ -1,6 +1,6 @@
 [package]
 name = "guzgan"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 description = "GuzGan: a minimal chess training app for rated games against a UCI engine"
 license = "MIT"
@@ -35,6 +35,9 @@ egui_extras = { version = "=0.38.1", features = ["svg"] }
 # Chess rules: move generation/legality, UCI + SAN serialization, FEN.
 # GPL-3.0-or-later — attribution goes in the README.
 shakmaty = "=0.30.3"
+
+# Uniform random selection of Chess960 starting positions.
+rand = "=0.10.5"
 
 # TOML config file (`~/.config/guzgan/config.toml`).
 toml = "=1.2.3"

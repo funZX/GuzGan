@@ -3,7 +3,7 @@
 //! mock) flows through the exact production seams — the boot load, the
 //! engine spawn + handshake, a strength-limited game start via
 //! `start_session`, the scripted fool's mate through the session's own
-//! turn loop, `finish_game`'s per-time-control Glicko-2 update persisted
+//! turn loop, `finish_game`'s category Glicko-2 update persisted
 //! to disk, and the auto-saved PGN file — plus the strength-refusal
 //! case with its no-side-effects contract. No network, no window, no
 //! an external UCI engine anywhere.
@@ -78,14 +78,18 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use shakmaty::{Color, Square};
+use shakmaty::{CastlingMode, Color, Square};
 
-use app::{boot_load, finish_game, start_session, BootData, BootPaths, GameSession};
+use app::{
+    boot_load, finish_game, start_session, start_session_with_game, BootData, BootPaths, Flow,
+    GameSession, Overlay, ReviewState, Screen, ToolbarAction,
+};
+use board::Orientation;
 use clock::TimeControl;
 use config::{Config, EngineOption};
 use engine::{EngineError, UciEngine};
-use game::{GameOutcome, WinReason};
-use rating::{Glicko2, RatingSet};
+use game::{chess960_from_scharnagl, GameOutcome, GameState, WinReason};
+use rating::{Glicko2, RatingCategory, RatingSet};
 
 /// The mock engine binary cargo builds for this package. Cargo sets
 /// `CARGO_BIN_EXE_*` for integration-test targets, so the plain `env!`
@@ -117,7 +121,7 @@ impl TempDir {
         BootPaths {
             config_file: self.0.join("config.toml"),
             games_dir: self.0.join("games"),
-            rating_file: self.0.join("rating.json"),
+            rating_file: self.0.join("rating_categories.json"),
         }
     }
 
@@ -301,6 +305,7 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
             "isready",
             "setoption name UCI_Elo value 3190",
             "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
@@ -365,22 +370,39 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     let persisted =
         RatingSet::load_from(&paths.rating_file).expect("the rating file is written");
     assert_eq!(persisted, ratings);
-    let played = persisted.get_or_default(TimeControl::Blitz3Plus2);
+    let played = persisted.get_category_or_default(RatingCategory::StandardBlitz);
     assert!(played.rating < 1500.0, "a lost game lowers the rating");
     // A fully expected loss — provisional 1500 against an engine limited
     // to the clamped 3190 — carries almost no Glicko-2 information, so
     // the raw deviation inches past the ceiling and the lichess-style
     // clamp pins it back at exactly 500.
     assert_eq!(played.deviation, 500.0);
-    for tc in [TimeControl::Blitz5Plus3, TimeControl::Rapid10Plus5] {
+    assert_eq!(
+        persisted.get_or_default(TimeControl::Blitz5Plus3),
+        played,
+        "both Blitz controls share the standard_blitz category"
+    );
+    for category in [
+        RatingCategory::StandardRapid,
+        RatingCategory::Chess960Blitz,
+        RatingCategory::Chess960Rapid,
+    ] {
         assert_eq!(
-            persisted.get_or_default(tc),
+            persisted.get_category_or_default(category),
             Glicko2::default(),
-            "the other controls stay untouched"
+            "{category:?} stays untouched"
         );
     }
     let rating_text = fs::read_to_string(&paths.rating_file).unwrap_or_default();
-    assert!(rating_text.contains("\"180+2\""), "the played control is keyed");
+    for key in [
+        "standard_blitz",
+        "standard_rapid",
+        "chess960_blitz",
+        "chess960_rapid",
+    ] {
+        assert!(rating_text.contains(&format!("\"{key}\"")), "{key} is persisted");
+    }
+    assert!(!rating_text.contains("\"180+2\""));
     assert!(!rating_text.contains("\"300+3\""));
     assert!(!rating_text.contains("\"600+5\""));
 
@@ -449,4 +471,296 @@ fn an_engine_without_strength_limiting_is_refused_without_side_effects() {
     assert!(!paths.games_dir.exists(), "no games dir may appear");
 
     quit(&engine);
+}
+
+#[test]
+fn selected_clock_controls_drive_the_clock_search_and_standard_pgn() {
+    let presets = [
+        (TimeControl::Blitz3Plus2, 180, 2),
+        (TimeControl::Blitz5Plus3, 300, 3),
+        (TimeControl::Rapid10Plus5, 600, 5),
+        (TimeControl::Rapid15Plus10, 900, 10),
+    ];
+
+    for (time_control, base_secs, increment_secs) in presets {
+        let dir = TempDir::new(&format!("clock-{}", time_control.label()));
+        let paths = dir.paths();
+        let log = dir.0.join("mock.log");
+        let command = format!("{MOCK_ENGINE} --moves e7e5 --log {}", log.display());
+        let engine = Arc::new(Mutex::new(
+            UciEngine::spawn(&command).expect("mock engine starts"),
+        ));
+        let mut session = start_session(
+            &engine,
+            time_control,
+            Color::White,
+            1500,
+            "Adrian",
+        )
+        .expect("mock supports strength limiting");
+
+        assert_eq!(
+            session.clock.remaining(Color::White),
+            Duration::from_secs(base_secs),
+            "{} starts with the selected base time",
+            time_control.label()
+        );
+        assert_eq!(
+            session.clock.remaining(Color::Black),
+            Duration::from_secs(base_secs),
+            "{} starts with the selected base time",
+            time_control.label()
+        );
+
+        player_plays(&mut session, Square::E2, Square::E4);
+        assert_eq!(
+            session.clock.remaining(Color::White),
+            Duration::from_secs(base_secs + increment_secs),
+            "{} adds its selected Fischer increment",
+            time_control.label()
+        );
+        assert_eq!(
+            session.clock.remaining(Color::Black),
+            Duration::from_secs(base_secs),
+            "{} leaves the opponent at base time",
+            time_control.label()
+        );
+
+        // The request worker only confirms that `go` was written; wait
+        // for the mock's reply so its asynchronously written log is stable.
+        await_engine_reply(&mut session);
+
+        let wire = fs::read_to_string(&log).expect("mock logged its commands");
+        let increment_ms = increment_secs * 1_000;
+        let expected_go = format!(
+            "go wtime {} btime {} winc {increment_ms} binc {increment_ms}",
+            (base_secs + increment_secs) * 1_000,
+            base_secs * 1_000,
+        );
+        let go_commands: Vec<&str> = wire
+            .lines()
+            .filter(|line| line.starts_with("go "))
+            .collect();
+        assert_eq!(
+            go_commands,
+            [expected_go.as_str()],
+            "{} sends the exact selected white/black times and increments to engine search",
+            time_control.label()
+        );
+
+        let report = finish_game(session, &mut RatingSet::default(), &paths);
+        assert_eq!(report.tc, time_control);
+        let (_, pgn) = sole_pgn(&paths);
+        assert!(
+            pgn.contains(&format!(
+                "[TimeControl \"{}\"]\n",
+                time_control.pgn_time_control()
+            )),
+            "{} is retained in standard-game PGN metadata",
+            time_control.label()
+        );
+        assert!(
+            pgn.contains(&format!("[GuzGanTC \"{}\"]\n", time_control.label())),
+            "{} label is retained in standard-game PGN metadata",
+            time_control.label()
+        );
+        assert!(!pgn.contains("[Variant \"Chess960\"]\n"));
+        quit(&engine);
+    }
+}
+
+#[test]
+fn selected_chess960_castling_start_survives_takeback_replay_and_pgn_save() {
+    // Arrange — a Chess960 position with a legal king-side castle, a
+    // deterministic black reply script, and the selected Rapid control.
+    let dir = TempDir::new("chess960-takeback-review-pgn");
+    let paths = dir.paths();
+    let log = dir.0.join("mock.log");
+    let engine = Arc::new(Mutex::new(
+        UciEngine::spawn(&format!(
+            "{MOCK_ENGINE} --moves e8e7,e8e7 --log {}",
+            log.display()
+        ))
+        .expect("mock engine starts"),
+    ));
+    let selected_start = GameState::from_fen(
+        "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
+        CastlingMode::Chess960,
+    )
+    .expect("selected Chess960 start parses");
+    let initial_fen = selected_start.initial_fen();
+    let mut session = start_session_with_game(
+        &engine,
+        TimeControl::Rapid15Plus10,
+        Color::White,
+        1500,
+        "Adrian",
+        selected_start,
+    )
+    .expect("mock supports Chess960 and strength limiting");
+    assert_eq!(session.game.castling_mode(), CastlingMode::Chess960);
+
+    // Act — play Chess960 castling and the engine reply, take back both
+    // plies, then replay them from the retained selected initial position.
+    player_plays(&mut session, Square::B1, Square::G1);
+    await_engine_reply(&mut session);
+    assert_eq!(session.game.uci_history(), ["b1g1", "e8e7"]);
+    assert_eq!(session.game.san_history(), ["O-O", "Ke7"]);
+
+    session.take_back();
+    assert!(session.game.uci_history().is_empty());
+    assert_eq!(session.game.initial_fen(), initial_fen);
+    assert_eq!(session.game.castling_mode(), CastlingMode::Chess960);
+
+    player_plays(&mut session, Square::B1, Square::G1);
+    await_engine_reply(&mut session);
+    assert_eq!(session.game.uci_history(), ["b1g1", "e8e7"]);
+    assert_eq!(session.game.position_at_ply(0).expect("start ply exists").0, *session.game.initial_position());
+    assert!(session.game.position_at_ply(3).is_none(), "review cannot advance past history");
+
+    // Assert — the Chess960 UCI option precedes ucinewgame, the castle is
+    // replayed in king-to-rook UCI, and save preserves variant/time metadata.
+    let wire = fs::read_to_string(&log).expect("mock logged its UCI traffic");
+    let enabled = wire
+        .find("setoption name UCI_Chess960 value true")
+        .expect("Chess960 mode is enabled");
+    let new_game = wire.find("ucinewgame").expect("new game was requested");
+    assert!(enabled < new_game, "variant option precedes ucinewgame");
+    assert!(wire.contains(&format!("position fen {initial_fen} moves b1g1")));
+
+    session.resign();
+    let report = finish_game(session, &mut RatingSet::default(), &paths);
+    assert_eq!(report.tc, TimeControl::Rapid15Plus10);
+    assert_eq!(report.rating_category, RatingCategory::Chess960Rapid);
+    let (_, pgn) = sole_pgn(&paths);
+    assert!(pgn.contains("[Variant \"Chess960\"]\n"));
+    assert!(pgn.contains("[SetUp \"1\"]\n"));
+    assert!(pgn.contains(&format!("[FEN \"{initial_fen}\"]\n")));
+    assert!(pgn.contains("[TimeControl \"900+10\"]\n"));
+    assert!(pgn.contains("[GuzGanTC \"15+10\"]\n"));
+    assert!(pgn.contains("1. O-O Ke7 0-1\n"));
+    quit(&engine);
+}
+
+#[test]
+fn completed_results_are_isolated_across_all_four_variant_speed_categories() {
+    // Arrange — all variant/speed combinations with their expected category.
+    let cases = [
+        (false, TimeControl::Blitz3Plus2, RatingCategory::StandardBlitz),
+        (false, TimeControl::Rapid10Plus5, RatingCategory::StandardRapid),
+        (true, TimeControl::Blitz5Plus3, RatingCategory::Chess960Blitz),
+        (true, TimeControl::Rapid15Plus10, RatingCategory::Chess960Rapid),
+    ];
+    let mut ratings = RatingSet::default();
+
+    // Act + Assert — each completed loss updates only its routed category,
+    // persists the selected clock metadata, and leaves its three peers intact.
+    for (is_chess960, tc, expected_category) in cases {
+        let dir = TempDir::new(&format!("rating-route-{}-{}", is_chess960, tc.label()));
+        let paths = dir.paths();
+        let engine = Arc::new(Mutex::new(
+            UciEngine::spawn(MOCK_ENGINE).expect("mock engine starts"),
+        ));
+        let game = if is_chess960 {
+            GameState::from_position(
+                chess960_from_scharnagl(518).expect("Scharnagl 518 is valid"),
+                CastlingMode::Chess960,
+            )
+        } else {
+            GameState::new()
+        };
+        let session = start_session_with_game(&engine, tc, Color::White, 1500, "Adrian", game)
+            .expect("mock supports the selected mode");
+        let before = ratings.clone();
+        let mut completed = session;
+        completed.resign();
+        let report = finish_game(completed, &mut ratings, &paths);
+
+        assert_eq!(report.rating_category, expected_category);
+        assert_ne!(
+            ratings.get_category_or_default(expected_category),
+            before.get_category_or_default(expected_category),
+            "{expected_category:?} receives the result"
+        );
+        for category in RatingCategory::ALL {
+            if category != expected_category {
+                assert_eq!(
+                    ratings.get_category_or_default(category),
+                    before.get_category_or_default(category),
+                    "{category:?} stays unchanged while routing {expected_category:?}"
+                );
+            }
+        }
+        let (_, pgn) = sole_pgn(&paths);
+        assert!(pgn.contains(&format!(
+            "[TimeControl \"{}\"]\n",
+            tc.pgn_time_control()
+        )));
+        assert!(pgn.contains(&format!("[GuzGanTC \"{}\"]\n", tc.label())));
+        assert_eq!(
+            pgn.contains("[Variant \"Chess960\"]\n"),
+            is_chess960,
+            "PGN variant matches the selected start"
+        );
+        quit(&engine);
+    }
+}
+
+#[test]
+fn new_game_actions_from_review_show_the_selected_start_before_setup() {
+    // Arrange — start in Review with an existing position and the usual
+    // setup selections, mirroring the state below the result popup.
+    let mut flow = Flow::new((1320, 3190));
+    flow.screen = Screen::Review(Box::new(ReviewState {
+        game: GameState::new(),
+        view_ply: 0,
+        orientation: Orientation::White,
+    }));
+    flow.overlay = Overlay::None;
+
+    // Act — Standard selection from Review.
+    flow.select_standard_start();
+
+    // Assert — Review is replaced by the standard Start preview and setup.
+    assert!(matches!(flow.screen, Screen::Start));
+    assert!(matches!(flow.overlay, Overlay::Setup));
+    assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Standard);
+
+    // Act — select Chess960 from a subsequent Review state.
+    flow.screen = Screen::Review(Box::new(ReviewState {
+        game: GameState::new(),
+        view_ply: 0,
+        orientation: Orientation::White,
+    }));
+    flow.select_chess960_start();
+
+    // Assert — each action leaves Review, opens the same setup, and selects
+    // a Chess960 start; both toolbar actions remain offered from Review.
+    assert!(matches!(flow.screen, Screen::Start));
+    assert!(matches!(flow.overlay, Overlay::Setup));
+    assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Chess960);
+    assert!(matches!(
+        app::toolbar_offers(&Screen::Review(Box::new(ReviewState {
+            game: GameState::new(),
+            view_ply: 0,
+            orientation: Orientation::White,
+        }))),
+        [ToolbarAction::NewGame, ToolbarAction::NewGameChess960, ..]
+    ));
+    assert!(app::action_available(
+        ToolbarAction::NewGame,
+        &Screen::Review(Box::new(ReviewState {
+            game: GameState::new(),
+            view_ply: 0,
+            orientation: Orientation::White,
+        }))
+    ));
+    assert!(app::action_available(
+        ToolbarAction::NewGameChess960,
+        &Screen::Review(Box::new(ReviewState {
+            game: GameState::new(),
+            view_ply: 0,
+            orientation: Orientation::White,
+        }))
+    ));
 }

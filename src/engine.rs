@@ -149,6 +149,8 @@ pub enum EngineError {
     /// The engine cannot limit its strength via `UCI_LimitStrength` +
     /// `UCI_Elo`; the game start is refused (no fallback limiting).
     StrengthLimitingUnsupported(String),
+    /// Chess960 requires a declared `UCI_Chess960` check option.
+    Chess960Unsupported(String),
 }
 
 impl fmt::Display for EngineError {
@@ -171,7 +173,9 @@ impl fmt::Display for EngineError {
                 "the engine did not answer `isready` within {READY_TIMEOUT:?} — \
                  it may have exited"
             ),
-            Self::StrengthLimitingUnsupported(message) => write!(f, "{message}"),
+            Self::StrengthLimitingUnsupported(message) | Self::Chess960Unsupported(message) => {
+                write!(f, "{message}")
+            }
         }
     }
 }
@@ -371,6 +375,31 @@ fn declared_limit_strength(options: &BTreeMap<String, OptionDecl>) -> Option<&Op
     (decl.option_type == OptionType::Check).then_some(decl)
 }
 
+/// Pure: the declared `UCI_Chess960`, but only if it is a `check`.
+fn declared_chess960(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDecl> {
+    let decl = declared_option(options, "UCI_Chess960")?;
+    (decl.option_type == OptionType::Check).then_some(decl)
+}
+
+/// Pure: the Chess960 setting for this game, if the engine declared it.
+fn variant_option_value(chess960: bool, option_declared: bool) -> Option<&'static str> {
+    option_declared.then_some(if chess960 { "true" } else { "false" })
+}
+
+/// Build a protocol position command. FEN starts are always explicit;
+/// standard starts retain the legacy `startpos` spelling.
+fn position_command(initial_fen: Option<&str>, uci_moves: &[&str]) -> String {
+    let start = initial_fen.map_or_else(
+        || "position startpos".to_owned(),
+        |fen| format!("position fen {fen}"),
+    );
+    if uci_moves.is_empty() {
+        start
+    } else {
+        format!("{start} moves {}", uci_moves.join(" "))
+    }
+}
+
 /// Pure: the declared `UCI_Elo`, but only if it is a `spin` with both
 /// bounds declared — anything else cannot be clamped against.
 fn declared_elo(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDecl> {
@@ -504,6 +533,11 @@ impl UciEngine {
         declared_elo_bounds(&self.options)
     }
 
+    /// The declared `UCI_Chess960` option, but only if it is a check.
+    pub fn chess960_option(&self) -> Option<&OptionDecl> {
+        declared_chess960(&self.options)
+    }
+
     /// Per-game setup: validate strength support, set the clamped
     /// `UCI_Elo` then `UCI_LimitStrength=true`, send
     /// `ucinewgame`, then pass an `isready` barrier. Configured options are
@@ -516,6 +550,19 @@ impl UciEngine {
     /// bounds — the game start is refused before anything is sent:
     /// GuzGan never falls back to another limiting method (user decision).
     pub fn start_new_game(&mut self, max_elo: i64) -> Result<(), EngineError> {
+        self.start_new_game_for_variant(max_elo, false)
+    }
+
+    /// Start a game in standard chess or Chess960 mode.
+    ///
+    /// Chess960 requires a declared `UCI_Chess960` check option. If the
+    /// option exists, its value is set before `ucinewgame`; engines without
+    /// it retain the standard-game sequence.
+    pub fn start_new_game_for_variant(
+        &mut self,
+        max_elo: i64,
+        chess960: bool,
+    ) -> Result<(), EngineError> {
         let (elo_min, elo_max) = match (self.limit_strength_option().is_some(), self.elo_bounds()) {
             (true, Some(bounds)) => bounds,
             _ => {
@@ -524,11 +571,19 @@ impl UciEngine {
                 ))
             }
         };
+        if chess960 && self.chess960_option().is_none() {
+            return Err(EngineError::Chess960Unsupported(
+                self.chess960_gap_message(),
+            ));
+        }
         self.send(&setoption_line(
             "UCI_Elo",
             &clamp_elo(max_elo, elo_min, elo_max).to_string(),
         ))?;
         self.send(&setoption_line("UCI_LimitStrength", "true"))?;
+        if let Some(value) = variant_option_value(chess960, self.chess960_option().is_some()) {
+            self.send(&setoption_line("UCI_Chess960", value))?;
+        }
         self.send("ucinewgame")?;
         self.wait_ready()
     }
@@ -562,11 +617,22 @@ impl UciEngine {
         winc_ms: u64,
         binc_ms: u64,
     ) -> Result<(), EngineError> {
-        let position = if uci_moves.is_empty() {
-            "position startpos".to_owned()
-        } else {
-            format!("position startpos moves {}", uci_moves.join(" "))
-        };
+        self.request_move_from_fen(None, uci_moves, wtime_ms, btime_ms, winc_ms, binc_ms)
+    }
+
+    /// Request a move from a standard start position or a supplied initial
+    /// FEN. Chess960 callers provide the retained GameState start FEN and
+    /// its already mode-aware UCI history.
+    pub fn request_move_from_fen(
+        &mut self,
+        initial_fen: Option<&str>,
+        uci_moves: &[&str],
+        wtime_ms: u64,
+        btime_ms: u64,
+        winc_ms: u64,
+        binc_ms: u64,
+    ) -> Result<(), EngineError> {
+        let position = position_command(initial_fen, uci_moves);
         self.send(&position)?;
         // Stamp before `go` leaves so a fast reply can never race the stamp.
         store_go_start(&self.go_started);
@@ -616,6 +682,15 @@ impl UciEngine {
              + UCI_Elo and refuses to start the game instead of falling back to \
              another method",
             missing = missing.join(" and ")
+        )
+    }
+
+    /// Human-readable explanation for engines that cannot play Chess960.
+    fn chess960_gap_message(&self) -> String {
+        let engine = self.name.as_deref().unwrap_or("the engine");
+        format!(
+            "{engine} does not support Chess960: its `uci` handshake did not declare \
+             `UCI_Chess960` as a check option"
         )
     }
 
@@ -1076,6 +1151,26 @@ mod tests {
     }
 
     #[test]
+    fn chess960_option_requires_a_check_and_resets_by_variant() {
+        let valid = parse_option_line("option name uci_chess960 type check default false")
+            .expect("declaration parses");
+        let mut options = BTreeMap::new();
+        options.insert(valid.name.clone(), valid);
+        assert_eq!(
+            declared_chess960(&options).map(|decl| decl.option_type),
+            Some(OptionType::Check)
+        );
+        assert_eq!(variant_option_value(true, true), Some("true"));
+        assert_eq!(variant_option_value(false, true), Some("false"));
+        assert_eq!(variant_option_value(true, false), None);
+
+        let wrong_type =
+            parse_option_line("option name UCI_Chess960 type string default false").unwrap();
+        options.insert(wrong_type.name.clone(), wrong_type);
+        assert_eq!(declared_chess960(&options), None);
+    }
+
+    #[test]
     fn lookup_is_case_insensitive_per_uci() {
         // Arrange — an engine that declared the option with odd casing.
         let decl =
@@ -1094,6 +1189,18 @@ mod tests {
     #[test]
     fn setoption_line_uses_the_wire_format() {
         assert_eq!(setoption_line("UCI_Elo", "2000"), "setoption name UCI_Elo value 2000");
+    }
+
+    #[test]
+    fn position_command_uses_fen_starts_and_preserves_standard_startpos() {
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        assert_eq!(position_command(None, &[]), "position startpos");
+        assert_eq!(position_command(None, &["e2e4"]), "position startpos moves e2e4");
+        assert_eq!(
+            position_command(Some(fen), &["b1g1", "e8e7"]),
+            format!("position fen {fen} moves b1g1 e8e7")
+        );
+        assert_eq!(position_command(Some(fen), &[]), format!("position fen {fen}"));
     }
 
     #[test]

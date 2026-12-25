@@ -18,7 +18,7 @@
 //! helpers — same inputs, same outputs, no I/O), while persistence is JSON
 //! through serde to an *injected* path ([`RatingSet::save_to`] /
 //! [`RatingSet::load_from`]); the app layer wires the real
-//! `~/.config/guzgan/rating.json` via the `config` module's XDG helpers.
+//! `~/.cache/guzgan/rating_categories.json` via the `config` module's XDG helpers.
 //! Values coming off disk are clamped back into the legal ranges, and
 //! unknown time-control keys are skipped, so a future or hand-edited file
 //! degrades gracefully instead of failing startup.
@@ -41,7 +41,7 @@ use std::path::Path;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 
-use crate::clock::TimeControl;
+use crate::clock::{SpeedGroup, TimeControl};
 
 // --- lichess constants (see the Glicko-2 reference) ---
 
@@ -299,45 +299,121 @@ fn clamp_volatility(volatility: f64) -> f64 {
     }
 }
 
-/// One Glicko-2 triple per supported time control, persisted as JSON keyed
-/// by the stable [`TimeControl::key`] strings ("180+2" / "300+3" / "600+5").
-///
-/// A control with no stored entry plays at the [`Glicko2`] default. The
-/// map is private so every read goes through [`RatingSet::get_or_default`],
-/// which cannot miss: an unplayed control yields (1500, 500, 0.09).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// The four independent rating pools, keyed exactly as persisted in JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RatingCategory {
+    /// Standard chess with a Blitz control.
+    StandardBlitz,
+    /// Standard chess with a Rapid control.
+    StandardRapid,
+    /// Chess960 with a Blitz control.
+    Chess960Blitz,
+    /// Chess960 with a Rapid control.
+    Chess960Rapid,
+}
+
+impl RatingCategory {
+    /// Stable category keys required by the persisted multi-category format.
+    pub const ALL: [RatingCategory; 4] = [
+        RatingCategory::StandardBlitz,
+        RatingCategory::StandardRapid,
+        RatingCategory::Chess960Blitz,
+        RatingCategory::Chess960Rapid,
+    ];
+
+    /// Exact persistence key.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            RatingCategory::StandardBlitz => "standard_blitz",
+            RatingCategory::StandardRapid => "standard_rapid",
+            RatingCategory::Chess960Blitz => "chess960_blitz",
+            RatingCategory::Chess960Rapid => "chess960_rapid",
+        }
+    }
+
+    /// Parse only the four supported category keys.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<RatingCategory> {
+        match key {
+            "standard_blitz" => Some(RatingCategory::StandardBlitz),
+            "standard_rapid" => Some(RatingCategory::StandardRapid),
+            "chess960_blitz" => Some(RatingCategory::Chess960Blitz),
+            "chess960_rapid" => Some(RatingCategory::Chess960Rapid),
+            _ => None,
+        }
+    }
+
+    /// The standard-chess category for a selected clock speed.
+    #[must_use]
+    pub const fn standard_for(tc: TimeControl) -> RatingCategory {
+        match tc.speed_group() {
+            SpeedGroup::Blitz => RatingCategory::StandardBlitz,
+            SpeedGroup::Rapid => RatingCategory::StandardRapid,
+        }
+    }
+}
+
+/// One Glicko-2 triple for each of the four independent categories. The
+/// private map ensures all categories are initialized even for partial files.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RatingSet {
-    ratings: BTreeMap<TimeControl, Glicko2>,
+    ratings: BTreeMap<RatingCategory, Glicko2>,
+}
+
+impl Default for RatingSet {
+    fn default() -> Self {
+        Self {
+            ratings: RatingCategory::ALL
+                .into_iter()
+                .map(|category| (category, Glicko2::default()))
+                .collect(),
+        }
+    }
 }
 
 impl RatingSet {
-    /// The rating for `tc`, or the default (1500, 500, 0.09) when the
-    /// control has no entry yet — a first game or a fresh install.
+    /// The rating for `tc`'s standard-chess speed group.
     #[must_use]
     pub fn get_or_default(&self, tc: TimeControl) -> Glicko2 {
-        self.ratings.get(&tc).copied().unwrap_or_default()
+        self.get_category_or_default(RatingCategory::standard_for(tc))
     }
 
-    /// Stores `rating` for `tc`. The caller passes an update result (or a
-    /// test value); entries saved through [`RatingSet::apply_result`] are
-    /// clamped by construction.
+    /// The rating for a category, defaulting defensively if a category is absent.
+    #[must_use]
+    pub fn get_category_or_default(&self, category: RatingCategory) -> Glicko2 {
+        self.ratings.get(&category).copied().unwrap_or_default()
+    }
+
+    /// Stores `rating` in `tc`'s standard-chess speed category.
     pub fn set(&mut self, tc: TimeControl, rating: Glicko2) {
-        self.ratings.insert(tc, rating);
+        self.set_category(RatingCategory::standard_for(tc), rating);
     }
 
-    /// Rates one finished game: looks up the player's current triple for
-    /// `tc` (defaulting on a first game), applies the pure
-    /// [`update_rating`], stores and returns the new triple. Games that
-    /// must not move the rating (abandoned ones) are simply never rated
-    /// through here.
+    /// Stores a value in exactly one category.
+    pub fn set_category(&mut self, category: RatingCategory, rating: Glicko2) {
+        self.ratings.insert(category, rating);
+    }
+
+    /// Rates a standard-chess game in its clock's speed category.
     pub fn apply_result(
         &mut self,
         tc: TimeControl,
         opponent: &Glicko2,
         score: Score,
     ) -> Glicko2 {
-        let updated = update_rating(&self.get_or_default(tc), opponent, score);
-        self.ratings.insert(tc, updated);
+        self.apply_category_result(RatingCategory::standard_for(tc), opponent, score)
+    }
+
+    /// Rates one result in exactly one independent category.
+    pub fn apply_category_result(
+        &mut self,
+        category: RatingCategory,
+        opponent: &Glicko2,
+        score: Score,
+    ) -> Glicko2 {
+        let updated = update_rating(&self.get_category_or_default(category), opponent, score);
+        self.ratings.insert(category, updated);
         updated
     }
 
@@ -364,25 +440,22 @@ impl RatingSet {
     }
 }
 
-/// The stable `TimeControl::key()` strings are the on-disk map keys, so the
-/// file stays human-meaningful and independent of Rust enum names.
+/// The exact category keys are on-disk map keys, independent of Rust enum names.
 impl Serialize for RatingSet {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
         let mut map = serializer.serialize_map(Some(self.ratings.len()))?;
-        for (tc, rating) in &self.ratings {
-            map.serialize_entry(tc.key(), rating)?;
+        for category in RatingCategory::ALL {
+            map.serialize_entry(category.key(), &self.get_category_or_default(category))?;
         }
         map.end()
     }
 }
 
-/// Loading accepts the three known keys and silently skips anything else
-/// (a future GuzGan or a hand-edited file): the closed [`TimeControl`] set
-/// governs what can be addressed, and a stale entry must not break
-/// startup. Every stored value is clamped back into the legal ranges so
+/// Loading accepts only the known category keys, skips unknown keys, and
+/// leaves absent categories at defaults. Stored triples are clamped so
 /// corrupted numbers cannot poison the math.
 impl<'de> Deserialize<'de> for RatingSet {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -390,10 +463,10 @@ impl<'de> Deserialize<'de> for RatingSet {
         D: serde::Deserializer<'de>,
     {
         let raw = BTreeMap::<String, Glicko2>::deserialize(deserializer)?;
-        let mut ratings = BTreeMap::new();
+        let mut ratings = RatingSet::default().ratings;
         for (key, entry) in raw {
-            if let Some(tc) = TimeControl::from_key(&key) {
-                ratings.insert(tc, clamped_entry(entry));
+            if let Some(category) = RatingCategory::from_key(&key) {
+                ratings.insert(category, clamped_entry(entry));
             }
         }
         Ok(RatingSet { ratings })
@@ -415,7 +488,7 @@ fn clamped_entry(entry: Glicko2) -> Glicko2 {
 /// messages are human-readable because they surface in the UI.
 #[derive(Debug)]
 pub enum RatingError {
-    /// Reading or writing rating.json failed (missing file, permissions).
+    /// Reading or writing the category rating file failed (missing file, permissions).
     Io(io::Error),
     /// The file is not valid JSON or does not match the expected shape; the
     /// string carries the parser's message.
@@ -500,7 +573,7 @@ mod tests {
 
         /// Path of the rating file inside this test directory.
         fn rating_file(&self) -> PathBuf {
-            self.0.join("rating.json")
+            self.0.join("rating_categories.json")
         }
     }
 
@@ -743,61 +816,145 @@ mod tests {
     }
 
     #[test]
-    fn set_persists_per_control_without_cross_talk() {
+    fn set_category_changes_only_the_selected_category() {
         // Arrange
         let mut set = RatingSet::default();
         let crafted = Glicko2 { rating: 1700.0, deviation: 300.0, volatility: 0.08 };
 
         // Act — one control gets a stored value.
-        set.set(TimeControl::Blitz5Plus3, crafted);
+        set.set_category(RatingCategory::Chess960Blitz, crafted);
 
         // Assert — it comes back unchanged; the other controls stay fresh.
-        assert_close(set.get_or_default(TimeControl::Blitz5Plus3), crafted);
-        assert_close(set.get_or_default(TimeControl::Blitz3Plus2), Glicko2::default());
-        assert_close(set.get_or_default(TimeControl::Rapid10Plus5), Glicko2::default());
+        assert_close(
+            set.get_category_or_default(RatingCategory::Chess960Blitz),
+            crafted,
+        );
+        for category in [
+            RatingCategory::StandardBlitz,
+            RatingCategory::StandardRapid,
+            RatingCategory::Chess960Rapid,
+        ] {
+            assert_close(set.get_category_or_default(category), Glicko2::default());
+        }
     }
 
     #[test]
-    fn apply_result_stores_the_pure_update_for_the_played_control_only() {
+    fn apply_category_result_stores_only_the_selected_category_update() {
         // Arrange — a fresh set; the engine plays at 1500.
         let mut set = RatingSet::default();
         let engine = Glicko2::engine_opponent(1500.0);
 
-        // Act — rate one win under 3+2, once through the set and once
-        // through the pure function directly.
-        let via_set = set.apply_result(TimeControl::Blitz3Plus2, &engine, Score::Win);
+        // Act — rate one Chess960 rapid win and compare to the pure function.
+        let via_set =
+            set.apply_category_result(RatingCategory::Chess960Rapid, &engine, Score::Win);
         let direct = update_rating(&Glicko2::default(), &engine, Score::Win);
 
         // Assert — the set composes get_or_default + update exactly, stores
-        // it for the played control, and leaves the others untouched.
+        // it for the played category, and leaves the others untouched.
         assert_close(via_set, direct);
-        assert_close(set.get_or_default(TimeControl::Blitz3Plus2), direct);
-        assert_close(set.get_or_default(TimeControl::Blitz5Plus3), Glicko2::default());
-        assert_close(set.get_or_default(TimeControl::Rapid10Plus5), Glicko2::default());
+        assert_close(
+            set.get_category_or_default(RatingCategory::Chess960Rapid),
+            direct,
+        );
+        for category in [
+            RatingCategory::StandardBlitz,
+            RatingCategory::StandardRapid,
+            RatingCategory::Chess960Blitz,
+        ] {
+            assert_close(set.get_category_or_default(category), Glicko2::default());
+        }
+    }
+
+    #[test]
+    fn exact_category_keys_are_independent_when_each_receives_a_result() {
+        // Arrange — each persisted category starts at a distinct value so a
+        // result routed to one cannot be confused with a shared rating pool.
+        let expected_keys = [
+            "standard_blitz",
+            "standard_rapid",
+            "chess960_blitz",
+            "chess960_rapid",
+        ];
+        let mut set = RatingSet::default();
+        for (index, category) in RatingCategory::ALL.into_iter().enumerate() {
+            set.set_category(
+                category,
+                Glicko2 {
+                    rating: 1400.0 + index as f64 * 50.0,
+                    deviation: 200.0 + index as f64 * 10.0,
+                    volatility: 0.08 + index as f64 * 0.001,
+                },
+            );
+        }
+
+        // Act + Assert — exact on-disk keys are stable; an obsolete clock key
+        // is not a fifth category.
+        let json = serde_json::to_value(&set).expect("ratings serialize");
+        let mut serialized_keys: Vec<_> = json
+            .as_object()
+            .expect("category state is a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        serialized_keys.sort_unstable();
+        let mut expected_keys = expected_keys.to_vec();
+        expected_keys.sort_unstable();
+        assert_eq!(serialized_keys, expected_keys);
+        assert_eq!(RatingCategory::from_key("180+2"), None);
+
+        // Act + Assert — every exact category can receive a result without
+        // changing any of the other three pools.
+        let opponent = Glicko2::engine_opponent(1800.0);
+        for category in RatingCategory::ALL {
+            let before = set.clone();
+            let after = set.apply_category_result(category, &opponent, Score::Win);
+
+            assert_ne!(after, before.get_category_or_default(category));
+            for other in RatingCategory::ALL {
+                if other == category {
+                    assert_close(set.get_category_or_default(other), after);
+                } else {
+                    assert_close(
+                        set.get_category_or_default(other),
+                        before.get_category_or_default(other),
+                    );
+                }
+            }
+        }
     }
 
     // ---- persistence (injected temp paths) ----
 
     #[test]
-    fn save_then_load_round_trips_identical_values() {
-        // Arrange — one distinct rated result per time control.
+    fn save_then_load_round_trips_all_four_categories() {
+        // Arrange — one distinct result per category.
         let dir = TempDir::new("round-trip");
         let path = dir.rating_file();
         let mut set = RatingSet::default();
-        set.apply_result(TimeControl::Blitz3Plus2, &Glicko2::engine_opponent(2000.0), Score::Win);
-        set.apply_result(TimeControl::Blitz5Plus3, &Glicko2::engine_opponent(2500.0), Score::Loss);
-        set.apply_result(TimeControl::Rapid10Plus5, &Glicko2::engine_opponent(1500.0), Score::Draw);
+        for (index, category) in RatingCategory::ALL.into_iter().enumerate() {
+            set.set_category(
+                category,
+                Glicko2 {
+                    rating: 1600.0 + index as f64 * 100.0,
+                    deviation: 200.0 + index as f64 * 10.0,
+                    volatility: 0.08 + index as f64 * 0.001,
+                },
+            );
+        }
 
         // Act — persist, then read the file back.
         set.save_to(&path).expect("save writes the file");
         let text = fs::read_to_string(&path).expect("file exists");
         let loaded = RatingSet::load_from(&path).expect("save output loads back");
 
-        // Assert — the stable per-control keys are on disk and every value
+        // Assert — the exact category keys are on disk and every value
         // survived the round trip unchanged.
-        for tc in TimeControl::ALL {
-            assert!(text.contains(tc.key()));
-            assert_close(loaded.get_or_default(tc), set.get_or_default(tc));
+        for category in RatingCategory::ALL {
+            assert!(text.contains(category.key()));
+            assert_close(
+                loaded.get_category_or_default(category),
+                set.get_category_or_default(category),
+            );
         }
     }
 
@@ -805,7 +962,7 @@ mod tests {
     fn save_creates_missing_parent_directories() {
         // Arrange — a path whose parents do not exist yet.
         let dir = TempDir::new("nested-parents");
-        let path = dir.0.join("deep").join("nested").join("rating.json");
+        let path = dir.0.join("deep").join("nested").join("rating_categories.json");
         let mut set = RatingSet::default();
         set.apply_result(TimeControl::Blitz3Plus2, &Glicko2::engine_opponent(1500.0), Score::Draw);
 
@@ -845,15 +1002,15 @@ mod tests {
     }
 
     #[test]
-    fn load_skips_unknown_time_control_keys() {
-        // Arrange — a file with one known key and one GuzGan does not offer.
+    fn load_skips_unknown_keys_and_defaults_categories_not_in_file() {
+        // Arrange — known and unknown keys, with other categories omitted.
         let dir = TempDir::new("unknown-key");
         let path = dir.rating_file();
         fs::write(
             &path,
             r#"{
-                "180+2": { "rating": 1741.5, "deviation": 396.6, "volatility": 0.09 },
-                "15+10": { "rating": 2000.0, "deviation": 100.0, "volatility": 0.09 }
+                "standard_blitz": { "rating": 1741.5, "deviation": 396.6, "volatility": 0.09 },
+                "20+10": { "rating": 2000.0, "deviation": 100.0, "volatility": 0.09 }
             }"#,
         )
         .expect("seed file");
@@ -863,11 +1020,21 @@ mod tests {
 
         // Assert — the known entry loads; everything else plays at the default.
         assert_close(
-            set.get_or_default(TimeControl::Blitz3Plus2),
+            set.get_category_or_default(RatingCategory::StandardBlitz),
             Glicko2 { rating: 1741.5, deviation: 396.6, volatility: 0.09 },
         );
-        assert_close(set.get_or_default(TimeControl::Blitz5Plus3), Glicko2::default());
-        assert_close(set.get_or_default(TimeControl::Rapid10Plus5), Glicko2::default());
+        assert_close(
+            set.get_category_or_default(RatingCategory::StandardRapid),
+            Glicko2::default(),
+        );
+        assert_close(
+            set.get_category_or_default(RatingCategory::Chess960Blitz),
+            Glicko2::default(),
+        );
+        assert_close(
+            set.get_category_or_default(RatingCategory::Chess960Rapid),
+            Glicko2::default(),
+        );
     }
 
     #[test]
@@ -880,8 +1047,8 @@ mod tests {
         fs::write(
             &path,
             r#"{
-                "300+3": { "rating": 99999.0, "deviation": -3.0, "volatility": 42.0 },
-                "600+5": { "rating": 2000.0, "deviation": 100.0, "volatility": -1.0 }
+                "chess960_blitz": { "rating": 99999.0, "deviation": -3.0, "volatility": 42.0 },
+                "standard_rapid": { "rating": 2000.0, "deviation": 100.0, "volatility": -1.0 }
             }"#,
         )
         .expect("seed file");
@@ -891,13 +1058,16 @@ mod tests {
 
         // Assert — every loaded entry satisfies the struct's invariants.
         assert_close(
-            set.get_or_default(TimeControl::Blitz5Plus3),
+            set.get_category_or_default(RatingCategory::Chess960Blitz),
             Glicko2 { rating: 4000.0, deviation: 45.0, volatility: 0.1 },
         );
         assert_close(
-            set.get_or_default(TimeControl::Rapid10Plus5),
+            set.get_category_or_default(RatingCategory::StandardRapid),
             Glicko2 { rating: 2000.0, deviation: 100.0, volatility: 0.09 },
         );
-        assert_close(set.get_or_default(TimeControl::Blitz3Plus2), Glicko2::default());
+        assert_close(
+            set.get_category_or_default(RatingCategory::StandardBlitz),
+            Glicko2::default(),
+        );
     }
 }

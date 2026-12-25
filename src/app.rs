@@ -19,8 +19,8 @@
 //!   loop ([`GameSession::on_player_move`],
 //!   [`GameSession::on_engine_event`], [`GameSession::on_tick`]) plus
 //!   the icon-row actions (flip/takeback/resign/draw).
-//! * **End of game** — [`finish_game`] applies the per-time-control
-//!   Glicko-2 update for completed results, persists the ratings,
+//! * **End of game** — [`finish_game`] routes each completed result to its
+//!   variant-and-speed Glicko-2 category, persists the ratings,
 //!   writes the PGN and builds the [`Report`]; a still-live session
 //!   reaching it (only via the exit path) is abandoned: `Result *`, no
 //!   rating change. The window runs this seam AT GAME END, before the
@@ -35,8 +35,8 @@
 //!   dismisses it into Review, where Prev/Next browse the just-played
 //!   game through the pure
 //!   [`position_at_ply`](crate::game::GameState::position_at_ply)
-//!   helper. Ratings are never displayed anywhere — they live in the
-//!   PGN headers and the rating file, exactly as before.
+//!   helper. The setup popup shows the selected mode's Blitz and Rapid
+//!   ratings; persisted category data also feeds PGN headers.
 //! * **GUI shell** — [`GuiApp`], the eframe [`App`](eframe::App) impl
 //!   wiring `logic()`/`ui()` to the flow, plus one small rendering
 //!   function per screen strip and popup.
@@ -75,18 +75,19 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use eframe::egui::{self, Color32, Frame, Image, RichText, Sense, StrokeKind, Stroke, Ui, Vec2};
-use shakmaty::{Chess, Color, Move, Role, Square};
+use shakmaty::{CastlingMode, Chess, Color, Move, Role, Square};
 
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{Clock, TimeControl};
+use crate::clock::{Clock, SpeedGroup, TimeControl};
 use crate::config::{self, Config, ConfigError};
 use crate::engine::{EngineError, EngineEvent, UciEngine};
 use crate::game::{
     DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError, WinReason,
+    chess960_from_scharnagl,
 };
-use crate::pgn::{self, PgnGame};
+use crate::pgn::{self, PgnGame, PgnVariant};
 use crate::pieces;
-use crate::rating::{Glicko2, RatingError, RatingSet, Score};
+use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet, Score};
 use crate::sound::SoundPlayer;
 use crate::style;
 
@@ -426,7 +427,7 @@ pub struct BootPaths {
     pub config_file: PathBuf,
     /// `cache_dir()/games/` — one PGN per finished game.
     pub games_dir: PathBuf,
-    /// `cache_dir()/rating.json` — per-time-control ratings.
+    /// `cache_dir()/rating_categories.json` — four independent rating categories.
     pub rating_file: PathBuf,
 }
 
@@ -515,7 +516,7 @@ pub fn resolve_boot_paths() -> Result<BootPaths, ConfigError> {
     Ok(BootPaths {
         config_file: config::config_path()?,
         games_dir: config::games_dir()?,
-        rating_file: config::rating_file()?,
+        rating_file: config::category_rating_file()?,
     })
 }
 
@@ -631,6 +632,17 @@ fn outcome_score(outcome: GameOutcome, player_color: Color) -> Option<Score> {
         });
     }
     matches!(outcome, GameOutcome::Draw { .. }).then_some(Score::Draw)
+}
+
+/// The rating pool for the exact game variant and selected clock speed.
+/// The selected `TimeControl` itself remains untouched for clock and PGN use.
+fn rating_category_for(game: &GameState, tc: TimeControl) -> RatingCategory {
+    match (game.castling_mode(), tc.speed_group()) {
+        (CastlingMode::Standard, SpeedGroup::Blitz) => RatingCategory::StandardBlitz,
+        (CastlingMode::Standard, SpeedGroup::Rapid) => RatingCategory::StandardRapid,
+        (CastlingMode::Chess960, SpeedGroup::Blitz) => RatingCategory::Chess960Blitz,
+        (CastlingMode::Chess960, SpeedGroup::Rapid) => RatingCategory::Chess960Rapid,
+    }
 }
 
 /// A fallen flag decides the game: the flagged side loses on time, or
@@ -757,6 +769,8 @@ fn result_symbol(kind: ResultKind) -> Image<'static> {
 pub enum ToolbarAction {
     /// New Game — opens the Setup popup (Start and Review only).
     NewGame,
+    /// Chess960 New Game — chooses a fresh starting position.
+    NewGameChess960,
     /// Flip Board (Playing only).
     Flip,
     /// Take back (Playing, the player's turn only).
@@ -776,6 +790,7 @@ impl ToolbarAction {
     pub fn tooltip(self) -> &'static str {
         match self {
             ToolbarAction::NewGame => "New Game",
+            ToolbarAction::NewGameChess960 => "New Chess960 Game",
             ToolbarAction::Flip => "Flip Board",
             ToolbarAction::TakeBack => "Take back",
             ToolbarAction::Resign => "Resign",
@@ -789,15 +804,17 @@ impl ToolbarAction {
 /// The actions the toolbar offers on a screen, in display order.
 pub fn toolbar_offers(screen: &Screen) -> &'static [ToolbarAction] {
     match screen {
-        Screen::Start => &[ToolbarAction::NewGame],
+        Screen::Start => &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960],
         Screen::Playing(_) => &[
             ToolbarAction::Flip,
             ToolbarAction::TakeBack,
             ToolbarAction::Resign,
             ToolbarAction::OfferDraw,
+            ToolbarAction::NewGameChess960,
         ],
         Screen::Review(_) => &[
             ToolbarAction::NewGame,
+            ToolbarAction::NewGameChess960,
             ToolbarAction::Prev,
             ToolbarAction::Next,
         ],
@@ -819,6 +836,7 @@ fn review_key_action(left_pressed: bool, right_pressed: bool) -> Option<ToolbarA
 pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
     match (action, screen) {
         (ToolbarAction::NewGame, Screen::Start | Screen::Review(_)) => true,
+        (ToolbarAction::NewGameChess960, Screen::Start | Screen::Review(_)) => true,
         (ToolbarAction::Flip, Screen::Playing(session)) => session.live(),
         (ToolbarAction::TakeBack, Screen::Playing(session)) => session.takeback_available(),
         (ToolbarAction::Resign, Screen::Playing(session)) => session.live(),
@@ -829,6 +847,18 @@ pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
     }
 }
 
+/// Whether one toolbar action is enabled with the current variant setting.
+/// The Chess960 control stays visible when disabled so its availability is
+/// discoverable, including during a live game.
+fn toolbar_action_enabled(
+    action: ToolbarAction,
+    screen: &Screen,
+    chess960_enabled: bool,
+) -> bool {
+    action_available(action, screen)
+        && (action != ToolbarAction::NewGameChess960 || chess960_enabled)
+}
+
 // ---------------------------------------------------------------------------
 // Screen + overlay state machine
 // ---------------------------------------------------------------------------
@@ -837,7 +867,7 @@ pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
 /// state in [`Flow`]; the data-carrying ones own everything a phase
 /// needs.
 pub enum Screen {
-    /// The initial position, view-only; the toolbar offers New Game.
+/// The selected initial position, view-only; the toolbar offers New Game.
     Start,
     /// A running game. Boxed — the session dwarfs the other variants and
     /// keeps the screen enum cheap to move.
@@ -905,7 +935,7 @@ fn result_presentation(popup: &ResultPopup) -> ResultPresentation {
 /// The Setup form state. No egui types — the transition logic is pure
 /// and headless-testable.
 pub struct SetupState {
-    /// Selected time control (exactly the three offered).
+    /// Selected time control (one of the four offered).
     pub tc: TimeControl,
     /// The side the human plays this game, chosen by clicking one of
     /// the two king images.
@@ -958,7 +988,7 @@ impl ReviewState {
     fn from_session(session: &GameSession) -> Self {
         let plies = session.game.uci_history().len();
         Self {
-            game: replayed_game(session.game.uci_history()),
+            game: replayed_game_from(&session.game),
             view_ply: plies,
             orientation: session.orientation,
         }
@@ -1013,6 +1043,8 @@ pub struct Flow {
     /// Setup-form state (persists across games; the selections stay for
     /// the next round).
     pub setup: SetupState,
+    /// Selected initial position used by both the Start preview and Play.
+    pub selected_start: GameState,
 }
 
 impl Flow {
@@ -1023,12 +1055,39 @@ impl Flow {
             screen: Screen::Start,
             overlay: Overlay::None,
             setup: SetupState::new(bounds),
+            selected_start: GameState::new(),
         }
     }
 
     /// The New Game icon: open the setup popup over the current screen
     /// (Start or Review — the toolbar never offers it mid-game).
+    #[cfg(test)]
     pub fn open_setup(&mut self) {
+        self.overlay = Overlay::Setup;
+    }
+
+    /// Select orthodox chess explicitly, returning from Review to its
+    /// starting-position preview before opening the setup form.
+    pub fn select_standard_start(&mut self) {
+        self.selected_start = GameState::new();
+        self.screen = Screen::Start;
+        self.overlay = Overlay::Setup;
+    }
+
+    /// Generate and select a fresh uniform Chess960 start position.
+    pub fn select_chess960_start(&mut self) {
+        self.select_chess960_start_with(|| rand::random_range(0..960));
+    }
+
+    /// Injectable generation seam keeps the state transition deterministic
+    /// in tests while production generates a new index on each activation.
+    fn select_chess960_start_with(&mut self, generate_index: impl FnOnce() -> usize) {
+        let index = generate_index();
+        let position = chess960_from_scharnagl(index)
+            .expect("the random Chess960 index is within 0..960");
+        self.selected_start =
+            GameState::from_position(position, CastlingMode::Chess960);
+        self.screen = Screen::Start;
         self.overlay = Overlay::Setup;
     }
 
@@ -1139,8 +1198,8 @@ impl GameSession {
         }
     }
 
-    /// Send `position startpos moves ...` + `go ...` for the engine's
-    /// reply on a worker thread and return immediately; the reply arrives
+    /// Send the game's mode-aware position command + `go ...` for the
+    /// engine's reply on a worker thread and return immediately; the reply arrives
     /// later as a [`EngineEvent::BestMove`]. This keeps pipe writes and
     /// mutex contention off the UI thread. The engine's own remaining
     /// time goes in its color's field, exactly as UCI requires.
@@ -1150,6 +1209,8 @@ impl GameSession {
         }
         self.ticked_since_request = Duration::ZERO;
         let moves = self.game.uci_history().to_vec();
+        let initial_fen = (self.game.castling_mode() == CastlingMode::Chess960)
+            .then(|| self.game.initial_fen());
         let increment_ms = self.clock.time_control().increment().as_millis() as u64;
         let wtime_ms = self.clock.remaining(Color::White).as_millis() as u64;
         let btime_ms = self.clock.remaining(Color::Black).as_millis() as u64;
@@ -1159,7 +1220,8 @@ impl GameSession {
             let move_refs: Vec<&str> = moves.iter().map(String::as_str).collect();
             let result = {
                 let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                engine.request_move(
+                engine.request_move_from_fen(
+                    initial_fen.as_deref(),
                     &move_refs,
                     wtime_ms,
                     btime_ms,
@@ -1400,21 +1462,20 @@ impl GameSession {
 /// Why the game ended and what it did to the rating — the result
 /// popup's data source, built by [`finish_game`].
 pub struct Report {
-    /// The control the game was played under. Not read by the GUI
-    /// (ratings are never displayed); the headless suites assert it.
+    /// The exact clock control the game was played under.
     #[allow(dead_code)] // read by the app/e2e test targets only
     pub tc: TimeControl,
+    /// The one rating category selected from this game's variant and speed.
+    #[allow(dead_code)] // read by app/e2e test targets
+    pub rating_category: RatingCategory,
     /// Result and termination of the finished game.
     pub outcome: GameOutcome,
     /// The side the human played (the headline speaks from their view).
     pub player_color: Color,
-    /// The player's rating triple for this control before the game. Not
-    /// read by the GUI (ratings are never displayed); the headless
-    /// suites assert the applied update through it.
+    /// The player's rating triple for this game's category before play.
     #[allow(dead_code)] // read by the app/e2e test targets only
     pub rating_before: Glicko2,
-    /// The player's rating triple after the game was rated. Same story
-    /// as [`Self::rating_before`].
+    /// The player's rating triple after the game was rated.
     #[allow(dead_code)] // read by the app/e2e test targets only
     pub rating_after: Glicko2,
     /// Human-readable persistence failures (rating save, PGN write) —
@@ -1439,6 +1500,7 @@ pub struct Report {
 /// waits inside), so the forwarder's poll slices cannot steal its reply.
 /// When the player chose Black, the engine is asked for its opening move
 /// right away.
+#[cfg(test)]
 pub fn start_session(
     engine: &Arc<Mutex<UciEngine>>,
     tc: TimeControl,
@@ -1446,15 +1508,39 @@ pub fn start_session(
     max_elo: i64,
     player_name: &str,
 ) -> Result<GameSession, EngineError> {
+    start_session_with_game(
+        engine,
+        tc,
+        player_color,
+        max_elo,
+        player_name,
+        GameState::new(),
+    )
+}
+
+/// Start a session from the chosen initial game state. This is the
+/// headless/API seam for mode-specific starts; the GUI may provide the
+/// selected Chess960 preview without coupling variant selection to UI code.
+pub fn start_session_with_game(
+    engine: &Arc<Mutex<UciEngine>>,
+    tc: TimeControl,
+    player_color: Color,
+    max_elo: i64,
+    player_name: &str,
+    game: GameState,
+) -> Result<GameSession, EngineError> {
     let (effective_elo, engine_name) = {
         let mut guard = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let effective = clamp_elo(max_elo, effective_elo_bounds(guard.elo_bounds()));
-        guard.start_new_game(effective)?;
+        guard.start_new_game_for_variant(
+            effective,
+            game.castling_mode() == CastlingMode::Chess960,
+        )?;
         (effective, engine_display_name(guard.engine_name()))
     };
     let (request_result_sender, request_results) = mpsc::channel();
     let mut session = GameSession {
-        game: GameState::new(),
+        game,
         clock: Clock::new(tc),
         player_color,
         max_elo: effective_elo,
@@ -1484,6 +1570,7 @@ pub fn start_session(
 /// `ucinewgame` would stall the click). The result lands in the returned channel,
 /// and the cloned [`egui::Context`] gets a repaint request alongside so
 /// an idle event loop picks it up immediately.
+#[cfg(test)]
 pub fn begin_start(
     engine: Arc<Mutex<UciEngine>>,
     tc: TimeControl,
@@ -1492,9 +1579,33 @@ pub fn begin_start(
     player_name: String,
     ctx: egui::Context,
 ) -> Receiver<Result<GameSession, EngineError>> {
+    begin_start_with_game(
+        engine,
+        tc,
+        player_color,
+        max_elo,
+        player_name,
+        GameState::new(),
+        ctx,
+    )
+}
+
+/// Fire-and-forget [`start_session_with_game`] for a selected initial
+/// position. Kept separate from toolbar handling so mode selection is
+/// supplied as state rather than GUI-specific engine logic.
+pub fn begin_start_with_game(
+    engine: Arc<Mutex<UciEngine>>,
+    tc: TimeControl,
+    player_color: Color,
+    max_elo: i64,
+    player_name: String,
+    game: GameState,
+    ctx: egui::Context,
+) -> Receiver<Result<GameSession, EngineError>> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let result = start_session(&engine, tc, player_color, max_elo, &player_name);
+        let result =
+            start_session_with_game(&engine, tc, player_color, max_elo, &player_name, game);
         let _ = sender.send(result);
         ctx.request_repaint();
     });
@@ -1506,6 +1617,7 @@ pub fn begin_start(
 /// history the game itself recorded (every stored move was legality-
 /// checked when played) — the same contract as
 /// [`GameState::take_back`](crate::game::GameState::take_back)'s rebuild.
+#[cfg(test)]
 fn replayed_game(uci_history: &[String]) -> GameState {
     let mut game = GameState::new();
     for uci in uci_history {
@@ -1515,8 +1627,22 @@ fn replayed_game(uci_history: &[String]) -> GameState {
     game
 }
 
-/// Finalize a finished game (or a mid-game abort): apply the per-TC
-/// Glicko-2 rating for completed results, persist the ratings, write
+/// Replay a recorded game from its retained initial position and castling
+/// mode, preserving Chess960 semantics for review and replay.
+fn replayed_game_from(source: &GameState) -> GameState {
+    let mut game = GameState::from_position(
+        source.initial_position().clone(),
+        source.castling_mode(),
+    );
+    for uci in source.uci_history() {
+        game.apply_uci(uci)
+            .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e}"));
+    }
+    game
+}
+
+/// Finalize a finished game (or a mid-game abort): route completed results
+/// to the game's variant-and-speed Glicko-2 category, persist ratings, write
 /// the PGN, and build the result popup's [`Report`]. A session that
 /// never reached a result is abandoned: PGN `Result *`, `Termination
 /// "abandoned"`, no rating change. Persistence failures never lose the
@@ -1528,7 +1654,8 @@ pub fn finish_game(session: GameSession, ratings: &mut RatingSet, paths: &BootPa
     // A still-live session only reaches here through the exit path.
     let outcome = session.outcome.unwrap_or(GameOutcome::Abandoned);
     let tc = session.clock.time_control();
-    let rating_before = ratings.get_or_default(tc);
+    let category = rating_category_for(&session.game, tc);
+    let rating_before = ratings.get_category_or_default(category);
 
     let mut notes = Vec::new();
     let rating_after = match outcome_score(outcome, session.player_color) {
@@ -1538,8 +1665,8 @@ pub fn finish_game(session: GameSession, ratings: &mut RatingSet, paths: &BootPa
         Some(score) => {
             // `as f64`: the Elo was clamped into [1320, 3190] at start,
             // so the cast is exact for every legal value.
-            let after = ratings.apply_result(
-                tc,
+            let after = ratings.apply_category_result(
+                category,
                 &Glicko2::engine_opponent(session.max_elo as f64),
                 score,
             );
@@ -1559,6 +1686,7 @@ pub fn finish_game(session: GameSession, ratings: &mut RatingSet, paths: &BootPa
 
     Report {
         tc,
+        rating_category: category,
         outcome,
         player_color: session.player_color,
         rating_before,
@@ -1600,6 +1728,12 @@ fn build_pgn(
         white_elo,
         black_elo,
         time_control: tc,
+        variant: match session.game.castling_mode() {
+            CastlingMode::Standard => PgnVariant::Standard,
+            CastlingMode::Chess960 => PgnVariant::Chess960 {
+                initial_fen: session.game.initial_fen(),
+            },
+        },
         outcome,
         san_moves: session.game.san_history().to_vec(),
     }
@@ -1624,8 +1758,8 @@ pub struct GuiApp {
     sound: SoundPlayer,
     /// XDG locations for the game flow's saves.
     paths: BootPaths,
-    /// Per-time-control ratings, applied at game end by
-    /// [`finish_game`] — never displayed anywhere.
+    /// Per-variant speed-group ratings, shown in the setup popup and
+    /// updated at game end by [`finish_game`].
     ratings: RatingSet,
     /// The screen/overlay/setup state machine.
     flow: Flow,
@@ -1699,12 +1833,13 @@ impl GuiApp {
     /// is applied in `logic`. Until then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
-        self.start = Some(begin_start(
+        self.start = Some(begin_start_with_game(
             Arc::clone(&self.engine),
             self.flow.setup.tc,
             self.flow.setup.player_color,
             self.flow.setup.max_elo,
             self.config.player_name.clone(),
+            self.flow.selected_start.clone(),
             ctx,
         ));
     }
@@ -1721,7 +1856,8 @@ impl GuiApp {
     /// their own screen, so the arms are guarded rather than matched).
     fn apply_toolbar(&mut self, action: ToolbarAction) {
         match action {
-            ToolbarAction::NewGame => self.flow.open_setup(),
+            ToolbarAction::NewGame => self.flow.select_standard_start(),
+            ToolbarAction::NewGameChess960 => self.flow.select_chess960_start(),
             ToolbarAction::Flip => {
                 if let Some(session) = self.playing_session_mut() {
                     session.flip();
@@ -1918,7 +2054,12 @@ impl eframe::App for GuiApp {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    toolbar = toolbar_row_ui(ui, &self.flow.screen, layout_scale);
+                    toolbar = toolbar_row_ui(
+                        ui,
+                        &self.flow.screen,
+                        layout_scale,
+                        self.config.chess960,
+                    );
                     if let Screen::Playing(session) = &self.flow.screen {
                         let clock_group_width = 2.0 * clock_tile_size(layout_scale).x
                             + clock_gap(layout_scale)
@@ -1932,6 +2073,13 @@ impl eframe::App for GuiApp {
                     }
                 });
             });
+
+        // Apply toolbar transitions before painting the board. In
+        // particular, choosing a new game from Review paints the selected
+        // Start preview under the setup popup in this same frame.
+        if let Some(action) = toolbar {
+            self.apply_toolbar(action);
+        }
 
         // Reserve a small bottom-right hit target outside the board, so
         // the grip never competes with the board's bottom-right square.
@@ -1953,7 +2101,7 @@ impl eframe::App for GuiApp {
                     Screen::Start => {
                         board::show_position_with_max_square(
                             ui,
-                            &Chess::default(),
+                            self.flow.selected_start.position(),
                             None,
                             Orientation::White,
                             max_square,
@@ -1983,11 +2131,8 @@ impl eframe::App for GuiApp {
                 }
             });
 
-        // Apply the toolbar click and a completed board move (the
-        // closures above have ended; these are fresh borrows).
-        if let Some(action) = toolbar {
-            self.apply_toolbar(action);
-        }
+        // Apply a completed board move (the closures above have ended;
+        // these are fresh borrows).
         if !matches!(board_action, BoardAction::None)
             && let Some(session) = self.playing_session_mut()
         {
@@ -2060,7 +2205,11 @@ impl eframe::App for GuiApp {
         // while one is open.
         let mut popup = PopupClick::None;
         match &self.flow.overlay {
-            Overlay::Setup => popup = setup_popup_ui(ui, &mut self.flow.setup),
+            Overlay::Setup => {
+                let ratings =
+                    setup_rating_rows(&self.ratings, self.flow.selected_start.castling_mode());
+                popup = setup_popup_ui(ui, &mut self.flow.setup, ratings);
+            }
             Overlay::Result(data) => {
                 if result_popup_ui(ui, data) {
                     popup = PopupClick::Ok;
@@ -2612,7 +2761,12 @@ fn titlebar_ui(
 /// per [`action_available`] — the registry SVGs as the button faces
 /// (they carry their own tactile tile art, so the button itself stays
 /// transparent), a tooltip per icon.
-fn toolbar_row_ui(ui: &mut Ui, screen: &Screen, scale: f32) -> Option<ToolbarAction> {
+fn toolbar_row_ui(
+    ui: &mut Ui,
+    screen: &Screen,
+    scale: f32,
+    chess960_enabled: bool,
+) -> Option<ToolbarAction> {
     let mut clicked = None;
     for action in toolbar_offers(screen) {
         let tooltip = action.tooltip();
@@ -2620,7 +2774,7 @@ fn toolbar_row_ui(ui: &mut Ui, screen: &Screen, scale: f32) -> Option<ToolbarAct
             .fit_to_exact_size(Vec2::splat(style::icon_button_size(scale)))
             .sense(Sense::click())
             .alt_text(tooltip);
-        let enabled = action_available(*action, screen);
+        let enabled = toolbar_action_enabled(*action, screen, chess960_enabled);
         let response = ui.add_enabled(enabled, widget).on_hover_text(tooltip);
         style::paint_pressed_overlay(ui, &response, (7.0 * scale).round() as u8);
         if response.clicked() {
@@ -2634,6 +2788,7 @@ fn toolbar_row_ui(ui: &mut Ui, screen: &Screen, scale: f32) -> Option<ToolbarAct
 fn icon_image(action: ToolbarAction) -> Image<'static> {
     match action {
         ToolbarAction::NewGame => pieces::icon_new(),
+        ToolbarAction::NewGameChess960 => pieces::icon_chess960(),
         ToolbarAction::Flip => pieces::icon_flip(),
         ToolbarAction::TakeBack => pieces::icon_takeback(),
         ToolbarAction::Resign => pieces::icon_resign(),
@@ -2705,7 +2860,11 @@ fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color, scale: f32) {
 /// board — the time controls as tactile toggle buttons, the color choice
 /// as the two king images, the max-rating slider; a refusal keeps the
 /// popup open with the engine's message.
-fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
+fn setup_popup_ui(
+    ui: &mut Ui,
+    setup: &mut SetupState,
+    ratings: [(&'static str, i64); 2],
+) -> PopupClick {
     let mut click = PopupClick::None;
     egui::Modal::new(egui::Id::unique("guzgan-setup"))
         .frame(style::popup_frame())
@@ -2736,6 +2895,9 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
                     }
                 }
             });
+            ui.add_space(POPUP_GAP);
+
+            setup_rating_summary_ui(ui, ratings);
             ui.add_space(POPUP_GAP);
 
             centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |ui| {
@@ -2798,6 +2960,50 @@ fn setup_popup_ui(ui: &mut Ui, setup: &mut SetupState) -> PopupClick {
             });
         });
     click
+}
+
+/// The two rating values for the active start variant, rounded for the
+/// compact New Game summary. No rating from the inactive variant escapes.
+fn setup_rating_rows(
+    ratings: &RatingSet,
+    mode: CastlingMode,
+) -> [(&'static str, i64); 2] {
+    let (blitz, rapid) = match mode {
+        CastlingMode::Standard => (
+            RatingCategory::StandardBlitz,
+            RatingCategory::StandardRapid,
+        ),
+        CastlingMode::Chess960 => (
+            RatingCategory::Chess960Blitz,
+            RatingCategory::Chess960Rapid,
+        ),
+    };
+    [
+        (
+            "Blitz",
+            ratings
+                .get_category_or_default(blitz)
+                .rating
+                .round() as i64,
+        ),
+        (
+            "Rapid",
+            ratings
+                .get_category_or_default(rapid)
+                .rating
+                .round() as i64,
+        ),
+    ]
+}
+
+/// Render exactly one Blitz and one Rapid rating in the setup popup.
+fn setup_rating_summary_ui(ui: &mut Ui, ratings: [(&'static str, i64); 2]) {
+    let item_spacing = ui.spacing().item_spacing.x;
+    centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |row| {
+        for (speed, rating) in ratings {
+            row.label(format!("{speed}: {rating}"));
+        }
+    });
 }
 
 /// Match the rating slider rail to the toolbar without recoloring other
@@ -3879,7 +4085,7 @@ mod tests {
             BootPaths {
                 config_file: self.0.join("config.toml"),
                 games_dir: self.0.join("games"),
-                rating_file: self.0.join("rating.json"),
+                rating_file: self.0.join("rating_categories.json"),
             }
         }
     }
@@ -4083,6 +4289,123 @@ mod tests {
         }
         assert_eq!(found.len(), 1, "exactly one PGN per finished game");
         fs::read_to_string(&found[0]).expect("the PGN is readable")
+    }
+
+    #[test]
+    fn rating_category_mapping_covers_both_variants_and_all_time_controls() {
+        let standard = GameState::new();
+        let chess960 = GameState::from_position(
+            chess960_from_scharnagl(518).expect("index 518 is valid"),
+            CastlingMode::Chess960,
+        );
+        let cases = [
+            (&standard, TimeControl::Blitz3Plus2, RatingCategory::StandardBlitz),
+            (&standard, TimeControl::Blitz5Plus3, RatingCategory::StandardBlitz),
+            (&standard, TimeControl::Rapid10Plus5, RatingCategory::StandardRapid),
+            (&standard, TimeControl::Rapid15Plus10, RatingCategory::StandardRapid),
+            (&chess960, TimeControl::Blitz3Plus2, RatingCategory::Chess960Blitz),
+            (&chess960, TimeControl::Blitz5Plus3, RatingCategory::Chess960Blitz),
+            (&chess960, TimeControl::Rapid10Plus5, RatingCategory::Chess960Rapid),
+            (&chess960, TimeControl::Rapid15Plus10, RatingCategory::Chess960Rapid),
+        ];
+
+        for (game, tc, expected) in cases {
+            assert_eq!(rating_category_for(game, tc), expected, "{game:?} {tc:?}");
+        }
+    }
+
+    #[test]
+    fn finished_games_update_only_the_variant_and_speed_rating_category() {
+        let cases = [
+            (
+                GameState::new(),
+                TimeControl::Blitz3Plus2,
+                RatingCategory::StandardBlitz,
+            ),
+            (
+                GameState::new(),
+                TimeControl::Rapid15Plus10,
+                RatingCategory::StandardRapid,
+            ),
+            (
+                GameState::from_position(
+                    chess960_from_scharnagl(518).expect("index 518 is valid"),
+                    CastlingMode::Chess960,
+                ),
+                TimeControl::Blitz5Plus3,
+                RatingCategory::Chess960Blitz,
+            ),
+            (
+                GameState::from_position(
+                    chess960_from_scharnagl(518).expect("index 518 is valid"),
+                    CastlingMode::Chess960,
+                ),
+                TimeControl::Rapid10Plus5,
+                RatingCategory::Chess960Rapid,
+            ),
+        ];
+
+        for (index, (game, tc, expected_category)) in cases.into_iter().enumerate() {
+            let dir = TempDir::new(&format!("category-route-{index}"));
+            let mut ratings = RatingSet::default();
+            for (category_index, category) in RatingCategory::ALL.into_iter().enumerate() {
+                ratings.set_category(
+                    category,
+                    Glicko2 {
+                        rating: 1400.0 + category_index as f64 * 50.0,
+                        ..Glicko2::default()
+                    },
+                );
+            }
+            let before = ratings.clone();
+            let engine = mock_engine("");
+            let mut session =
+                start_session_with_game(&engine, tc, Color::White, 1500, "Adrian", game)
+                    .expect("mock supports both game variants");
+            session.resign();
+
+            let report = finish_game(session, &mut ratings, &dir.paths());
+
+            assert_eq!(report.tc, tc, "PGN keeps the selected actual control");
+            assert_eq!(report.rating_category, expected_category);
+            assert_eq!(
+                report.rating_before,
+                before.get_category_or_default(expected_category)
+            );
+            assert_ne!(
+                report.rating_after,
+                report.rating_before,
+                "the completed loss updates its category"
+            );
+            for category in RatingCategory::ALL {
+                if category == expected_category {
+                    assert_eq!(
+                        ratings.get_category_or_default(category),
+                        report.rating_after,
+                        "the selected result is applied once to {category:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        ratings.get_category_or_default(category),
+                        before.get_category_or_default(category),
+                        "a game must not update unrelated category {category:?}"
+                    );
+                }
+            }
+
+            let pgn = sole_pgn(&dir);
+            assert!(pgn.contains(&format!(
+                "[TimeControl \"{}\"]\n",
+                tc.pgn_time_control()
+            )));
+            if expected_category == RatingCategory::Chess960Blitz
+                || expected_category == RatingCategory::Chess960Rapid
+            {
+                assert!(pgn.contains("[Variant \"Chess960\"]\n"));
+            } else {
+                assert!(!pgn.contains("[Variant "));
+            }
+        }
     }
 
     /// A UCI history as the game stores it, for replay-based review
@@ -4536,9 +4859,23 @@ mod tests {
         assert_eq!(flow.setup.player_color, Color::White);
         assert_eq!(flow.setup.max_elo, 2000);
         assert!(flow.setup.error.is_none());
-        // The toolbar offers exactly New Game, actionable.
-        assert_eq!(toolbar_offers(&flow.screen), &[ToolbarAction::NewGame]);
+        // Both new-game variants are offered; the Chess960 action is
+        // actionable by default.
+        assert_eq!(
+            toolbar_offers(&flow.screen),
+            &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
+        );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
+        assert!(toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            true
+        ));
+        assert!(!toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            false
+        ));
     }
 
     #[test]
@@ -4558,6 +4895,192 @@ mod tests {
         // dismiss the result popup (only OK may).
         flow.cancel_setup();
         assert!(matches!(flow.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn standard_selection_resets_a_chess960_start_and_opens_start_preview() {
+        let mut flow = Flow::new((1320, 3190));
+
+        flow.select_chess960_start_with(|| 0);
+        assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Chess960);
+        assert_ne!(flow.selected_start.position(), &Chess::default());
+
+        flow.select_standard_start();
+
+        assert!(matches!(flow.screen, Screen::Start));
+        assert!(matches!(flow.overlay, Overlay::Setup));
+        assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Standard);
+        assert_eq!(flow.selected_start.position(), &Chess::default());
+        assert_eq!(flow.selected_start.initial_position(), &Chess::default());
+    }
+
+    #[test]
+    fn repeated_chess960_selection_generates_and_stores_a_fresh_start() {
+        let mut flow = Flow::new((1320, 3190));
+        let mut indexes = [0, 959].into_iter();
+
+        flow.select_chess960_start_with(|| indexes.next().expect("first activation"));
+        let first = flow.selected_start.initial_position().clone();
+        let start_game_copy = flow.selected_start.clone();
+
+        flow.select_chess960_start_with(|| indexes.next().expect("second activation"));
+
+        assert_ne!(flow.selected_start.initial_position(), &first);
+        assert_eq!(start_game_copy.initial_position(), &first);
+        assert_eq!(start_game_copy.castling_mode(), CastlingMode::Chess960);
+        assert!(indexes.next().is_none(), "each activation consumes a new index");
+        assert!(matches!(flow.screen, Screen::Start));
+        assert!(matches!(flow.overlay, Overlay::Setup));
+    }
+
+    #[test]
+    fn both_start_selections_leave_review_for_the_chosen_start_preview() {
+        let mut flow = Flow::new((1320, 3190));
+        let review = || {
+            Screen::Review(Box::new(ReviewState {
+                game: replayed_game(&[]),
+                view_ply: 0,
+                orientation: Orientation::White,
+            }))
+        };
+
+        flow.screen = review();
+        flow.select_chess960_start_with(|| 518);
+        assert!(matches!(flow.screen, Screen::Start));
+        assert!(matches!(flow.overlay, Overlay::Setup));
+        assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(flow.selected_start.position(), &Chess::default());
+
+        flow.screen = review();
+        flow.select_standard_start();
+        assert!(matches!(flow.screen, Screen::Start));
+        assert!(matches!(flow.overlay, Overlay::Setup));
+        assert_eq!(flow.selected_start.castling_mode(), CastlingMode::Standard);
+        assert_eq!(flow.selected_start.position(), &Chess::default());
+    }
+
+    #[test]
+    fn setup_time_control_is_retained_when_switching_start_variants() {
+        let mut flow = Flow::new((1320, 3190));
+
+        for tc in TimeControl::ALL {
+            flow.setup.tc = tc;
+            flow.select_chess960_start_with(|| 518);
+            assert_eq!(flow.setup.tc, tc, "Chess960 must retain {tc:?}");
+
+            flow.select_standard_start();
+            assert_eq!(flow.setup.tc, tc, "Standard must retain {tc:?}");
+        }
+    }
+
+    #[test]
+    fn setup_ratings_switch_with_the_selected_variant_without_cross_mode_values() {
+        let mut ratings = RatingSet::default();
+        ratings.set_category(
+            RatingCategory::StandardBlitz,
+            Glicko2 {
+                rating: 1712.6,
+                ..Glicko2::default()
+            },
+        );
+        ratings.set_category(
+            RatingCategory::StandardRapid,
+            Glicko2 {
+                rating: 1623.4,
+                ..Glicko2::default()
+            },
+        );
+        ratings.set_category(
+            RatingCategory::Chess960Blitz,
+            Glicko2 {
+                rating: 2841.6,
+                ..Glicko2::default()
+            },
+        );
+        ratings.set_category(
+            RatingCategory::Chess960Rapid,
+            Glicko2 {
+                rating: 2732.4,
+                ..Glicko2::default()
+            },
+        );
+        let mut flow = Flow::new((1320, 3190));
+
+        let standard_rows = setup_rating_rows(&ratings, flow.selected_start.castling_mode());
+        assert_eq!(standard_rows, [("Blitz", 1713), ("Rapid", 1623)]);
+        let render_labels = |rows| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                setup_rating_summary_ui(ui, rows);
+            });
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            output.textures_delta.clear();
+            labels
+        };
+        assert_eq!(
+            render_labels(standard_rows),
+            ["Blitz: 1713", "Rapid: 1623"],
+            "the Standard setup popup renders only its rounded Blitz/Rapid ratings"
+        );
+
+        flow.select_chess960_start_with(|| 518);
+        let chess960_rows = setup_rating_rows(&ratings, flow.selected_start.castling_mode());
+        assert_eq!(chess960_rows, [("Blitz", 2842), ("Rapid", 2732)]);
+        assert_eq!(
+            render_labels(chess960_rows),
+            ["Blitz: 2842", "Rapid: 2732"],
+            "the Chess960 setup popup renders only its rounded Blitz/Rapid ratings"
+        );
+
+        flow.select_standard_start();
+        assert_eq!(
+            setup_rating_rows(&ratings, flow.selected_start.castling_mode()),
+            [("Blitz", 1713), ("Rapid", 1623)],
+            "returning to Standard must not expose Chess960 rating values"
+        );
+    }
+
+    #[test]
+    fn selected_controls_reach_standard_and_chess960_game_clocks() {
+        let starts = [
+            (GameState::new(), TimeControl::Blitz5Plus3, CastlingMode::Standard),
+            (
+                GameState::from_position(
+                    chess960_from_scharnagl(518).expect("index 518 is valid"),
+                    CastlingMode::Chess960,
+                ),
+                TimeControl::Rapid15Plus10,
+                CastlingMode::Chess960,
+            ),
+        ];
+
+        for (game, tc, mode) in starts {
+            let engine = mock_engine("");
+            let session = start_session_with_game(
+                &engine,
+                tc,
+                Color::White,
+                1500,
+                "Adrian",
+                game,
+            )
+            .expect("the mock starts both variants");
+
+            assert_eq!(session.game.castling_mode(), mode);
+            assert_eq!(session.clock.time_control(), tc);
+            engine
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .quit()
+                .expect("mock exits cleanly");
+        }
     }
 
     #[test]
@@ -4726,14 +5249,68 @@ mod tests {
     }
 
     #[test]
+    fn chess960_review_replays_from_the_selected_initial_position() {
+        // Arrange — play a Chess960 castle and one mock-engine reply from
+        // a non-standard start position.
+        let engine = mock_engine("--moves e8e7");
+        let initial = GameState::from_fen(
+            "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("the selected Chess960 start is valid");
+        let initial_fen = initial.initial_fen();
+        let mut session = start_session_with_game(
+            &engine,
+            TimeControl::Blitz3Plus2,
+            Color::White,
+            1500,
+            "Adrian",
+            initial,
+        )
+        .expect("mock supports Chess960");
+        player_plays(&mut session, Square::B1, Square::G1);
+        await_engine_reply(&mut session);
+
+        // Act — use the same review snapshot constructor as game-end flow.
+        let review = ReviewState::from_session(&session);
+
+        // Assert — the review retains the selected Chess960 start and can
+        // navigate back to it without changing variant/castling rights.
+        assert_eq!(review.game.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(review.game.initial_fen(), initial_fen);
+        assert_eq!(review.plies(), 2);
+        let (start_position, _) = review.game.position_at_ply(0).expect("review start exists");
+        assert_eq!(start_position, *session.game.initial_position());
+        engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .quit()
+            .expect("mock exits cleanly");
+    }
+
+    #[test]
     fn the_toolbar_offers_and_enables_exactly_the_actions_of_each_state() {
         // Arrange — the flow plus a scoring mock for the playing states.
         let engine = mock_engine("--score-cp 0 --moves e7e5");
         let mut flow = Flow::new((1320, 3190));
 
-        // Start: [New Game], actionable; nothing else even offered.
-        assert_eq!(toolbar_offers(&flow.screen), &[ToolbarAction::NewGame]);
+        // Start: both new-game choices are present and enabled unless
+        // the variant is disabled in config.
+        assert_eq!(
+            toolbar_offers(&flow.screen),
+            &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
+        );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
+        assert!(toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            true
+        ));
+        assert!(!toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            false
+        ));
         for action in [
             ToolbarAction::Flip,
             ToolbarAction::TakeBack,
@@ -4745,8 +5322,9 @@ mod tests {
             assert!(!action_available(action, &flow.screen), "{action:?} on Start");
         }
 
-        // Playing: the four in-game icons; takeback waits for the
-        // player's turn, the draw offer for the engine's evaluation.
+        // Playing: the in-game icons plus a visible, disabled Chess960
+        // selector; takeback waits for the player's turn, the draw offer
+        // for the engine's evaluation.
         let session = mock_session(&engine, Color::White, TimeControl::Blitz3Plus2);
         flow.screen = Screen::Playing(Box::new(session));
         assert_eq!(
@@ -4756,8 +5334,18 @@ mod tests {
                 ToolbarAction::TakeBack,
                 ToolbarAction::Resign,
                 ToolbarAction::OfferDraw,
+                ToolbarAction::NewGameChess960,
             ]
         );
+        assert!(!action_available(
+            ToolbarAction::NewGameChess960,
+            &flow.screen
+        ));
+        assert!(!toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            true
+        ));
         assert!(action_available(ToolbarAction::Flip, &flow.screen));
         assert!(action_available(ToolbarAction::Resign, &flow.screen));
         assert!(
@@ -4800,11 +5388,17 @@ mod tests {
             toolbar_offers(&flow.screen),
             &[
                 ToolbarAction::NewGame,
+                ToolbarAction::NewGameChess960,
                 ToolbarAction::Prev,
                 ToolbarAction::Next,
             ]
         );
         assert!(action_available(ToolbarAction::NewGame, &flow.screen));
+        assert!(toolbar_action_enabled(
+            ToolbarAction::NewGameChess960,
+            &flow.screen,
+            true
+        ));
         assert!(action_available(ToolbarAction::Prev, &flow.screen), "at the final ply");
         assert!(!action_available(ToolbarAction::Next, &flow.screen), "at the final ply");
         if let Screen::Review(review) = &mut flow.screen {
@@ -5860,12 +6454,18 @@ mod tests {
         // Assert — the documented default config was written and parsed.
         assert_eq!(data.config, config::default_config());
         assert!(paths.config_file.is_file());
-        // No rated games yet: every control sits at the provisional
-        // default.
+        // No rated games yet: each independent category sits at the
+        // provisional default.
         for tc in TimeControl::ALL {
             let rating = data.ratings.get_or_default(tc);
             assert_eq!(rating, Glicko2::default());
             assert!(rating.is_provisional());
+        }
+        for category in crate::rating::RatingCategory::ALL {
+            assert_eq!(
+                data.ratings.get_category_or_default(category),
+                Glicko2::default()
+            );
         }
         // A second run loads the very same state from disk.
         let again = boot_load(&paths).expect("second run loads");
@@ -5876,7 +6476,7 @@ mod tests {
     #[test]
     fn boot_load_reads_an_existing_rating_file() {
         // Arrange — first run creates the files; then a played rating
-        // lands in rating.json exactly as the game flow will save it.
+        // lands in the new category file exactly as the game flow saves it.
         let dir = TempDir::new("boot-ratings");
         let paths = dir.paths();
         let first = boot_load(&paths).expect("first run");
@@ -5891,6 +6491,41 @@ mod tests {
         // Assert — the played rating survives the boot round trip.
         assert_eq!(data.ratings, ratings);
         assert_eq!(data.ratings.get_or_default(TimeControl::Blitz3Plus2).rating, 1600.0);
+    }
+
+    #[test]
+    fn boot_initializes_new_categories_without_reading_or_changing_legacy_rating_backup() {
+        let dir = TempDir::new("legacy-rating-backup");
+        let paths = dir.paths();
+        let legacy_path = dir.0.join("rating.json");
+        let legacy_bytes = br#"{
+            "180+2": { "rating": 2789.0, "deviation": 45.0, "volatility": 0.09 },
+            "600+5": { "rating": 3210.0, "deviation": 70.0, "volatility": 0.08 }
+        }"#;
+        fs::write(&legacy_path, legacy_bytes).expect("seed legacy backup");
+
+        let data = boot_load(&paths).expect("new-category startup ignores legacy state");
+
+        for category in crate::rating::RatingCategory::ALL {
+            assert_eq!(
+                data.ratings.get_category_or_default(category),
+                Glicko2::default(),
+                "{category:?} must start at the Glicko-2 default"
+            );
+        }
+        assert_eq!(
+            fs::read(&legacy_path).expect("legacy backup remains available"),
+            legacy_bytes,
+            "legacy rating.json must remain byte-for-byte unchanged"
+        );
+        assert_eq!(
+            paths.rating_file.file_name().and_then(|name| name.to_str()),
+            Some("rating_categories.json")
+        );
+        assert!(
+            !paths.rating_file.exists(),
+            "missing category state is initialized in memory, not from legacy data"
+        );
     }
 
     #[test]

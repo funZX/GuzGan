@@ -8,15 +8,17 @@
 //!
 //! Header set (exact, from the session design): Event "GuzGan rated
 //! game", Site "GuzGan", Date + Time (UTC of the game start), Round "-",
-//! White / Black, Result, TimeControl ("180+2" / "300+3" / "600+5" via
+//! White / Black, Result, TimeControl ("180+2" / "300+3" / "600+5" / "900+10" via
 //! [`crate::clock::TimeControl::pgn_time_control`]), WhiteElo / BlackElo
 //! (rounded ints; the player's side carries the player's rating for the
 //! time control, the engine's side the selected max rating), Termination
 //! ("normal" / "time forfeit" / "resignation" / "abandoned") and the
-//! custom GuzGanTC tag ("3+2" / "5+3" / "10+5" via
+//! custom GuzGanTC tag ("3+2" / "5+3" / "10+5" / "15+10" via
 //! [`crate::clock::TimeControl::label`]). Result and Termination both
 //! derive from the single [`crate::game::GameOutcome`], so the header
 //! Result and the movetext's closing result token can never disagree.
+//! Chess960 games additionally carry the PGN `Variant`, `SetUp` and
+//! starting `FEN` tags; standard games keep the original header bytes.
 //!
 //! Movetext: numbered SAN pairs wrapped at ≤ 80 columns with the result
 //! token appended at the end. The SAN strings arrive fully rendered by
@@ -89,6 +91,9 @@ pub struct PgnGame {
     /// The control the game was played under — drives the `TimeControl`
     /// and `GuzGanTC` headers.
     pub time_control: TimeControl,
+    /// Chess variant and, when needed, the initial position for PGN setup
+    /// tags. Standard games intentionally omit these tags for compatibility.
+    pub variant: PgnVariant,
     /// How the game ended — the single source of the `Result` header, the
     /// `Termination` header and the movetext's closing result token, so
     /// all three can never disagree.
@@ -98,11 +103,20 @@ pub struct PgnGame {
     pub san_moves: Vec<String>,
 }
 
+/// Variant metadata needed to reconstruct a game's starting position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PgnVariant {
+    /// Ordinary chess begins at the implicit standard start position.
+    Standard,
+    /// Chess960 requires its initial position as well as a variant marker.
+    Chess960 { initial_fen: String },
+}
+
 impl PgnGame {
-    /// The complete PGN document: thirteen tag lines, a blank line, then
-    /// the wrapped movetext ending in the result token, with a trailing
-    /// newline. Deterministic — the same record always renders to the
-    /// same bytes.
+    /// The complete PGN document: standard tags (and Chess960 setup tags),
+    /// a blank line, then wrapped movetext ending in the result token with
+    /// a trailing newline. Deterministic — the same record always renders
+    /// to the same bytes.
     #[must_use]
     pub fn to_pgn(&self) -> String {
         format!("{}\n\n{}\n", self.header_block(self.started_secs()), self.movetext())
@@ -118,10 +132,10 @@ impl PgnGame {
             .unwrap_or(0)
     }
 
-    /// The thirteen header lines, joined by newlines (no trailing
-    /// newline) — exactly the set and order fixed by the session design.
+    /// The standard headers in their existing order, followed by any
+    /// variant-specific setup tags.
     fn header_block(&self, secs: u64) -> String {
-        let tags = [
+        let mut tags = vec![
             ("Event", EVENT_VALUE.to_owned()),
             ("Site", SITE_VALUE.to_owned()),
             ("Date", pgn_date(secs)),
@@ -136,6 +150,13 @@ impl PgnGame {
             ("Termination", self.outcome.termination_str().to_owned()),
             ("GuzGanTC", self.time_control.label().to_owned()),
         ];
+        if let PgnVariant::Chess960 { initial_fen } = &self.variant {
+            tags.extend([
+                ("Variant", "Chess960".to_owned()),
+                ("SetUp", "1".to_owned()),
+                ("FEN", initial_fen.clone()),
+            ]);
+        }
         tags.iter()
             .map(|(key, value)| tag_line(key, value))
             .collect::<Vec<_>>()
@@ -432,6 +453,7 @@ mod tests {
             white_elo: 1512.6,
             black_elo: 1600.0,
             time_control: TimeControl::Blitz3Plus2,
+            variant: PgnVariant::Standard,
             outcome: GameOutcome::Win {
                 winner: Color::White,
                 reason: WinReason::Mate,
@@ -480,29 +502,60 @@ mod tests {
     }
 
     #[test]
-    fn time_control_headers_map_every_offered_control() {
-        // Arrange — the closed TC set with its two header spellings.
+    fn chess960_game_includes_variant_setup_and_initial_fen_headers() {
+        let mut game = sample_game();
+        let initial_fen = "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1";
+        game.variant = PgnVariant::Chess960 {
+            initial_fen: initial_fen.to_owned(),
+        };
+
+        let text = game.to_pgn();
+        let variant = "[Variant \"Chess960\"]\n";
+        let setup = "[SetUp \"1\"]\n";
+        let fen = format!("[FEN \"{initial_fen}\"]\n");
+
+        assert!(text.contains(variant));
+        assert!(text.contains(setup));
+        assert!(text.contains(&fen));
+        assert!(text.find(variant).unwrap() < text.find(setup).unwrap());
+        assert!(text.find(setup).unwrap() < text.find(&fen).unwrap());
+        assert!(text.ends_with("\n\n1. e4 e5 2. Nf3 1-0\n"));
+    }
+
+    #[test]
+    fn time_control_headers_map_every_preset_for_standard_and_chess960() {
+        // Arrange — the closed preset set and both PGN variant forms.
         let cases = [
             (TimeControl::Blitz3Plus2, "180+2", "3+2"),
             (TimeControl::Blitz5Plus3, "300+3", "5+3"),
             (TimeControl::Rapid10Plus5, "600+5", "10+5"),
+            (TimeControl::Rapid15Plus10, "900+10", "15+10"),
+        ];
+        let variants = [
+            PgnVariant::Standard,
+            PgnVariant::Chess960 {
+                initial_fen: "rkrbbqnn/pppppppp/8/8/8/8/PPPPPPPP/RKRBBQNN w ACac - 0 1".to_owned(),
+            },
         ];
 
-        for (tc, pgn_value, label) in cases {
-            // Act
-            let mut game = sample_game();
-            game.time_control = tc;
-            let text = game.to_pgn();
+        for variant in variants {
+            for (tc, pgn_value, label) in cases {
+                // Act
+                let mut game = sample_game();
+                game.time_control = tc;
+                game.variant = variant.clone();
+                let text = game.to_pgn();
 
-            // Assert — the PGN seconds form and the GuzGanTC label form.
-            assert!(
-                text.contains(&format!("[TimeControl \"{pgn_value}\"]\n")),
-                "{tc:?} must map TimeControl to {pgn_value}"
-            );
-            assert!(
-                text.contains(&format!("[GuzGanTC \"{label}\"]\n")),
-                "{tc:?} must map GuzGanTC to {label}"
-            );
+                // Assert — actual base+increment and label survive either variant.
+                assert!(
+                    text.contains(&format!("[TimeControl \"{pgn_value}\"]\n")),
+                    "{variant:?} {tc:?} must map TimeControl to {pgn_value}"
+                );
+                assert!(
+                    text.contains(&format!("[GuzGanTC \"{label}\"]\n")),
+                    "{variant:?} {tc:?} must map GuzGanTC to {label}"
+                );
+            }
         }
     }
 

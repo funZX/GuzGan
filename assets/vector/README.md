@@ -1,6 +1,6 @@
 # Vector assets — derivation notes
 
-All 40 `.svg` files in this directory are **derived from the user-authored sheet SVGs in
+All 41 `.svg` files in this directory are **derived from the user-authored sheet SVGs in
 `design/`** by pure viewBox cropping:
 
 ```bash
@@ -9,26 +9,26 @@ python3 tools/split_sheets.py            # writes this directory (assets/vector)
 
 ## Method: viewBox cropping (no geometry rewriting)
 
-`tools/split_sheets.py` keeps each sheet's **entire document** — defs, gradients, shared
-silhouette groups, `<use>` placements — and only rewrites the root `<svg>` tag so the
-`viewBox` covers exactly one 256x256 cell. SVG clips to the viewBox, so every other cell
-simply does not render; the visible cell renders **exactly as authored** (soft gradients,
-plinth bases, piece-card frames, the check glow's radial gradient, the board's pattern and
-feTurbulence stone texture all survive because the whole source document travels with each
-slice). The rewritten root also carries the correct SVG namespace, so sheets with a
-typo'd/missing namespace declaration still embed cleanly.
+`tools/split_sheets.py` keeps each non-icon sheet's **entire document** — defs, gradients,
+shared silhouette groups, `<use>` placements — and rewrites the root `<svg>` tag so the
+`viewBox` covers exactly one 256x256 cell. Icon crops instead contain only the shared defs
+and selected cell group, so sibling icons are not copied into each file. No geometry is
+moved; each visible cell renders **exactly as authored**. The rewritten root carries the
+correct SVG namespace, so sheets with a typo'd/missing namespace declaration still embed
+cleanly. The slicer also leaves an existing icon crop byte-for-byte unchanged when that
+cell's group and shared defs have not changed.
 
 The cells were verified against the sheets' own `<use>` placements and comments; the full
 cell maps live in the script's docstring.
 
-## Asset map (the embedded 40-file registry)
+## Asset map (the embedded 41-file registry)
 
 | Files | Source sheet | Cell map |
 |---|---|---|
 | `piece_{w,b}{k,q,r,b,n,p}.svg` (12) | `design/pieces.svg` (1536x512) | 6 cols x 2 rows, cell 256: cols K,Q,R,B,N,P; row 0 = white, row 1 = black |
 | `highlight_{dot,capture,check,lastmove}.svg` (4) | `design/highlights.svg` (1024x256) | 4 cols: legal-move dot, capture wedges, check glow, thin upward-pointing last-move arrow |
 | `icon_{flip,takeback,resign,draw}.svg` (4) | `design/icons.svg` (1024x512) | row 0: Flip Board, Takeback, Resign, Offer Draw |
-| `icon_{new,prev,next}.svg` (3) | `design/icons.svg` (1024x512) | row 1 cols 0-2: New Game, Previous Move, Next Move |
+| `icon_{new,prev,next,chess960}.svg` (4) | `design/icons.svg` (1024x512) | row 1 cols 0-3: New Game, Previous Move, Next Move, Chess960 |
 | `result_timeout_win.svg` | `design/result.svg` (1024x512) | win on time, col 0 row 0 (x=0, y=0) |
 | `result_timeout.svg` | `design/result.svg` (1024x512) | timeout loss, col 1 row 0 (x=256, y=0) |
 | `result_stalemate.svg` | `design/result.svg` (1024x512) | stalemate scales, col 2 row 0 (x=512, y=0) |
@@ -47,7 +47,7 @@ and re-verify visibility, together with the pattern/texture visibility of the bo
 
 ## Embedding
 
-All 40 SVGs are embedded into the GuzGan binary at compile time (`include_bytes!` from
+All 41 SVGs are embedded into the GuzGan binary at compile time (`include_bytes!` from
 `src/pieces.rs`) and rendered through egui_extras' SVG loader (resvg), which re-rasterizes
 at display size — crisp at any window size. No runtime reads of `assets/` or `design/`.
 

@@ -17,6 +17,8 @@
 //!   replays the script from the start.
 //! - `--no-limit-strength` — omit the `UCI_LimitStrength` + `UCI_Elo`
 //!   declarations; GuzGan must refuse to start games in this mode.
+//! - `--no-chess960` — omit the `UCI_Chess960` declaration; standard games
+//!   remain supported, but GuzGan must refuse Chess960 games.
 //! - `--score-cp N` — eval scripting: every `go` emits a final
 //!   `info depth 1 score cp N` line immediately before `bestmove` (the
 //!   standing evaluation the GUI parses for draw-offer judgment).
@@ -44,6 +46,7 @@ const DEFAULT_MOVES: &[&str] = &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"]
 struct MockConfig {
     moves: Vec<String>,
     declare_strength: bool,
+    declare_chess960: bool,
     /// Eval scripting: a cp score announced right before every reply.
     score_cp: Option<i32>,
     /// Eval scripting: a mate score announced right before every reply.
@@ -126,6 +129,9 @@ fn reply_handshake(out: &mut impl Write, config: &MockConfig) -> io::Result<()> 
         send(out, "option name UCI_LimitStrength type check default false")?;
         send(out, "option name UCI_Elo type spin default 1500 min 1320 max 3190")?;
     }
+    if config.declare_chess960 {
+        send(out, "option name UCI_Chess960 type check default false")?;
+    }
     send(out, "uciok")
 }
 
@@ -141,6 +147,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<MockConfig, String> 
     let mut config = MockConfig {
         moves: DEFAULT_MOVES.iter().map(|m| (*m).to_owned()).collect(),
         declare_strength: true,
+        declare_chess960: true,
         score_cp: None,
         score_mate: None,
         log_path: None,
@@ -149,6 +156,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<MockConfig, String> 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-limit-strength" => config.declare_strength = false,
+            "--no-chess960" => config.declare_chess960 = false,
             "--moves" => {
                 let list = args
                     .next()

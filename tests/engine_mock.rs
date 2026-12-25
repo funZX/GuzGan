@@ -21,6 +21,8 @@
 mod config;
 #[path = "../src/engine.rs"]
 mod engine;
+#[path = "../src/game.rs"]
+mod game;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +32,8 @@ use std::time::{Duration, Instant};
 
 use config::EngineOption;
 use engine::{EngineError, EngineEvent, OptionType, UciEngine};
+use game::GameState;
+use shakmaty::CastlingMode;
 
 /// Absolute path of the mock binary, provided by cargo for this package.
 const MOCK_ENGINE: &str = env!("CARGO_BIN_EXE_mock_engine");
@@ -136,6 +140,11 @@ fn handshake_collects_name_options_and_elo_bounds() {
     assert_eq!(engine.elo_bounds(), Some((1320, 3190)));
     let elo = engine.elo_option().expect("UCI_Elo is a bounded spin");
     assert_eq!(elo.default.as_deref(), Some("1500"));
+    let chess960 = engine
+        .chess960_option()
+        .expect("UCI_Chess960 is declared as a check");
+    assert_eq!(chess960.option_type, OptionType::Check);
+    assert_eq!(chess960.default.as_deref(), Some("false"));
     engine.quit().expect("mock exits cleanly on quit");
 }
 
@@ -188,10 +197,12 @@ fn config_options_are_initialized_once_before_each_strength_limited_game() {
             "isready",
             "setoption name UCI_Elo value 3190",
             "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
             "setoption name UCI_Elo value 2000",
             "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
@@ -210,7 +221,7 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
     let mut engine = spawn_mock(&log.arg());
     // Act — 1000 sits below the mock's declared UCI_Elo min of 1320.
     engine.start_new_game(1000).expect("strength limiting is supported");
-    // Assert — no config options, so only the two strength lines appear.
+    // Assert — no config options; the variant option is reset to standard.
     let received = log.read();
     let sent: Vec<&str> = received.lines().collect();
     assert_eq!(
@@ -220,6 +231,7 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
             "isready",
             "setoption name UCI_Elo value 1320",
             "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value false",
             "ucinewgame",
             "isready",
         ]
@@ -245,6 +257,139 @@ fn start_new_game_refuses_when_strength_limiting_is_undeclared() {
     // …and it fails fast: the only command after handshake is the
     // initialization readiness barrier; no game command was sent.
     assert_eq!(log.read(), "uci\nisready\n");
+}
+
+#[test]
+fn chess960_start_requires_a_declared_check_option() {
+    let log = TempLog::new("chess960-unsupported");
+    let mut engine = spawn_mock(&format!("--no-chess960 {}", log.arg()));
+
+    let error = engine
+        .start_new_game_for_variant(1500, true)
+        .expect_err("the mock omits UCI_Chess960");
+    assert!(matches!(error, EngineError::Chess960Unsupported(_)));
+    assert!(
+        error.to_string().contains("UCI_Chess960"),
+        "unsupported error names the required option: {error}"
+    );
+    assert_eq!(
+        log.read(),
+        "uci\nisready\n",
+        "unsupported Chess960 is refused before game-start commands"
+    );
+}
+
+#[test]
+fn variant_game_start_and_castling_history_use_mode_correct_uci() {
+    // Arrange — construct castling histories from real positions so their
+    // UCI encodings are produced by each game's castling mode.
+    let log = TempLog::new("chess960-wire");
+    let mut engine = spawn_mock(&format!("--moves e2e4 {}", log.arg()));
+    let mut chess960 = GameState::from_fen(
+        "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
+        CastlingMode::Chess960,
+    )
+    .expect("Chess960 castling FEN is valid");
+    chess960
+        .apply_uci("b1g1")
+        .expect("Chess960 castle uses king-to-rook UCI");
+    let chess960_fen = chess960.initial_fen();
+    let chess960_moves: Vec<&str> = chess960.uci_history().iter().map(String::as_str).collect();
+
+    // Act — start Chess960, pass its retained FEN and history through the
+    // bridge, then start standard mode and pass its corresponding history.
+    engine
+        .start_new_game_for_variant(1500, true)
+        .expect("declared Chess960 option enables the variant");
+    engine
+        .request_move_from_fen(
+            Some(&chess960_fen),
+            &chess960_moves,
+            300_000,
+            295_000,
+            2_000,
+            3_000,
+        )
+        .expect("Chess960 FEN and castling history are sent");
+    assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
+
+    let mut standard = GameState::from_fen(
+        "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+        CastlingMode::Standard,
+    )
+    .expect("standard castling FEN is valid");
+    standard
+        .apply_uci("e1g1")
+        .expect("standard castle uses king-destination UCI");
+    let standard_fen = standard.initial_fen();
+    let standard_moves: Vec<&str> = standard.uci_history().iter().map(String::as_str).collect();
+    engine
+        .start_new_game_for_variant(1500, false)
+        .expect("the declared option can be reset for standard chess");
+    engine
+        .request_move_from_fen(
+            Some(&standard_fen),
+            &standard_moves,
+            300_000,
+            295_000,
+            2_000,
+            3_000,
+        )
+        .expect("standard FEN and castling history are sent");
+    assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
+
+    // Assert — the option is set before each ucinewgame, with false
+    // explicitly restoring standard mode; both exact FENs and mode-correct
+    // castling tokens reach the mock through the UCI bridge.
+    let received = log.read();
+    let sent: Vec<&str> = received.lines().collect();
+    assert_eq!(
+        sent,
+        [
+            "uci",
+            "isready",
+            "setoption name UCI_Elo value 1500",
+            "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value true",
+            "ucinewgame",
+            "isready",
+            "position fen 4k3/8/8/8/8/8/8/RK4R1 w KQ - 0 1 moves b1g1",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000",
+            "setoption name UCI_Elo value 1500",
+            "setoption name UCI_LimitStrength value true",
+            "setoption name UCI_Chess960 value false",
+            "ucinewgame",
+            "isready",
+            "position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1g1",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000",
+        ]
+    );
+}
+
+#[test]
+fn standard_game_without_chess960_option_remains_supported() {
+    // Arrange — the mock omits the optional variant declaration.
+    let log = TempLog::new("standard-no-chess960");
+    let mut engine = spawn_mock(&format!("--no-chess960 {}", log.arg()));
+
+    // Act — standard mode does not require the Chess960 option.
+    engine
+        .start_new_game_for_variant(1500, false)
+        .expect("standard game works with an engine that omits UCI_Chess960");
+
+    // Assert — no undeclared option is sent and the legacy start sequence
+    // remains intact.
+    assert_eq!(
+        log.read(),
+        concat!(
+            "uci\n",
+            "isready\n",
+            "setoption name UCI_Elo value 1500\n",
+            "setoption name UCI_LimitStrength value true\n",
+            "ucinewgame\n",
+            "isready\n",
+        )
+    );
 }
 
 #[test]
@@ -289,6 +434,35 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
         EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "0000"),
         other => panic!("expected BestMove, got {other:?}"),
     }
+}
+
+#[test]
+fn request_move_serializes_an_initial_fen_and_mode_aware_history() {
+    let log = TempLog::new("fen-position");
+    let mut engine = spawn_mock(&log.arg());
+    engine.start_new_game(1500).expect("standard mock supports strength limiting");
+    let fen = "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1";
+
+    engine
+        .request_move_from_fen(
+            Some(fen),
+            &["b1g1", "e8e7"],
+            300_000,
+            295_000,
+            2_000,
+            3_000,
+        )
+        .expect("FEN position request is sent");
+    match next_event(&engine) {
+        EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "e2e4"),
+        other => panic!("expected the mock's BestMove after the position command, got {other:?}"),
+    }
+
+    let received = log.read();
+    assert!(
+        received.contains(&format!("position fen {fen} moves b1g1 e8e7\n")),
+        "Chess960 initial FEN and history are serialized exactly: {received}"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="768 256 256 256" width="256" height="256">
+  <defs>
+    <g id="ui-tile">
+      <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12" />
+      <rect x="24" y="22" width="208" height="204" rx="28" fill="#f6f2ea" />
+    </g>
+  </defs>
+  <!-- Col 3 (x: 768, y: 256): Chess960 (Crown + 960 Badge) -->
+  <g transform="translate(768, 256)">
+    <use href="#ui-tile" />
+    <!-- Top Chess Crown -->
+    <path d="M 94 102 L 88 74 L 110 88 L 128 66 L 146 88 L 168 74 L 162 102 Z" fill="#403531" stroke="#231f1e" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" />
+    <!-- Custom Geometric "960" Numerals -->
+    <g fill="none" stroke="#403531" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Digit "9" -->
+      <circle cx="80" cy="138" r="14" />
+      <path d="M 94 138 V 162 C 94 172, 86 178, 76 178 C 70 178, 66 176, 64 173" />
+      <!-- Digit "6" -->
+      <circle cx="128" cy="164" r="14" />
+      <path d="M 114 164 V 140 C 114 130, 122 124, 132 124 C 138 124, 142 126, 144 129" />
+      <!-- Digit "0" -->
+      <rect x="162" y="124" width="28" height="54" rx="14" />
+    </g>
+  </g>
+</svg>

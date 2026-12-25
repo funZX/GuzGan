@@ -1,9 +1,9 @@
 //! Chess game state backed by shakmaty.
 //!
-//! [`GameState`] always starts from the standard starting position and
+//! [`GameState`] retains its initial position and
 //! advances through validated moves, keeping three parallel histories in
-//! lock-step: SAN (PGN movetext), UCI (the engine `position startpos
-//! moves ...` line) and move numbers (PGN numbering).
+//! lock-step: SAN (PGN movetext), mode-aware UCI move tokens (engine
+//! position commands) and move numbers (PGN numbering).
 //!
 //! Outcome detection covers every way a GuzGan game can end:
 //! board-decided results (checkmate, stalemate, insufficient material,
@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use shakmaty::fen::{Epd, Fen};
-use shakmaty::san::SanPlus;
+use shakmaty::san::{San, SanPlus};
 use shakmaty::uci::UciMove;
 use shakmaty::{
     CastlingMode, Chess, Color, EnPassantMode, File, Move, MoveList, Position, Role, Square,
@@ -56,6 +56,10 @@ pub enum GameError {
     IllegalMove(String),
     /// The FEN string does not describe a legal chess position.
     InvalidFen(String),
+    /// The string is not a legal SAN move in the current position.
+    InvalidSan(String),
+    /// The Scharnagl index is outside the Chess960 range `0..960`.
+    InvalidScharnaglIndex(usize),
 }
 
 impl fmt::Display for GameError {
@@ -64,6 +68,12 @@ impl fmt::Display for GameError {
             GameError::InvalidUci(uci) => write!(f, "invalid UCI move syntax: `{uci}`"),
             GameError::IllegalMove(m) => write!(f, "illegal move in the current position: `{m}`"),
             GameError::InvalidFen(fen) => write!(f, "invalid FEN position: `{fen}`"),
+            GameError::InvalidSan(san) => {
+                write!(f, "invalid SAN move in the current position: `{san}`")
+            }
+            GameError::InvalidScharnaglIndex(index) => {
+                write!(f, "invalid Scharnagl index `{index}` (expected 0..960)")
+            }
         }
     }
 }
@@ -303,13 +313,134 @@ pub fn parse_legal_uci(pos: &Chess, uci: &str) -> Result<Move, GameError> {
         .map_err(|_| GameError::IllegalMove(uci.to_owned()))
 }
 
+/// Parse a SAN move and validate it against `pos`.
+///
+/// The position carries its castling mode, so `O-O` resolves to the
+/// appropriate Chess960 or standard castle without changing SAN spelling.
+pub fn parse_legal_san(pos: &Chess, san: &str) -> Result<Move, GameError> {
+    let parsed =
+        San::from_ascii(san.as_bytes()).map_err(|_| GameError::InvalidSan(san.to_owned()))?;
+    parsed
+        .to_move(pos)
+        .map_err(|_| GameError::InvalidSan(san.to_owned()))
+}
+
 /// Build a [`Chess`] position from a FEN string, rejecting anything that
 /// is not a legal position.
 pub fn chess_from_fen(fen: &str) -> Result<Chess, GameError> {
+    chess_from_fen_with_mode(fen, CastlingMode::Standard)
+}
+
+/// Build a [`Chess`] position from a FEN string using `castling_mode`.
+pub fn chess_from_fen_with_mode(
+    fen: &str,
+    castling_mode: CastlingMode,
+) -> Result<Chess, GameError> {
     fen.parse::<Fen>()
         .map_err(|_| GameError::InvalidFen(fen.to_owned()))?
-        .into_position(CastlingMode::Standard)
+        .into_position(castling_mode)
         .map_err(|_| GameError::InvalidFen(fen.to_owned()))
+}
+
+/// Construct the Chess960 starting position identified by its Scharnagl index.
+///
+/// The back rank is mapped locally; FEN parsing only validates the resulting
+/// position and installs Chess960 castling rights.
+pub fn chess960_from_scharnagl(index: usize) -> Result<Chess, GameError> {
+    if index >= 960 {
+        return Err(GameError::InvalidScharnaglIndex(index));
+    }
+
+    let back_rank = scharnagl_back_rank(index);
+    let white_rank: String = back_rank.iter().map(|role| role_to_fen(*role)).collect();
+    let black_rank = white_rank.to_ascii_lowercase();
+    let rooks: Vec<usize> = back_rank
+        .iter()
+        .enumerate()
+        .filter_map(|(file, role)| (*role == Role::Rook).then_some(file))
+        .collect();
+    let castling = format!(
+        "{}{}{}{}",
+        char::from(b'A' + rooks[1] as u8),
+        char::from(b'A' + rooks[0] as u8),
+        char::from(b'a' + rooks[1] as u8),
+        char::from(b'a' + rooks[0] as u8),
+    );
+    let fen = format!("{black_rank}/pppppppp/8/8/8/8/PPPPPPPP/{white_rank} w {castling} - 0 1");
+
+    fen.parse::<Fen>()
+        .map_err(|_| GameError::InvalidFen(fen.clone()))?
+        .into_position(CastlingMode::Chess960)
+        .map_err(|_| GameError::InvalidFen(fen))
+}
+
+/// Decode the Scharnagl mixed-radix digits into an orthodox chess back rank.
+fn scharnagl_back_rank(index: usize) -> [Role; 8] {
+    let mut value = index;
+    let mut rank = [None; 8];
+    rank[(value % 4) * 2 + 1] = Some(Role::Bishop);
+    value /= 4;
+    rank[(value % 4) * 2] = Some(Role::Bishop);
+    value /= 4;
+
+    place_nth_empty(&mut rank, value % 6, Role::Queen);
+    value /= 6;
+
+    let empty_files: Vec<usize> = rank
+        .iter()
+        .enumerate()
+        .filter_map(|(file, role)| role.is_none().then_some(file))
+        .collect();
+    let (knight_a, knight_b) = KNIGHT_FILE_PAIRS[value];
+    rank[empty_files[knight_a]] = Some(Role::Knight);
+    rank[empty_files[knight_b]] = Some(Role::Knight);
+
+    let remaining: Vec<usize> = rank
+        .iter()
+        .enumerate()
+        .filter_map(|(file, role)| role.is_none().then_some(file))
+        .collect();
+    rank[remaining[0]] = Some(Role::Rook);
+    rank[remaining[1]] = Some(Role::King);
+    rank[remaining[2]] = Some(Role::Rook);
+
+    rank.map(|role| role.expect("Scharnagl decoding fills all back-rank files"))
+}
+
+/// Lexicographic placements of two knights among five remaining files.
+const KNIGHT_FILE_PAIRS: [(usize, usize); 10] = [
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (1, 2),
+    (1, 3),
+    (1, 4),
+    (2, 3),
+    (2, 4),
+    (3, 4),
+];
+
+/// Place a role in the `nth` unoccupied file, counting from the left.
+fn place_nth_empty(rank: &mut [Option<Role>; 8], nth: usize, role: Role) {
+    let file = rank
+        .iter()
+        .enumerate()
+        .filter_map(|(file, piece)| piece.is_none().then_some(file))
+        .nth(nth)
+        .expect("Scharnagl digit always selects an empty file");
+    rank[file] = Some(role);
+}
+
+fn role_to_fen(role: Role) -> char {
+    match role {
+        Role::King => 'K',
+        Role::Queen => 'Q',
+        Role::Rook => 'R',
+        Role::Bishop => 'B',
+        Role::Knight => 'N',
+        Role::Pawn => unreachable!("a starting back rank contains no pawns"),
+    }
 }
 
 /// Repetition key of a position: piece placement, side to move, castling
@@ -358,8 +489,8 @@ fn takeback_kept_plies(
     Ok(plies - 2)
 }
 
-/// Rebuild a [`GameState`] by replaying a validated UCI history from the
-/// standard starting position.
+/// Rebuild a [`GameState`] by replaying a validated UCI history from its
+/// retained initial position.
 ///
 /// Infallible by construction for any prefix of a stored history: every
 /// stored move was syntax- and legality-checked when it was played, so
@@ -367,8 +498,12 @@ fn takeback_kept_plies(
 /// the same positions. Replaying (instead of un-playing) recomputes the
 /// position, halfmove clock, repetition counts, SAN history and move
 /// numbers exactly as if the dropped plies had never happened.
-fn replay_from_startpos(uci_history: &[String]) -> GameState {
-    let mut game = GameState::new();
+fn replay_from_initial_position(
+    initial_position: &Chess,
+    castling_mode: CastlingMode,
+    uci_history: &[String],
+) -> GameState {
+    let mut game = GameState::from_position(initial_position.clone(), castling_mode);
     for uci in uci_history {
         game.apply_uci(uci)
             .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e}"));
@@ -380,11 +515,13 @@ fn replay_from_startpos(uci_history: &[String]) -> GameState {
 /// consumed by the engine bridge (UCI) and the PGN writer (SAN + move
 /// numbers).
 ///
-/// Games always start from the standard starting position; positions for
-/// analysis or tests are built with [`chess_from_fen`] and passed to the
-/// pure helpers instead.
-#[derive(Debug)]
+/// Games retain their starting position and castling mode so takebacks
+/// and review replay from the same position, even after the current board
+/// has advanced.
+#[derive(Clone, Debug)]
 pub struct GameState {
+    initial_position: Chess,
+    castling_mode: CastlingMode,
     position: Chess,
     san_history: Vec<String>,
     uci_history: Vec<String>,
@@ -401,12 +538,20 @@ impl Default for GameState {
 impl GameState {
     /// A fresh game from the standard starting position.
     pub fn new() -> Self {
-        let position = Chess::default();
+        Self::from_position(Chess::default(), CastlingMode::Standard)
+    }
+
+    /// A fresh game from `initial_position` using the supplied castling
+    /// convention. The starting position and mode are retained for replay.
+    pub fn from_position(initial_position: Chess, castling_mode: CastlingMode) -> Self {
+        let position = initial_position.clone();
         // The starting position counts as the first occurrence for
         // threefold repetition.
         let mut repetition_counts = HashMap::new();
         repetition_counts.insert(repetition_key(&position), 1);
         Self {
+            initial_position,
+            castling_mode,
             position,
             san_history: Vec::new(),
             uci_history: Vec::new(),
@@ -415,9 +560,38 @@ impl GameState {
         }
     }
 
+    /// Start a game from FEN, interpreting its castling rights in the
+    /// supplied mode.
+    pub fn from_fen(fen: &str, castling_mode: CastlingMode) -> Result<Self, GameError> {
+        let position = chess_from_fen_with_mode(fen, castling_mode)?;
+        Ok(Self::from_position(position, castling_mode))
+    }
+
+    /// Serialize the current position to FEN, preserving this game's
+    /// castling convention and legal en-passant representation.
+    pub fn to_fen(&self) -> String {
+        Fen::from_position(&self.position, EnPassantMode::Legal).to_string()
+    }
+
+    /// Serialize the retained starting position to FEN, preserving
+    /// Chess960 castling rights for engine position commands.
+    pub fn initial_fen(&self) -> String {
+        Fen::from_position(&self.initial_position, EnPassantMode::Legal).to_string()
+    }
+
     /// The current position (for board rendering and engine turns).
     pub fn position(&self) -> &Chess {
         &self.position
+    }
+
+    /// The immutable position this game was constructed from.
+    pub fn initial_position(&self) -> &Chess {
+        &self.initial_position
+    }
+
+    /// The castling convention used to interpret this game's positions.
+    pub fn castling_mode(&self) -> CastlingMode {
+        self.castling_mode
     }
 
     /// The side to move.
@@ -447,8 +621,8 @@ impl GameState {
         &self.move_numbers
     }
 
-    /// The UCI move list as sent to the engine in
-    /// `position startpos moves ...` (empty before the first move).
+    /// The mode-aware UCI move list sent after the engine's selected start
+    /// position (empty before the first move).
     pub fn uci_moves_line(&self) -> String {
         self.uci_history.join(" ")
     }
@@ -509,6 +683,13 @@ impl GameState {
         Ok(())
     }
 
+    /// Apply a SAN move, validating it against the current position.
+    pub fn apply_san(&mut self, san: &str) -> Result<(), GameError> {
+        let m = parse_legal_san(&self.position, san)?;
+        self.play_legal(m);
+        Ok(())
+    }
+
     /// Apply an already constructed [`Move`], rejecting anything not
     /// legal in the current position (the UI feeds board clicks through
     /// here).
@@ -555,7 +736,11 @@ impl GameState {
         // Build the replacement state before touching `self`: the swap
         // happens only once the replay is complete, so no failure can
         // leave a partially unwound game behind.
-        let rebuilt = replay_from_startpos(&self.uci_history[..kept]);
+        let rebuilt = replay_from_initial_position(
+            &self.initial_position,
+            self.castling_mode,
+            &self.uci_history[..kept],
+        );
         *self = rebuilt;
         Ok(())
     }
@@ -565,8 +750,8 @@ impl GameState {
     /// the board's last-move overlay, in the same king-from →
     /// king-landing terms the UI uses (castling reports e.g. e1 → g1).
     ///
-    /// Pure: replays the first `ply` stored moves from the standard
-    /// starting position without touching `self`. `Some` for every
+    /// Pure: replays the first `ply` stored moves from the retained
+    /// initial position without touching `self`. `Some` for every
     /// `ply <= len` — ply 0 is the startpos with no move squares, `ply
     /// == len` the current position; anything beyond the history is
     /// `None`. Replay cannot fail for a stored history (every stored
@@ -577,7 +762,7 @@ impl GameState {
         if ply > self.uci_history.len() {
             return None;
         }
-        let mut position = Chess::default();
+        let mut position = self.initial_position.clone();
         let mut last_move = None;
         for uci in &self.uci_history[..ply] {
             let m = parse_legal_uci(&position, uci)
@@ -597,7 +782,7 @@ impl GameState {
         // Renders SAN with its check/mate suffix and advances the
         // position in one call; legality is guaranteed by construction.
         let san = SanPlus::from_move_and_play_unchecked(&mut self.position, m);
-        let uci = UciMove::from_standard(m).to_string();
+        let uci = m.to_uci(self.castling_mode).to_string();
 
         *self
             .repetition_counts
@@ -642,6 +827,8 @@ mod tests {
 
         // Assert
         assert_eq!(game.position(), &Chess::default());
+        assert_eq!(game.initial_position(), &Chess::default());
+        assert_eq!(game.castling_mode(), CastlingMode::Standard);
         assert_eq!(game.turn(), Color::White);
         assert_eq!(game.legal_moves().len(), 20);
         assert!(game.san_history().is_empty());
@@ -649,6 +836,91 @@ mod tests {
         assert!(game.move_numbers().is_empty());
         assert_eq!(game.uci_moves_line(), "");
         assert_eq!(game.outcome(), None);
+    }
+
+    #[test]
+    fn game_from_position_retains_its_initial_position_and_castling_mode() {
+        let initial = chess960_from_scharnagl(0).expect("index 0 is a valid Chess960 start");
+        let mut game = GameState::from_position(initial.clone(), CastlingMode::Chess960);
+
+        assert_eq!(game.initial_position(), &initial);
+        assert_eq!(game.position(), &initial);
+        assert_eq!(game.castling_mode(), CastlingMode::Chess960);
+
+        game.apply_uci("a2a3")
+            .expect("the initial pawn move is legal");
+
+        assert_ne!(game.position(), &initial);
+        assert_eq!(game.initial_position(), &initial);
+        assert_eq!(game.position_at_ply(0), Some((initial.clone(), None)));
+    }
+
+    #[test]
+    fn chess960_takeback_replays_from_the_retained_initial_position() {
+        let initial = chess960_from_scharnagl(0).expect("index 0 is a valid Chess960 start");
+        let mut game = GameState::from_position(initial.clone(), CastlingMode::Chess960);
+        let starting_fen = game.initial_fen();
+        play_uci(&mut game, &["a2a3", "a7a6"]);
+
+        game.take_back(Color::White)
+            .expect("White is on turn after the engine reply");
+
+        assert_eq!(game.position(), &initial);
+        assert_eq!(game.initial_position(), &initial);
+        assert_eq!(game.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(game.initial_fen(), starting_fen);
+        assert!(game.uci_history().is_empty());
+        assert_eq!(game.position_at_ply(0), Some((initial, None)));
+    }
+
+    #[test]
+    fn chess960_castling_takeback_and_position_replay_keep_initial_mode_and_rights() {
+        let initial_fen = "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1";
+        let mut game = GameState::from_fen(initial_fen, CastlingMode::Chess960)
+            .expect("Chess960 castling position parses");
+        let initial = game.initial_position().clone();
+
+        game.apply_uci("b1g1")
+            .expect("king-to-rook Chess960 castle is legal");
+        let (castled, castle_overlay) = game
+            .position_at_ply(1)
+            .expect("the castling ply is in the recorded history");
+        assert_eq!(castle_overlay, Some((Square::B1, Square::G1)));
+        assert_eq!(castled, game.position().clone());
+
+        game.apply_uci("e8e7")
+            .expect("Black has a legal reply after castling");
+        assert_eq!(game.position_at_ply(0), Some((initial.clone(), None)));
+        assert_eq!(
+            game.position_at_ply(1),
+            Some((castled.clone(), Some((Square::B1, Square::G1))))
+        );
+        assert_eq!(
+            game.position_at_ply(2).map(|(position, _)| position),
+            Some(game.position().clone())
+        );
+
+        game.take_back(Color::White)
+            .expect("White is on turn after Black's reply");
+        assert_eq!(game.position(), &initial);
+        assert_eq!(game.initial_position(), &initial);
+        assert_eq!(game.castling_mode(), CastlingMode::Chess960);
+        assert_eq!(game.position_at_ply(0), Some((initial, None)));
+        assert!(
+            game.move_from_to(Square::B1, Square::G1)
+                .is_some_and(|castle| castle.is_castle()),
+            "takeback must restore the Chess960 castling right"
+        );
+
+        play_uci(&mut game, &["b1g1", "e8e7"]);
+        assert_eq!(
+            game.position_at_ply(1),
+            Some((castled, Some((Square::B1, Square::G1))))
+        );
+        assert_eq!(
+            game.position_at_ply(2).map(|(position, _)| position),
+            Some(game.position().clone())
+        );
     }
 
     #[test]
@@ -1138,6 +1410,154 @@ mod tests {
             chess_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
                 .expect("startpos FEN is valid");
         assert_eq!(pos, Chess::default());
+    }
+
+    #[test]
+    fn game_fen_roundtrip_uses_standard_and_chess960_castling_modes() {
+        let standard_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        let standard =
+            GameState::from_fen(standard_fen, CastlingMode::Standard).expect("standard FEN parses");
+        assert_eq!(standard.to_fen(), standard_fen);
+        assert_eq!(standard.initial_fen(), standard_fen);
+        assert_eq!(standard.castling_mode(), CastlingMode::Standard);
+
+        let chess960_fen = "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1";
+        let chess960 = GameState::from_fen(chess960_fen, CastlingMode::Chess960)
+            .expect("Chess960 file-letter castling rights parse");
+        let serialized = chess960.to_fen();
+        assert_eq!(chess960.initial_fen(), serialized);
+
+        let restored = GameState::from_fen(&serialized, CastlingMode::Chess960)
+            .expect("serialized Chess960 FEN parses again");
+        assert_eq!(restored.position(), chess960.position());
+        assert_eq!(restored.castling_mode(), CastlingMode::Chess960);
+    }
+
+    #[test]
+    fn standard_and_chess960_castling_keep_san_but_encode_uci_by_mode() {
+        let mut standard = GameState::new();
+        play_uci(
+            &mut standard,
+            &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"],
+        );
+        let standard_castle =
+            parse_legal_san(standard.position(), "O-O").expect("standard SAN castle resolves");
+        assert!(standard_castle.is_castle());
+        standard
+            .apply_move(standard_castle)
+            .expect("standard castle applies");
+        assert_eq!(
+            standard.san_history().last().map(String::as_str),
+            Some("O-O")
+        );
+        assert_eq!(
+            standard.uci_history().last().map(String::as_str),
+            Some("e1g1")
+        );
+
+        let mut chess960 =
+            GameState::from_fen("4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1", CastlingMode::Chess960)
+                .expect("Chess960 castling position parses");
+        let chess960_castle =
+            parse_legal_san(chess960.position(), "O-O").expect("Chess960 SAN castle resolves");
+        assert!(chess960_castle.is_castle());
+        assert_eq!(
+            parse_legal_uci(chess960.position(), "b1g1"),
+            Ok(chess960_castle)
+        );
+        chess960
+            .apply_move(chess960_castle)
+            .expect("Chess960 castle applies");
+        assert_eq!(
+            chess960.san_history().last().map(String::as_str),
+            Some("O-O")
+        );
+        assert_eq!(
+            chess960.uci_history().last().map(String::as_str),
+            Some("b1g1")
+        );
+    }
+
+    #[test]
+    fn scharnagl_index_518_is_the_standard_start() {
+        let position = chess960_from_scharnagl(518).expect("518 is a valid Scharnagl index");
+        let placement = Fen::from_position(&position, EnPassantMode::Legal)
+            .to_string()
+            .split_whitespace()
+            .next()
+            .expect("FEN contains a piece placement")
+            .to_owned();
+
+        assert_eq!(placement, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+    }
+
+    #[test]
+    fn scharnagl_index_rejects_values_above_the_defined_range() {
+        assert_eq!(
+            chess960_from_scharnagl(960),
+            Err(GameError::InvalidScharnaglIndex(960))
+        );
+        assert_eq!(
+            chess960_from_scharnagl(usize::MAX),
+            Err(GameError::InvalidScharnaglIndex(usize::MAX))
+        );
+    }
+
+    #[test]
+    fn every_scharnagl_index_produces_a_unique_valid_chess960_start() {
+        let mut placements = std::collections::HashSet::with_capacity(960);
+
+        for index in 0..960 {
+            let position = chess960_from_scharnagl(index).unwrap_or_else(|error| {
+                panic!("index {index} did not produce a position: {error}")
+            });
+            let placement = Fen::from_position(&position, EnPassantMode::Legal)
+                .to_string()
+                .split_whitespace()
+                .next()
+                .expect("FEN contains a piece placement")
+                .to_owned();
+            assert!(
+                placements.insert(placement.clone()),
+                "index {index} duplicated placement {placement}"
+            );
+
+            let back_rank: Vec<char> = placement
+                .rsplit('/')
+                .next()
+                .expect("FEN has a white back rank")
+                .chars()
+                .collect();
+            assert_eq!(back_rank.len(), 8, "index {index} has a full back rank");
+            let bishop_files: Vec<usize> = back_rank
+                .iter()
+                .enumerate()
+                .filter_map(|(file, piece)| (*piece == 'B').then_some(file))
+                .collect();
+            assert_eq!(bishop_files.len(), 2, "index {index} has two bishops");
+            assert_ne!(
+                bishop_files[0] % 2,
+                bishop_files[1] % 2,
+                "index {index} bishops occupy opposite-colored squares"
+            );
+
+            let king_file = back_rank
+                .iter()
+                .position(|piece| *piece == 'K')
+                .expect("index has a white king");
+            let rook_files: Vec<usize> = back_rank
+                .iter()
+                .enumerate()
+                .filter_map(|(file, piece)| (*piece == 'R').then_some(file))
+                .collect();
+            assert_eq!(rook_files.len(), 2, "index {index} has two rooks");
+            assert!(
+                rook_files[0] < king_file && king_file < rook_files[1],
+                "index {index} king is between its rooks"
+            );
+        }
+
+        assert_eq!(placements.len(), 960);
     }
 
     #[test]

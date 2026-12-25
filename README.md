@@ -1,6 +1,6 @@
 # GuzGan
 
-GuzGan is a focused chess-training app for rated games against a UCI engine. Choose a time control, your color, and the engine’s maximum Elo, then play. Each time control has its own rating, and games are saved as PGN files.
+GuzGan is a focused chess-training app for rated games against a UCI engine. Choose a time control, your color, and the engine’s maximum Elo, then play. Ratings are kept independently for each chess variant and speed group, and games are saved as PGN files.
 
 ## Visual preview
 
@@ -12,13 +12,13 @@ The chess-piece designs were created for GuzGan, with visual inspiration from th
 
 ## Start a game
 
-Open **New Game** and choose:
+Choose **New Game** for a standard chess starting position or **Chess960** for a fresh randomized Chess960 starting position; either action opens the setup popup. Then choose:
 
-- **Time control**: 3+2, 5+3, or 10+5.
+- **Time control**: Blitz 3+2 or 5+3, or Rapid 10+5 or 15+10. The first number is the starting minutes per side and the second is the Fischer increment in seconds per move.
 - **Color**: White or Black.
 - **Maximum Elo**: the target rating for the engine; it is selected here, not in the config file.
 
-The board starts from the standard chess position. When playing Black, the engine makes the opening move.
+When playing Black, the engine makes the opening move.
 
 ## Play
 
@@ -34,13 +34,26 @@ The board starts from the standard chess position. When playing Black, the engin
 
 When the engine moves, GuzGan plays a short wooden click. Set `sound = false` in `config.toml` to turn it off.
 
+Chess960 is enabled by default: the generated `config.toml` contains `chess960 = true`, and older configs that omit this setting also default to enabled. Set `chess960 = false` in `config.toml` to disable the Chess960 toolbar selector; standard games remain available.
+
 The window is resizable. The square board, toolbar, and clocks scale together; soft content-fit correction may snap the window to the app layout’s aspect ratio while resizing.
 
 ## Clocks, ratings, and results
 
 Clocks remain paused until the first move is played; after each completed move, that player receives the time-control increment and the opponent's clock starts. A flag loses unless the opponent lacks mating material, in which case the result is a draw. Stalemate, insufficient material, threefold repetition, and the fifty-move rule are also detected automatically.
 
-GuzGan maintains a separate Glicko-2 rating for each time control, starting at 1500. Only completed rated games change ratings. Games ended by resignation or timeout are rated; games abandoned by closing the app are saved without changing the rating.
+GuzGan maintains exactly four independent Glicko-2 rating categories. Both Blitz controls (3+2 and 5+3) share the Blitz category for their variant; both Rapid controls (10+5 and 15+10) share the Rapid category. Standard and Chess960 ratings are separate:
+
+| Category key | Games counted |
+| --- | --- |
+| `standard_blitz` | Standard chess, Blitz (3+2 or 5+3) |
+| `standard_rapid` | Standard chess, Rapid (10+5 or 15+10) |
+| `chess960_blitz` | Chess960, Blitz (3+2 or 5+3) |
+| `chess960_rapid` | Chess960, Rapid (10+5 or 15+10) |
+
+Every category starts at the default Glicko-2 values: rating 1500, rating deviation 500, and volatility 0.09. Only completed rated games change a rating. Games ended by resignation or timeout are rated; games abandoned by closing the app are saved without changing a rating.
+
+Category ratings are stored in `rating_categories.json` in GuzGan's data directory. On upgrade, the old `rating.json` is retained unchanged as a backup; its values are not imported, merged, or used to initialize the new categories.
 
 ## UCI engine
 
@@ -79,8 +92,8 @@ The config file is created on first run at:
 - **Linux**: `~/.config/guzgan/config.toml` (or `$XDG_CONFIG_HOME/guzgan/config.toml`).
 - **Windows**: `%LOCALAPPDATA%\GuzGan\config.toml`.
 
-Linux ratings and saved games use the XDG cache directory (`~/.cache/guzgan/`, or `$XDG_CACHE_HOME/guzgan/`). On Windows, `rating.json` and the `games\` folder are also under `%LOCALAPPDATA%\GuzGan\`.
+Linux ratings and saved games use the XDG cache directory (`~/.cache/guzgan/`, or `$XDG_CACHE_HOME/guzgan/`): category ratings are in `rating_categories.json`, and any existing legacy `rating.json` remains untouched as a backup. On Windows, both rating files and the `games\` folder are under `%LOCALAPPDATA%\GuzGan\`; `rating_categories.json` stores current ratings, while `rating.json` is retained unchanged if present.
 
 ## Saved games
 
-Every game is saved as a PGN in the platform’s `games` directory, named with its UTC start time. PGNs record the players, result, time control, ratings, moves, and termination reason.
+Every game is saved as a PGN in the platform’s `games` directory, named with its UTC start time. PGNs record the players, result, actual selected time control, ratings, moves, and termination reason. The PGN `TimeControl` tag uses base seconds plus increment seconds, so 3+2 is recorded as `180+2`, 5+3 as `300+3`, 10+5 as `600+5`, and 15+10 as `900+10`.

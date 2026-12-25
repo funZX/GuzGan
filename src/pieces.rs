@@ -1,6 +1,6 @@
 //! Embedded vector asset registry — the app's entire visual set.
 //!
-//! All 40 user-authored SVGs of `assets/vector/` are embedded at compile
+//! All 41 user-authored SVGs of `assets/vector/` are embedded at compile
 //! time with [`include_bytes!`]; nothing is ever read from disk at
 //! runtime, keeping the executable fully self-contained. The files are
 //! pure viewBox crops of the hand-authored sheets in `design/`
@@ -16,7 +16,7 @@
 //! out — no context, no filesystem, no GPU work here. The unit tests pin
 //! every mapping to its file-name constant, re-derive every crop
 //! byte-for-byte from the user sheets in `design/` (a stale embed fails
-//! loudly), and rasterize all 40 SVGs headlessly (visible-pixel floors
+//! loudly), and rasterize all 41 SVGs headlessly (visible-pixel floors
 //! as fractions of the rasterization cell, the last-move arrow's
 //! intrinsic downward pose, and the board image's pattern/texture
 //! visibility), so a broken asset fails `cargo test` instead of
@@ -33,6 +33,8 @@
 //! * `icon_{new,prev,next}.svg` — the Start/Review toolbar buttons
 //!   (row 1 of the icons sheet): New Game and the position-browser
 //!   arrows.
+//! * `icon_chess960.svg` — the Chess960 toolbar button (row 1, column 3
+//!   of the icons sheet).
 //! * `result_{timeout_win,timeout,stalemate,agreement,mate,mate_loss,resignation,other_draw}.svg`
 //!   — result popup symbols for timeout wins/losses, stalemate scales,
 //!   agreement handshake, other-draw plaque, checkmate wins/losses, and
@@ -47,7 +49,7 @@ use eframe::egui::Image;
 use shakmaty::{Color, Role};
 
 // ---------------------------------------------------------------------------
-// Embedded SVGs (the 40-file set of assets/vector)
+// Embedded SVGs (the 41-file set of assets/vector)
 // ---------------------------------------------------------------------------
 
 /// White pieces: `piece_w{k,q,r,b,n,p}.svg`.
@@ -82,6 +84,7 @@ const ICON_DRAW: &[u8] = include_bytes!("../assets/vector/icon_draw.svg");
 const ICON_NEW: &[u8] = include_bytes!("../assets/vector/icon_new.svg");
 const ICON_PREV: &[u8] = include_bytes!("../assets/vector/icon_prev.svg");
 const ICON_NEXT: &[u8] = include_bytes!("../assets/vector/icon_next.svg");
+const ICON_CHESS960: &[u8] = include_bytes!("../assets/vector/icon_chess960.svg");
 
 /// Result popup symbols cropped from all eight cells of `design/result.svg`.
 const RESULT_TIMEOUT_WIN: &[u8] = include_bytes!("../assets/vector/result_timeout_win.svg");
@@ -261,6 +264,8 @@ enum Icon {
     Prev,
     /// Next position (the Review browser).
     Next,
+    /// Start a Chess960 game.
+    Chess960,
 }
 
 /// The `(loader URI, embedded bytes)` pair of a button icon.
@@ -273,6 +278,7 @@ fn icon_asset(icon: Icon) -> (&'static str, &'static [u8]) {
         Icon::New => ("bytes://icon_new.svg", ICON_NEW),
         Icon::Prev => ("bytes://icon_prev.svg", ICON_PREV),
         Icon::Next => ("bytes://icon_next.svg", ICON_NEXT),
+        Icon::Chess960 => ("bytes://icon_chess960.svg", ICON_CHESS960),
     }
 }
 
@@ -309,6 +315,11 @@ pub fn icon_prev() -> Image<'static> {
 /// The Next-position button icon (the Review browser).
 pub fn icon_next() -> Image<'static> {
     from_asset(icon_asset(Icon::Next))
+}
+
+/// The Chess960 button icon.
+pub fn icon_chess960() -> Image<'static> {
+    from_asset(icon_asset(Icon::Chess960))
 }
 
 /// The result popup symbols cropped from `design/result.svg`.
@@ -410,7 +421,7 @@ mod tests {
     use super::*;
     use eframe::egui::SizeHint;
 
-    /// The complete embedded set as `(file name, bytes)` — 40 SVGs.
+    /// The complete embedded set as `(file name, bytes)` — 41 SVGs.
     fn all_svgs() -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("piece_wk.svg", PIECE_WK),
@@ -436,6 +447,7 @@ mod tests {
             ("icon_new.svg", ICON_NEW),
             ("icon_prev.svg", ICON_PREV),
             ("icon_next.svg", ICON_NEXT),
+            ("icon_chess960.svg", ICON_CHESS960),
             ("result_timeout_win.svg", RESULT_TIMEOUT_WIN),
             ("result_timeout.svg", RESULT_TIMEOUT),
             ("result_stalemate.svg", RESULT_STALEMATE),
@@ -489,7 +501,7 @@ mod tests {
         // Act
         let all = all_svgs();
         // Assert — the documented set size; new assets extend this list.
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 41);
     }
 
     #[test]
@@ -521,7 +533,7 @@ mod tests {
     /// Edge of one cell in the sheets' authoring grid.
     const CELL: u32 = 256;
 
-    /// The 39 cell crops as `(sheet, registry file, x0, y0)` — the exact
+    /// The 40 cell crops as `(sheet, registry file, x0, y0)` — the exact
     /// slice table `tools/split_sheets.py` derives (mirrored here so the
     /// test can re-derive every registry file from the sheets).
     fn sheet_slices() -> Vec<(&'static str, String, u32, u32)> {
@@ -543,8 +555,8 @@ mod tests {
         for (name, ci) in [("flip", 0), ("takeback", 1), ("resign", 2), ("draw", 3)] {
             slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, 0));
         }
-        // Icons sheet row 1: New Game and the position-browser arrows.
-        for (name, ci) in [("new", 0), ("prev", 1), ("next", 2)] {
+        // Icons sheet row 1: New Game, position-browser arrows, Chess960.
+        for (name, ci) in [("new", 0), ("prev", 1), ("next", 2), ("chess960", 3)] {
             slices.push(("icons.svg", format!("icon_{name}.svg"), ci * CELL, CELL));
         }
         for (name, ci, ri) in [
@@ -632,22 +644,47 @@ mod tests {
         }
         let registry = all_svgs();
 
-        // Act + Assert — every registry file is byte-for-byte the crop of
-        // its cell in the CURRENT design/ sheets (run the slicer again after
-        // any sheet change; a stale embed fails here, loudly).
+        // Act + Assert — every registry file matches its cell in the CURRENT
+        // design/ sheets. Icon sheets compare rendered cell pixels because
+        // they retain only their selected group and shared defs; changes to a
+        // sibling cell must not force unchanged icon files to be rewritten.
+        // Other sheets retain their byte-for-byte freshness guard.
         for (sheet_name, file, x0, y0) in sheet_slices() {
             let fresh = crop_cell(&sheets[sheet_name], x0, y0);
             let (_, embedded) = registry
                 .iter()
                 .find(|(name, _)| *name == file)
                 .unwrap_or_else(|| panic!("{file} is not in the embedded registry"));
-            assert_fresh_crop(&file, fresh.as_bytes(), embedded);
+            if sheet_name == "icons.svg" {
+                let fresh_pixels = rasterize(fresh.as_bytes()).pixels().to_vec();
+                let embedded_pixels = rasterize(embedded).pixels().to_vec();
+                assert_eq!(
+                    fresh_pixels, embedded_pixels,
+                    "{file} does not match the visible art in its design/icons.svg cell"
+                );
+            } else {
+                assert_fresh_crop(&file, fresh.as_bytes(), embedded);
+            }
         }
 
         // The board image is the verbatim sheet copy.
         let fresh_board = std::fs::read("design/board.svg")
             .expect("cannot read the user sheet design/board.svg");
         assert_fresh_crop("board.svg", &fresh_board, BOARD);
+    }
+
+    #[test]
+    fn chess960_icon_crop_contains_only_its_own_icon_group() {
+        let icon = std::str::from_utf8(ICON_CHESS960).expect("icon SVG is UTF-8");
+
+        assert!(icon.contains("viewBox=\"768 256 256 256\""));
+        assert!(icon.contains("translate(768, 256)"));
+        assert!(icon.contains("Col 3 (x: 768, y: 256): Chess960"));
+        assert!(icon.contains("Top Chess Crown"));
+        assert!(icon.contains("Custom Geometric \"960\" Numerals"));
+        assert!(!icon.contains("translate(0, 0)"));
+        assert!(!icon.contains("translate(256, 256)"));
+        assert!(!icon.contains("translate(512, 256)"));
     }
 
     #[test]
@@ -746,6 +783,7 @@ mod tests {
             // The ui-tile badges (icons and result symbols) measure 80%.
             "icon_flip.svg" | "icon_takeback.svg" | "icon_resign.svg" | "icon_draw.svg"
             | "icon_new.svg" | "icon_prev.svg" | "icon_next.svg"
+            | "icon_chess960.svg"
             | "result_timeout_win.svg" | "result_timeout.svg" | "result_stalemate.svg"
             | "result_agreement.svg" | "result_other_draw.svg" | "result_mate.svg"
             | "result_mate_loss.svg" | "result_resignation.svg" => {
@@ -933,6 +971,7 @@ mod tests {
             (Icon::New, "bytes://icon_new.svg", ICON_NEW),
             (Icon::Prev, "bytes://icon_prev.svg", ICON_PREV),
             (Icon::Next, "bytes://icon_next.svg", ICON_NEXT),
+            (Icon::Chess960, "bytes://icon_chess960.svg", ICON_CHESS960),
         ];
         for (kind, uri, bytes) in icons {
             let (found_uri, found_bytes) = icon_asset(kind);

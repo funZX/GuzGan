@@ -41,9 +41,10 @@ const WINDOWS_APP_DIR: &str = "GuzGan";
 const CONFIG_FILE: &str = "config.toml";
 /// Subdirectory of the config dir that receives one PGN file per game.
 const GAMES_DIR: &str = "games";
-/// Rating persistence file name (inside the CACHE dir — regenerated
-/// state, not configuration).
-const RATING_FILE: &str = "rating.json";
+/// Legacy per-control rating file retained as a user backup.
+const LEGACY_RATING_FILE: &str = "rating.json";
+/// Separate four-category rating state; never read the legacy file.
+const CATEGORY_RATING_FILE: &str = "rating_categories.json";
 /// Persisted scale must match the responsive layout's supported range.
 const MIN_WINDOW_SCALE: f32 = 0.5;
 const MAX_WINDOW_SCALE: f32 = 1.5;
@@ -103,6 +104,7 @@ fn default_config_toml(engine_command: &str) -> String {
 engine_command = "{engine_command}"   # engine executable path or name found on PATH
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
+chess960 = true                # show the Chess960 new-game toolbar option
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -149,6 +151,10 @@ pub struct Config {
     /// defaults to enabled so older configs get sound automatically.
     #[serde(default = "default_sound_enabled")]
     pub sound: bool,
+    /// Whether the Chess960 new-game toolbar option is available. Optional;
+    /// defaults to enabled so older configs retain access to Chess960.
+    #[serde(default = "default_chess960_enabled")]
+    pub chess960: bool,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -177,6 +183,11 @@ fn default_player_name() -> String {
 
 /// Serde default for the optional `sound` field.
 fn default_sound_enabled() -> bool {
+    true
+}
+
+/// Serde default for the optional `chess960` field.
+fn default_chess960_enabled() -> bool {
     true
 }
 
@@ -296,6 +307,7 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
         engine_command: engine_command.to_owned(),
         player_name: default_player_name(),
         sound: default_sound_enabled(),
+        chess960: default_chess960_enabled(),
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
@@ -341,8 +353,8 @@ pub fn config_dir() -> Result<PathBuf, ConfigError> {
         .ok_or(ConfigError::MissingHomeDir)
 }
 
-/// Where GuzGan keeps mutable, regenerated data (PGN games and the rating
-/// file): `%LOCALAPPDATA%\\GuzGan` on Windows; elsewhere, the XDG cache base
+/// Where GuzGan keeps mutable, regenerated data (PGN games and the category
+/// rating file): `%LOCALAPPDATA%\\GuzGan` on Windows; elsewhere, the XDG cache base
 /// plus the `guzgan` subdirectory.
 #[cfg(windows)]
 pub fn cache_dir() -> Result<PathBuf, ConfigError> {
@@ -350,7 +362,7 @@ pub fn cache_dir() -> Result<PathBuf, ConfigError> {
 }
 
 /// Where GuzGan keeps mutable, regenerated data (PGN games and the
-/// rating file — session decision), per the XDG base-directory spec:
+/// category-rating file), per the XDG base-directory spec:
 /// `$XDG_CACHE_HOME` when set to a non-empty value, otherwise
 /// `$HOME/.cache` — plus the `guzgan` subdirectory.
 #[cfg(not(windows))]
@@ -369,9 +381,17 @@ fn resolve_xdg_cache_base() -> Option<PathBuf> {
     non_empty_var("HOME").map(|home| PathBuf::from(home).join(".cache"))
 }
 
-/// Full path of the rating file: `cache_dir()/rating.json`.
+/// Full path of the untouched legacy rating backup: `cache_dir()/rating.json`.
+///
+/// Runtime rating persistence uses [`category_rating_file`] instead.
 pub fn rating_file() -> Result<PathBuf, ConfigError> {
-    Ok(cache_dir()?.join(RATING_FILE))
+    Ok(cache_dir()?.join(LEGACY_RATING_FILE))
+}
+
+/// Full path of the independent four-category state file. The legacy
+/// `rating.json` is intentionally neither read nor modified.
+pub fn category_rating_file() -> Result<PathBuf, ConfigError> {
+    Ok(cache_dir()?.join(CATEGORY_RATING_FILE))
 }
 
 /// Pure: expand a leading `~` (bare) or `~/` prefix to `home`. `~user`
@@ -586,6 +606,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_chess960_option_defaults_to_enabled() {
+        let config = parse_config("engine_command = \"stockfish\"\n")
+            .expect("older configs without chess960 remain valid");
+
+        assert!(config.chess960);
+    }
+
+    #[test]
+    fn chess960_option_accepts_explicit_false() {
+        let config = parse_config("engine_command = \"stockfish\"\nchess960 = false\n")
+            .expect("explicit chess960 setting parses");
+
+        assert!(!config.chess960);
+    }
+
+    #[test]
+    fn default_config_documents_and_enables_chess960() {
+        let text = default_config_toml("stockfish");
+
+        assert!(text.contains("chess960 = true"));
+        let config = parse_config(&text).expect("default template parses");
+        assert!(config.chess960);
+        assert!(default_config_with_engine_command("stockfish").chess960);
+    }
+
+    #[test]
     fn sound_option_accepts_explicit_false() {
         let config = parse_config("engine_command = \"stockfish\"\nsound = false\n")
             .expect("explicit sound setting parses");
@@ -696,6 +742,7 @@ mod tests {
             engine_command: "myengine".to_owned(),
             player_name: "Ana".to_owned(),
             sound: false,
+            chess960: true,
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),
@@ -1040,6 +1087,10 @@ mod tests {
         assert_eq!(config_dir().unwrap(), expected);
         assert_eq!(games_dir().unwrap(), expected_cache.join("games"));
         assert_eq!(rating_file().unwrap(), expected_cache.join("rating.json"));
+        assert_eq!(
+            category_rating_file().unwrap(),
+            expected_cache.join("rating_categories.json")
+        );
         assert_eq!(config_path().unwrap(), expected.join("config.toml"));
 
         // $XDG_CONFIG_HOME / $XDG_CACHE_HOME take precedence when set to
@@ -1055,6 +1106,10 @@ mod tests {
         assert_eq!(
             rating_file().unwrap(),
             PathBuf::from("/custom/cache/guzgan/rating.json")
+        );
+        assert_eq!(
+            category_rating_file().unwrap(),
+            PathBuf::from("/custom/cache/guzgan/rating_categories.json")
         );
 
         // An empty $XDG_CONFIG_HOME counts as unset (XDG spec).
@@ -1086,6 +1141,10 @@ mod tests {
         assert_eq!(cache_dir().unwrap(), expected);
         assert_eq!(config_path().unwrap(), expected.join("config.toml"));
         assert_eq!(rating_file().unwrap(), expected.join("rating.json"));
+        assert_eq!(
+            category_rating_file().unwrap(),
+            expected.join("rating_categories.json")
+        );
         assert_eq!(games_dir().unwrap(), expected.join("games"));
 
         // Even if XDG/HOME values happen to exist, Windows requires its
@@ -1104,6 +1163,10 @@ mod tests {
         ));
         assert!(matches!(
             rating_file(),
+            Err(ConfigError::MissingLocalAppData)
+        ));
+        assert!(matches!(
+            category_rating_file(),
             Err(ConfigError::MissingLocalAppData)
         ));
         assert!(matches!(

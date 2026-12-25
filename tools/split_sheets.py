@@ -6,23 +6,24 @@ Run from the repository root:
     python3 tools/split_sheets.py [--out DIR] [--results-only]
                                                 (default DIR = assets/vector)
 
-Method: pure viewBox cropping. Each output file keeps the ENTIRE source
-document (defs, groups, uses) but rewrites the root <svg> tag so the viewBox
-covers exactly one cell. SVG clips to the viewBox, so all other cells simply
-do not render. No geometry is moved or rewritten — the cells render exactly
-as authored.
+Method: pure viewBox cropping. Non-icon sheets keep the entire source document
+and rewrite the root <svg> tag to cover one cell. Icon crops keep the shared
+defs and only that cell's top-level group, so sibling icons are not copied into
+each output. No geometry is moved.
 
 Cell maps (verified against the sheets' own <use> placements and comments):
 - pieces.svg    (1536x512): 6 cols x 2 rows, cell 256; cols K,Q,R,B,N,P;
                 row 0 = white, row 1 = black  -> piece_{w,b}{k,q,r,b,n,p}.svg
 - highlights.svg(1024x256): 4 cols, cell 256 -> highlight_{dot,capture,check,lastmove}.svg
-- icons.svg     (1024x512): row 0 only      -> icon_{flip,takeback,resign,draw}.svg
+- icons.svg     (1024x512): row 0           -> icon_{flip,takeback,resign,draw}.svg
+                 row 1 cols 0-3             -> icon_{new,prev,next,chess960}.svg
 - result.svg    (1024x512): 4 cols x 2 rows, cell 256 -> eight result icons
 - promotion.svg (1024x512): 4 cols x 2 rows; cols Q,N,R,B (user-confirmed);
                 row 0 = white, row 1 = black -> promo_{w,b}{q,n,r,b}.svg
 - board.svg     (square, full-bleed 8x8 — any size): copied verbatim -> board.svg
 """
 
+import copy
 import re
 import shutil
 import sys
@@ -31,6 +32,7 @@ import xml.etree.ElementTree as ET
 PIECE_COLS = ["k", "q", "r", "b", "n", "p"]
 PROMO_COLS = ["q", "n", "r", "b"]
 CELL = 256
+SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 RESULT_SLICES = [
     ("timeout_win", 0, 0, "Win on Time (Gold Stopwatch)"),
     ("timeout", CELL, 0, "Timeout Loss Clock"),
@@ -51,8 +53,8 @@ for name, x in [("dot", 0), ("capture", CELL), ("check", 2 * CELL), ("lastmove",
     SLICES.append(("highlights.svg", f"highlight_{name}.svg", x, 0))
 for name, x in [("flip", 0), ("takeback", CELL), ("resign", 2 * CELL), ("draw", 3 * CELL)]:
     SLICES.append(("icons.svg", f"icon_{name}.svg", x, 0))
-# Row 1 additions (2026-12-22): New Game, Left/Right navigation arrows.
-for name, x in [("new", 0), ("prev", CELL), ("next", 2 * CELL)]:
+# Row 1 controls: New Game, navigation arrows, and Chess960.
+for name, x in [("new", 0), ("prev", CELL), ("next", 2 * CELL), ("chess960", 3 * CELL)]:
     SLICES.append(("icons.svg", f"icon_{name}.svg", x, CELL))
 for name, x, y, _comment in RESULT_SLICES:
     SLICES.append(("result.svg", f"result_{name}.svg", x, y))
@@ -70,6 +72,78 @@ def crop_to_cell(svg_text, x0, y0, w, h):
     if n != 1:
         raise RuntimeError("root <svg> tag not found")
     return cropped
+
+
+def crop_icon_to_cell(svg_text, x0, y0, preserve_comments=True):
+    """Keep shared defs, the cell label, and one icon group."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=preserve_comments))
+    source = ET.fromstring(svg_text, parser=parser)
+    defs = next(
+        (child for child in source if isinstance(child.tag, str) and child.tag.endswith("defs")),
+        None,
+    )
+    transform = f"translate({x0}, {y0})"
+    group_index = next(
+        (
+            index
+            for index, child in enumerate(source)
+            if isinstance(child.tag, str)
+            and child.tag.endswith("g")
+            and child.get("transform") == transform
+        ),
+        None,
+    )
+    group = source[group_index] if group_index is not None else None
+    if defs is None or group is None:
+        raise RuntimeError(f"icon cell at ({x0},{y0}) lacks shared defs or its group")
+    cell_comment = None
+    if preserve_comments:
+        cell_comment = next(
+            (
+                child
+                for child in reversed(list(source)[:group_index])
+                if child.tag is ET.Comment
+                and f"x: {x0}, y: {y0}" in (child.text or "")
+            ),
+            None,
+        )
+        if cell_comment is None:
+            raise RuntimeError(f"icon cell at ({x0},{y0}) lacks its source comment")
+
+    ET.register_namespace("", SVG_NAMESPACE)
+    cropped = ET.Element(
+        f"{{{SVG_NAMESPACE}}}svg",
+        {
+            "viewBox": f"{x0} {y0} {CELL} {CELL}",
+            "width": str(CELL),
+            "height": str(CELL),
+        },
+    )
+    elements = (defs, cell_comment, group) if cell_comment is not None else (defs, group)
+    for element in elements:
+        copied = copy.deepcopy(element)
+        for node in copied.iter():
+            if isinstance(node.tag, str):
+                local_name = node.tag.rsplit("}", 1)[-1]
+                node.tag = f"{{{SVG_NAMESPACE}}}{local_name}"
+            if node.text is not None and not node.text.strip():
+                node.text = None
+            if node.tail is not None and not node.tail.strip():
+                node.tail = None
+        cropped.append(copied)
+    ET.indent(cropped, space="  ")
+    return ET.tostring(cropped, encoding="unicode") + "\n"
+
+
+def icon_cell_matches(svg_text, source_svg, x0, y0):
+    """Recognize an unchanged icon cell in either old full-sheet or compact form."""
+    try:
+        return (
+            crop_icon_to_cell(svg_text, x0, y0, preserve_comments=False)
+            == crop_icon_to_cell(source_svg, x0, y0, preserve_comments=False)
+        )
+    except (ET.ParseError, RuntimeError):
+        return False
 
 
 def validate_result_source(svg_text):
@@ -124,7 +198,11 @@ def main():
         for name, x, y, _comment in RESULT_SLICES
     }
     for sheet, out_name, x0, y0 in slices:
-        text = crop_to_cell(sheets[sheet], x0, y0, CELL, CELL)
+        text = (
+            crop_icon_to_cell(sheets[sheet], x0, y0)
+            if sheet == "icons.svg"
+            else crop_to_cell(sheets[sheet], x0, y0, CELL, CELL)
+        )
         path = f"{out}/{out_name}"
         try:
             with open(path) as f:
@@ -132,8 +210,14 @@ def main():
         except FileNotFoundError:
             existing = None
         if existing != text:
-            with open(path, "w") as f:
-                f.write(text)
+            unchanged_icon_cell = (
+                sheet == "icons.svg"
+                and existing is not None
+                and icon_cell_matches(existing, sheets[sheet], x0, y0)
+            )
+            if not unchanged_icon_cell:
+                with open(path, "w") as f:
+                    f.write(text)
         if out_name in result_positions:
             validate_result_crop(path, *result_positions[out_name])
         written.append(out_name)

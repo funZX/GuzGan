@@ -1,7 +1,7 @@
 //! Pure chess-clock arithmetic and the crate-wide time-control key type.
 //!
 //! [`TimeControl`] is the one enum describing the time controls GuzGan
-//! offers — exactly 3+2, 5+3 and 10+5, a closed set. Every other module
+//! offers — exactly 3+2, 5+3, 10+5 and 15+10, a closed set. Every other module
 //! (rating, PGN, engine, app) keys off it; no second time-control type
 //! exists anywhere in the crate.
 //!
@@ -17,7 +17,16 @@ use std::time::Duration;
 
 use shakmaty::Color;
 
-/// The three supported time controls — the closed set GuzGan offers.
+/// One speed category used to group supported time controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpeedGroup {
+    /// Three- or five-minute base controls.
+    Blitz,
+    /// Ten- or fifteen-minute base controls.
+    Rapid,
+}
+
+/// The four supported time controls — the closed set GuzGan offers.
 ///
 /// Base minutes plus a Fischer increment in seconds. No other controls
 /// may exist; values coming from persisted files are validated through
@@ -30,34 +39,48 @@ pub enum TimeControl {
     Blitz5Plus3,
     /// Rapid: 10 minutes + 5 seconds Fischer increment.
     Rapid10Plus5,
+    /// Rapid: 15 minutes + 10 seconds Fischer increment.
+    Rapid15Plus10,
 }
 
 impl TimeControl {
     /// All supported controls, fastest first (the setup screen shows them
     /// in this order and rating storage enumerates them).
-    pub const ALL: [TimeControl; 3] = [
+    pub const ALL: [TimeControl; 4] = [
         TimeControl::Blitz3Plus2,
         TimeControl::Blitz5Plus3,
         TimeControl::Rapid10Plus5,
+        TimeControl::Rapid15Plus10,
     ];
 
-    /// Base time in seconds (180 / 300 / 600).
+    /// Speed category for this control.
+    #[must_use]
+    pub const fn speed_group(self) -> SpeedGroup {
+        match self {
+            TimeControl::Blitz3Plus2 | TimeControl::Blitz5Plus3 => SpeedGroup::Blitz,
+            TimeControl::Rapid10Plus5 | TimeControl::Rapid15Plus10 => SpeedGroup::Rapid,
+        }
+    }
+
+    /// Base time in seconds (180 / 300 / 600 / 900).
     #[must_use]
     pub const fn base_secs(self) -> u64 {
         match self {
             TimeControl::Blitz3Plus2 => 180,
             TimeControl::Blitz5Plus3 => 300,
             TimeControl::Rapid10Plus5 => 600,
+            TimeControl::Rapid15Plus10 => 900,
         }
     }
 
-    /// Fischer increment in seconds (2 / 3 / 5).
+    /// Fischer increment in seconds (2 / 3 / 5 / 10).
     #[must_use]
     pub const fn inc_secs(self) -> u64 {
         match self {
             TimeControl::Blitz3Plus2 => 2,
             TimeControl::Blitz5Plus3 => 3,
             TimeControl::Rapid10Plus5 => 5,
+            TimeControl::Rapid15Plus10 => 10,
         }
     }
 
@@ -74,7 +97,7 @@ impl TimeControl {
         Duration::from_secs(self.inc_secs())
     }
 
-    /// Stable persistence key (`"180+2"` / `"300+3"` / `"600+5"`):
+    /// Stable persistence key (`"180+2"` / `"300+3"` / `"600+5"` / `"900+10"`):
     /// seconds plus increment, never reformatted — per-time-control
     /// ratings are stored under this key.
     #[must_use]
@@ -83,10 +106,11 @@ impl TimeControl {
             TimeControl::Blitz3Plus2 => "180+2",
             TimeControl::Blitz5Plus3 => "300+3",
             TimeControl::Rapid10Plus5 => "600+5",
+            TimeControl::Rapid15Plus10 => "900+10",
         }
     }
 
-    /// Short human-facing label (`"3+2"` / `"5+3"` / `"10+5"`), also used
+    /// Short human-facing label (`"3+2"` / `"5+3"` / `"10+5"` / `"15+10"`), also used
     /// as the custom PGN `GuzGanTC` tag value.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -94,6 +118,7 @@ impl TimeControl {
             TimeControl::Blitz3Plus2 => "3+2",
             TimeControl::Blitz5Plus3 => "5+3",
             TimeControl::Rapid10Plus5 => "10+5",
+            TimeControl::Rapid15Plus10 => "15+10",
         }
     }
 
@@ -107,15 +132,17 @@ impl TimeControl {
 
     /// Parses a persistence key produced by [`TimeControl::key`].
     ///
-    /// Returns `None` for anything but the three supported controls, so a
+    /// Returns `None` for anything but the four supported controls, so a
     /// corrupted or future rating/config file surfaces as a `None` the
     /// caller can reject — never a panic.
     #[must_use]
+    #[cfg(test)]
     pub fn from_key(key: &str) -> Option<TimeControl> {
         match key {
             "180+2" => Some(TimeControl::Blitz3Plus2),
             "300+3" => Some(TimeControl::Blitz5Plus3),
             "600+5" => Some(TimeControl::Rapid10Plus5),
+            "900+10" => Some(TimeControl::Rapid15Plus10),
             _ => None,
         }
     }
@@ -212,27 +239,30 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clock, TimeControl};
+    use super::{Clock, SpeedGroup, TimeControl};
     use shakmaty::Color;
     use std::time::Duration;
 
-    // --- TimeControl: the closed three-variant set ---
+    // --- TimeControl: the closed four-variant set ---
 
     #[test]
-    fn base_and_increment_secs_cover_exactly_the_three_offered_controls() {
+    fn presets_have_their_expected_speed_groups_and_clock_values() {
         // Arrange — the complete closed set with its documented numbers.
         let offered = [
-            (TimeControl::Blitz3Plus2, 180, 2),
-            (TimeControl::Blitz5Plus3, 300, 3),
-            (TimeControl::Rapid10Plus5, 600, 5),
+            (TimeControl::Blitz3Plus2, SpeedGroup::Blitz, 180, 2),
+            (TimeControl::Blitz5Plus3, SpeedGroup::Blitz, 300, 3),
+            (TimeControl::Rapid10Plus5, SpeedGroup::Rapid, 600, 5),
+            (TimeControl::Rapid15Plus10, SpeedGroup::Rapid, 900, 10),
         ];
 
-        // Act / Assert — every variant's base and increment.
-        for (tc, base_secs, inc_secs) in offered {
+        // Act / Assert — exactly these four presets and their values.
+        for (tc, group, base_secs, inc_secs) in offered {
+            assert_eq!(tc.speed_group(), group);
             assert_eq!(tc.base_secs(), base_secs);
             assert_eq!(tc.inc_secs(), inc_secs);
         }
-        assert_eq!(TimeControl::ALL.len(), 3);
+        assert_eq!(TimeControl::ALL, offered.map(|(tc, _, _, _)| tc));
+        assert_eq!(TimeControl::ALL.len(), 4);
     }
 
     #[test]
@@ -250,6 +280,7 @@ mod tests {
         assert_eq!(TimeControl::Blitz3Plus2.key(), "180+2");
         assert_eq!(TimeControl::Blitz5Plus3.key(), "300+3");
         assert_eq!(TimeControl::Rapid10Plus5.key(), "600+5");
+        assert_eq!(TimeControl::Rapid15Plus10.key(), "900+10");
     }
 
     #[test]
@@ -258,6 +289,7 @@ mod tests {
         assert_eq!(TimeControl::Blitz3Plus2.label(), "3+2");
         assert_eq!(TimeControl::Blitz5Plus3.label(), "5+3");
         assert_eq!(TimeControl::Rapid10Plus5.label(), "10+5");
+        assert_eq!(TimeControl::Rapid15Plus10.label(), "15+10");
     }
 
     #[test]
@@ -266,6 +298,7 @@ mod tests {
         assert_eq!(TimeControl::Blitz3Plus2.pgn_time_control(), "180+2");
         assert_eq!(TimeControl::Blitz5Plus3.pgn_time_control(), "300+3");
         assert_eq!(TimeControl::Rapid10Plus5.pgn_time_control(), "600+5");
+        assert_eq!(TimeControl::Rapid15Plus10.pgn_time_control(), "900+10");
     }
 
     #[test]
@@ -279,7 +312,7 @@ mod tests {
     #[test]
     fn from_key_rejects_unknown_keys() {
         // Arrange — controls GuzGan does not offer, plus garbage.
-        let unknown = ["1+0", "15+10", "180+1", "3+2", ""];
+        let unknown = ["1+0", "20+10", "180+1", "3+2", ""];
 
         // Act / Assert — the closed set stays closed at the boundary.
         for key in unknown {
