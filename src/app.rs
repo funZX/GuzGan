@@ -129,6 +129,8 @@ const KING_TILE_PX: f32 = 96.0;
 const KING_TILE_INSET: f32 = 8.0;
 /// Gap between the two clock tiles and before them after the icons, px.
 const CLOCK_GAP_PX: f32 = 8.0;
+/// Right inset for the clock group, so both clocks sit slightly left of the edge.
+const CLOCK_RIGHT_INSET_PX: f32 = 2.0;
 /// The board size the window hugs: the 96-px square cap, all 8 ranks.
 const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
 /// Ignore sub-point differences from viewport rounding and panel layout.
@@ -401,6 +403,10 @@ fn clock_tile_size(scale: f32) -> Vec2 {
 
 fn clock_gap(scale: f32) -> f32 {
     CLOCK_GAP_PX * scale
+}
+
+fn clock_group_leading_space(available_width: f32, group_width: f32, scale: f32) -> f32 {
+    (available_width - group_width - CLOCK_RIGHT_INSET_PX * scale).max(0.0)
 }
 
 fn clock_font_size(scale: f32) -> f32 {
@@ -1909,7 +1915,11 @@ impl eframe::App for GuiApp {
                         let clock_group_width = 2.0 * clock_tile_size(layout_scale).x
                             + clock_gap(layout_scale)
                             + ui.spacing().item_spacing.x;
-                        ui.add_space((ui.available_width() - clock_group_width).max(0.0));
+                        ui.add_space(clock_group_leading_space(
+                            ui.available_width(),
+                            clock_group_width,
+                            layout_scale,
+                        ));
                         clock_readout_ui(ui, session, layout_scale);
                     }
                 });
@@ -3831,10 +3841,13 @@ mod tests {
     fn clock_metrics_preserve_baseline_and_scale_together() {
         assert_eq!(clock_tile_size(1.0), Vec2::new(88.0, 48.0));
         assert_eq!(clock_gap(1.0), 8.0);
+        assert_eq!(clock_group_leading_space(500.0, 200.0, 1.0), 298.0);
         assert_eq!(clock_font_size(1.0), 20.0);
 
         assert_eq!(clock_tile_size(0.5), Vec2::new(44.0, 24.0));
         assert_eq!(clock_gap(0.5), 4.0);
+        assert_eq!(clock_group_leading_space(500.0, 200.0, 0.5), 299.0);
+        assert_eq!(clock_group_leading_space(200.0, 201.0, 1.0), 0.0);
         assert_eq!(clock_font_size(0.5), 10.0);
     }
 
