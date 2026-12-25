@@ -299,8 +299,8 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
             "uci",
             "setoption name Hash value 128",
             "isready",
-            "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 3190",
+            "setoption name UCI_LimitStrength value true",
             "ucinewgame",
             "isready",
         ]

@@ -186,12 +186,12 @@ fn config_options_are_initialized_once_before_each_strength_limited_game() {
             "setoption name Hash value 128",
             "setoption name Threads value 2",
             "isready",
-            "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 3190",
+            "setoption name UCI_LimitStrength value true",
             "ucinewgame",
             "isready",
-            "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 2000",
+            "setoption name UCI_LimitStrength value true",
             "ucinewgame",
             "isready",
         ]
@@ -218,8 +218,8 @@ fn start_new_game_clamps_elo_to_the_declared_minimum() {
         [
             "uci",
             "isready",
-            "setoption name UCI_LimitStrength value true",
             "setoption name UCI_Elo value 1320",
+            "setoption name UCI_LimitStrength value true",
             "ucinewgame",
             "isready",
         ]

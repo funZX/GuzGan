@@ -504,8 +504,8 @@ impl UciEngine {
         declared_elo_bounds(&self.options)
     }
 
-    /// Per-game setup: validate strength support, set
-    /// `UCI_LimitStrength=true` and the clamped `UCI_Elo`, send
+    /// Per-game setup: validate strength support, set the clamped
+    /// `UCI_Elo` then `UCI_LimitStrength=true`, send
     /// `ucinewgame`, then pass an `isready` barrier. Configured options are
     /// applied once during spawn and are not replayed for each game.
     ///
@@ -524,11 +524,11 @@ impl UciEngine {
                 ))
             }
         };
-        self.send(&setoption_line("UCI_LimitStrength", "true"))?;
         self.send(&setoption_line(
             "UCI_Elo",
             &clamp_elo(max_elo, elo_min, elo_max).to_string(),
         ))?;
+        self.send(&setoption_line("UCI_LimitStrength", "true"))?;
         self.send("ucinewgame")?;
         self.wait_ready()
     }
