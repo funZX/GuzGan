@@ -2,16 +2,17 @@
 
 GuzGan consumes the Rodent IV Emscripten Worker maintained by
 [funZX/rodent-iv](https://github.com/funZX/rodent-iv). The consumer pin is the
-fork merge commit `70f6fe80025c4c469ecf12ea7131909391146146` (GPL-3.0-or-later),
+fork commit `315384ec05652ec467c3cdcaecbd7110ee117577` (GPL-3.0-or-later),
 which includes the WebAssembly release-artifact job, delayed Worker UCI input
-handling, and WASM stack sizing for deep searches. The pinned fork source is
-available at
-[`funZX/rodent-iv` at the merge commit](https://github.com/funZX/rodent-iv/tree/70f6fe80025c4c469ecf12ea7131909391146146),
+handling, WASM stack sizing for deep searches, and the release-workflow env fix.
+The pinned fork source is available at
+[`funZX/rodent-iv` at the pinned commit](https://github.com/funZX/rodent-iv/tree/315384ec05652ec467c3cdcaecbd7110ee117577),
 and its license is at
-[`LICENSE` at the merge commit](https://github.com/funZX/rodent-iv/blob/70f6fe80025c4c469ecf12ea7131909391146146/LICENSE).
-The earlier merge commit `9b8a27b7c5ef28ffeeeff539999b34ec63478bd4` was the
-initial integration pin before those fixes. `d8f43ae76c9103f41e3d2d76186e781ab9d911c4`
-is only the unadapted source baseline, not the integration pin.
+[`LICENSE` at the pinned commit](https://github.com/funZX/rodent-iv/blob/315384ec05652ec467c3cdcaecbd7110ee117577/LICENSE).
+Earlier merge commits `70f6fe80025c4c469ecf12ea7131909391146146` and
+`9b8a27b7c5ef28ffeeeff539999b34ec63478bd4` were previous integration pins.
+`d8f43ae76c9103f41e3d2d76186e781ab9d911c4` is only the unadapted source
+baseline, not the integration pin.
 
 The [third-party notice](../THIRD-PARTY-NOTICES.md) records the source
 provenance and corresponding-source locations. The notice and fork license are
