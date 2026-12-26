@@ -97,15 +97,15 @@ The selected engine Elo sets a book-depth cap. GuzGan splits the engine's declar
 
 | Elo band, low to high | Maximum book depth |
 | --- | ---: |
-| 1 | 3 plies |
-| 2 | 5 plies |
-| 3 | 7 plies |
-| 4 | 9 plies |
-| 5 | 12 plies |
-| 6 | 15 plies |
+| 1 | 4 plies |
+| 2 | 6 plies |
+| 3 | 10 plies |
+| 4 | 14 plies |
+| 5 | 18 plies |
+| 6 | 24 plies |
 | 7 (including the maximum Elo) | Unlimited |
 
-Depth counts individual plies from the game's starting position, including moves by both sides; a cap of 3 allows book moves only from positions before the fourth ply.
+Depth counts individual plies from the game's starting position, including moves by both sides; a cap of 4 allows book moves only from positions before the fifth ply.
 
 ### Rodent IV
 

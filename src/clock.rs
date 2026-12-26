@@ -184,14 +184,14 @@ impl BookDepth {
 /// `UCI_Elo` range.
 ///
 /// The selected value is clamped before band selection. The valid range is
-/// split into seven equal-width bands, from 3 plies through unlimited;
+/// split into seven equal-width bands, from 4 plies through unlimited;
 /// the exact maximum Elo is always unlimited. Degenerate bounds therefore
 /// map to unlimited, while reversed (invalid) bounds conservatively use the
 /// shallowest cap because no meaningful Elo span exists.
 #[must_use]
 pub fn opening_book_depth(selected_elo: i64, min_elo: i64, max_elo: i64) -> BookDepth {
     if min_elo > max_elo {
-        return BookDepth::Plies(3);
+        return BookDepth::Plies(4);
     }
 
     let selected_elo = if selected_elo < min_elo {
@@ -210,12 +210,12 @@ pub fn opening_book_depth(selected_elo: i64, min_elo: i64, max_elo: i64) -> Book
     let offset = (i128::from(selected_elo) - i128::from(min_elo)) as u128;
     let band = (offset * 7 / span) as usize;
     match band {
-        0 => BookDepth::Plies(3),
-        1 => BookDepth::Plies(5),
-        2 => BookDepth::Plies(7),
-        3 => BookDepth::Plies(9),
-        4 => BookDepth::Plies(12),
-        5 => BookDepth::Plies(15),
+        0 => BookDepth::Plies(4),
+        1 => BookDepth::Plies(6),
+        2 => BookDepth::Plies(10),
+        3 => BookDepth::Plies(14),
+        4 => BookDepth::Plies(18),
+        5 => BookDepth::Plies(24),
         _ => BookDepth::Unlimited,
     }
 }
@@ -669,18 +669,18 @@ mod tests {
     #[test]
     fn opening_book_elo_bands_change_at_each_equal_width_boundary() {
         let expected = [
-            (1_000, BookDepth::Plies(3)),
-            (1_099, BookDepth::Plies(3)),
-            (1_100, BookDepth::Plies(5)),
-            (1_199, BookDepth::Plies(5)),
-            (1_200, BookDepth::Plies(7)),
-            (1_299, BookDepth::Plies(7)),
-            (1_300, BookDepth::Plies(9)),
-            (1_399, BookDepth::Plies(9)),
-            (1_400, BookDepth::Plies(12)),
-            (1_499, BookDepth::Plies(12)),
-            (1_500, BookDepth::Plies(15)),
-            (1_599, BookDepth::Plies(15)),
+            (1_000, BookDepth::Plies(4)),
+            (1_099, BookDepth::Plies(4)),
+            (1_100, BookDepth::Plies(6)),
+            (1_199, BookDepth::Plies(6)),
+            (1_200, BookDepth::Plies(10)),
+            (1_299, BookDepth::Plies(10)),
+            (1_300, BookDepth::Plies(14)),
+            (1_399, BookDepth::Plies(14)),
+            (1_400, BookDepth::Plies(18)),
+            (1_499, BookDepth::Plies(18)),
+            (1_500, BookDepth::Plies(24)),
+            (1_599, BookDepth::Plies(24)),
             (1_600, BookDepth::Unlimited),
             (1_700, BookDepth::Unlimited),
         ];
@@ -694,7 +694,7 @@ mod tests {
     fn opening_book_depth_clamps_elo_and_handles_degenerate_or_reversed_bounds() {
         assert_eq!(
             opening_book_depth(500, 1_000, 1_700),
-            BookDepth::Plies(3)
+            BookDepth::Plies(4)
         );
         assert_eq!(opening_book_depth(2_000, 1_000, 1_700), BookDepth::Unlimited);
 
@@ -705,21 +705,21 @@ mod tests {
         for selected in [500, 1_500, 2_500] {
             assert_eq!(
                 opening_book_depth(selected, 2_000, 1_000),
-                BookDepth::Plies(3)
+                BookDepth::Plies(4)
             );
         }
     }
 
     #[test]
     fn opening_book_depth_uses_plies_from_game_start_not_engine_turns() {
-        let depth = BookDepth::Plies(3);
+        let depth = BookDepth::Plies(4);
 
         // The cap is an absolute ply count from the initial position,
         // regardless of which side is the engine or when it next moves.
         assert!(depth.allows_move_at_ply(0));
         assert!(depth.allows_move_at_ply(1));
         assert!(depth.allows_move_at_ply(2));
-        assert!(!depth.allows_move_at_ply(3));
+        assert!(depth.allows_move_at_ply(3));
         assert!(!depth.allows_move_at_ply(4));
         assert!(BookDepth::Unlimited.allows_move_at_ply(usize::MAX));
     }

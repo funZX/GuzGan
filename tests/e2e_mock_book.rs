@@ -299,7 +299,7 @@ mod opening_book_integration_tests {
 
         #[test]
         fn ply_depth_cap_hands_off_to_uci_even_with_a_matching_entry() {
-            // Arrange — the minimum Elo maps to a three-ply cap. A legal
+            // Arrange — the minimum Elo maps to a four-ply cap. A legal
             // synthetic book entry remains at ply 4, so the test
             // distinguishes cap handoff from book exhaustion.
             let book = synthetic_book(&[
