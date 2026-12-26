@@ -40,7 +40,11 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+#[cfg(target_arch = "wasm32")]
+use web_time::{Instant, SystemTime};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Instant, SystemTime};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -129,6 +133,16 @@ pub enum EngineEvent {
     /// time measured from when `go` was sent to when the line arrived.
     /// (Process timing only — game clocks live in the `clock` module.)
     BestMove { uci: String, elapsed: Duration },
+    /// The Worker finished loading its Emscripten data package. Web startup
+    /// uses this signal to begin the UCI handshake without blocking the UI.
+    WorkerDataReady,
+    /// Worker-side diagnostic stage, preserved for app startup diagnostics.
+    WorkerStage(String),
+    /// The engine Worker exited; an unexpected exit is accompanied by a
+    /// `TransportError` immediately before this event.
+    WorkerFinished,
+    /// A Worker/protocol failure delivered asynchronously to the app.
+    TransportError(String),
 }
 
 /// Remaining clocks and increments sent with a UCI `go` request.
@@ -140,18 +154,18 @@ pub struct EngineClockTimes {
     pub black_increment_ms: u64,
 }
 
-/// Everything that can go wrong around the engine process. Hand-rolled (no
-/// thiserror) to keep the dependency tree minimal; messages are
-/// human-readable because they end up in the GUI.
+/// Everything that can go wrong around engine startup and communication.
+/// Hand-rolled (no thiserror) to keep the dependency tree minimal; messages
+/// are human-readable because they end up in the GUI.
 #[derive(Debug)]
 pub enum EngineError {
     /// The engine process could not be started at all.
     Spawn { command: String, source: io::Error },
-    /// A command could not be written to the engine's stdin — the engine
-    /// most likely exited already.
+    /// A command could not be delivered to the engine — the peer most likely
+    /// exited already.
     Write(io::Error),
-    /// No `uciok` within [`HANDSHAKE_TIMEOUT`]; the child has been killed
-    /// and reaped, so there is no zombie and nothing to clean up.
+    /// No `uciok` within [`HANDSHAKE_TIMEOUT`]; dropping the transport
+    /// cleans up its backend resources.
     HandshakeTimeout,
     /// No `readyok` within [`READY_TIMEOUT`]; the engine may have exited.
     ReadyTimeout,
@@ -161,6 +175,37 @@ pub enum EngineError {
     /// Chess960 requires a declared `UCI_Chess960` check option.
     Chess960Unsupported(String),
 }
+
+/// Command/event boundary for a running UCI peer.
+///
+/// The application and protocol lifecycle depend only on this interface;
+/// a backend may deliver events from native pipes or a message-based
+/// transport without exposing its I/O mechanism to callers.
+pub trait UciTransport: 'static {
+    /// Send one complete UCI command (without its line terminator).
+    fn send(&mut self, command: &str) -> io::Result<()>;
+
+    /// Events received from the peer, in transport delivery order.
+    fn events(&self) -> &Receiver<EngineEvent>;
+
+    /// Finish backend-specific shutdown after `quit` has been sent.
+    fn shutdown(&mut self);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type BoxedUciTransport = Box<dyn UciTransport + Send>;
+#[cfg(target_arch = "wasm32")]
+type BoxedUciTransport = Box<dyn UciTransport>;
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "engine/worker_protocol.rs"]
+mod worker_protocol;
+#[cfg(target_arch = "wasm32")]
+#[path = "engine/worker.rs"]
+pub mod worker;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "engine/web_client.rs"]
+pub mod web_client;
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -465,23 +510,15 @@ fn take_go_start(state: &Arc<Mutex<Option<Instant>>>) -> Option<Instant> {
 // UciEngine
 // ---------------------------------------------------------------------------
 
-/// A running UCI engine process plus everything learned from its
-/// handshake. Dropping the value always kills and reaps the child, so a
-/// `UciEngine` can never leak a process — including on error paths.
+/// A running UCI peer plus everything learned from its handshake. The
+/// backend owns its resources and cleans them up when dropped.
 pub struct UciEngine {
-    /// The child process, killed and reaped by [`Drop`].
-    child: Child,
-    /// The engine's stdin; one protocol line per write.
-    stdin: ChildStdin,
-    /// Events forwarded by the reader thread; the app drains this end.
-    events: Receiver<EngineEvent>,
+    /// Backend-neutral command/event endpoint.
+    transport: BoxedUciTransport,
     /// Engine name from `id name` (kept for PGN headers and error text).
     name: Option<String>,
     /// Option declarations from the handshake, keyed by declared name.
     options: BTreeMap<String, OptionDecl>,
-    /// Shared with the reader thread: when the last `go` was sent, so a
-    /// `bestmove` can carry its measured wall time.
-    go_started: Arc<Mutex<Option<Instant>>>,
 }
 
 impl UciEngine {
@@ -490,9 +527,7 @@ impl UciEngine {
     /// initialization `isready` barrier.
     ///
     /// `command` is split on whitespace into program + arguments, so
-    /// `"mock_engine --moves e2e4,e7e5"` works. On any failure the child
-    /// is killed and reaped before the error is returned — no hang, no
-    /// zombie.
+    /// `"mock_engine --moves e2e4,e7e5"` works. No shell is involved.
     pub fn spawn(command: &str) -> Result<Self, EngineError> {
         Self::spawn_with_options(command, &[])
     }
@@ -505,21 +540,56 @@ impl UciEngine {
         command: &str,
         config_options: &[EngineOption],
     ) -> Result<Self, EngineError> {
-        let (child, stdin, stdout) = spawn_process(command)?;
-        let go_started = Arc::new(Mutex::new(None));
-        let (sender, events) = mpsc::channel();
-        start_reader_thread(stdout, sender, Arc::clone(&go_started));
+        let transport = NativeProcessTransport::spawn(command)?;
+        Self::from_transport_with_options(transport, config_options)
+    }
+
+    /// Initialize an engine over an already-created transport. This is the
+    /// integration point for alternate backends; it runs the same UCI
+    /// handshake and readiness barrier as [`Self::spawn`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_transport<T: UciTransport + Send>(transport: T) -> Result<Self, EngineError> {
+        Self::from_transport_with_options(transport, &[])
+    }
+
+    /// Initialize an engine over an already-created transport and apply
+    /// configured options before its initial readiness barrier.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_transport_with_options<T: UciTransport + Send>(
+        transport: T,
+        config_options: &[EngineOption],
+    ) -> Result<Self, EngineError> {
+        Self::initialize_transport(Box::new(transport), config_options)
+    }
+
+    /// Initialize an engine over a target-local transport on single-threaded
+    /// targets where transport handles need not implement `Send`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_transport<T: UciTransport>(transport: T) -> Result<Self, EngineError> {
+        Self::from_transport_with_options(transport, &[])
+    }
+
+    /// Target-local variant of [`Self::from_transport_with_options`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_transport_with_options<T: UciTransport>(
+        transport: T,
+        config_options: &[EngineOption],
+    ) -> Result<Self, EngineError> {
+        Self::initialize_transport(Box::new(transport), config_options)
+    }
+
+    fn initialize_transport(
+        transport: BoxedUciTransport,
+        config_options: &[EngineOption],
+    ) -> Result<Self, EngineError> {
         let mut engine = Self {
-            child,
-            stdin,
-            events,
+            transport,
             name: None,
             options: BTreeMap::new(),
-            go_started,
         };
         if let Err(error) = engine.handshake() {
-            // Drop does the kill + reap right here, so a failed handshake
-            // never leaves the process running in the background.
+            // Dropping the transport cleans up native children and releases
+            // alternate backends on every failed initialization path.
             drop(engine);
             return Err(error);
         }
@@ -691,7 +761,6 @@ impl UciEngine {
         let position = position_command(initial_fen, uci_moves);
         self.send(&position)?;
         // Stamp before `go` leaves so a fast reply can never race the stamp.
-        store_go_start(&self.go_started);
         let go = go_command(
             times.white_ms,
             times.black_ms,
@@ -706,24 +775,14 @@ impl UciEngine {
     /// The event channel end owned by the UI; drain with `try_recv` in the
     /// GUI loop. The reader thread never blocks on this side.
     pub fn events(&self) -> &Receiver<EngineEvent> {
-        &self.events
+        self.transport.events()
     }
 
-    /// Terminate the engine: send `quit`, wait up to [`QUIT_TIMEOUT`] for
-    /// a clean exit, then kill as a fallback. The child is always reaped.
+    /// Terminate the engine by sending `quit` and delegating backend-specific
+    /// shutdown behavior to its transport.
     pub fn quit(&mut self) -> Result<(), EngineError> {
         let write_result = self.send("quit");
-        let deadline = Instant::now() + QUIT_TIMEOUT;
-        while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return write_result,
-                Ok(None) => thread::sleep(QUIT_POLL_INTERVAL),
-                // The child can no longer be queried: force-kill below.
-                Err(_) => break,
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.transport.shutdown();
         write_result
     }
 
@@ -756,11 +815,9 @@ impl UciEngine {
         )
     }
 
-    /// One protocol line to the engine's stdin, flushed immediately.
+    /// One protocol command delivered through the active transport.
     fn send(&mut self, command: &str) -> Result<(), EngineError> {
-        writeln!(self.stdin, "{command}")
-            .and_then(|_| self.stdin.flush())
-            .map_err(EngineError::Write)
+        self.transport.send(command).map_err(EngineError::Write)
     }
 
     /// Boot handshake: send `uci` and gather `id name` + option
@@ -775,7 +832,7 @@ impl UciEngine {
             if remaining.is_zero() {
                 return Err(EngineError::HandshakeTimeout);
             }
-            match self.events.recv_timeout(remaining) {
+            match self.transport.events().recv_timeout(remaining) {
                 Ok(EngineEvent::IdName(name)) => self.name = Some(name),
                 Ok(EngineEvent::Option(decl)) => {
                     self.options.insert(decl.name.clone(), decl);
@@ -799,23 +856,13 @@ impl UciEngine {
             if remaining.is_zero() {
                 return Err(EngineError::ReadyTimeout);
             }
-            match self.events.recv_timeout(remaining) {
+            match self.transport.events().recv_timeout(remaining) {
                 Ok(EngineEvent::ReadyOk) => return Ok(()),
                 Ok(_) => {}
                 // Disconnected: the reader hit EOF, the engine has exited.
                 Err(_) => return Err(EngineError::ReadyTimeout),
             }
         }
-    }
-}
-
-impl Drop for UciEngine {
-    fn drop(&mut self) {
-        // Safety net for every exit path (including `quit` being ignored):
-        // never leave an engine process or a zombie behind. The reader
-        // thread exits on its own once the killed child closes its stdout.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -856,6 +903,67 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
     let stdin = take_pipe(&mut child.stdin, command, "engine stdin was not piped")?;
     let stdout = take_pipe(&mut child.stdout, command, "engine stdout was not piped")?;
     Ok((child, stdin, stdout))
+}
+
+/// Native implementation of the command/event boundary. The reader thread
+/// owns stdout; this value owns stdin and the child lifecycle.
+struct NativeProcessTransport {
+    child: Child,
+    stdin: ChildStdin,
+    events: Receiver<EngineEvent>,
+    go_started: Arc<Mutex<Option<Instant>>>,
+}
+
+impl NativeProcessTransport {
+    fn spawn(command: &str) -> Result<Self, EngineError> {
+        let (child, stdin, stdout) = spawn_process(command)?;
+        let go_started = Arc::new(Mutex::new(None));
+        let (sender, events) = mpsc::channel();
+        start_reader_thread(stdout, sender, Arc::clone(&go_started));
+        Ok(Self {
+            child,
+            stdin,
+            events,
+            go_started,
+        })
+    }
+}
+
+impl UciTransport for NativeProcessTransport {
+    fn send(&mut self, command: &str) -> io::Result<()> {
+        if command == "go" || command.starts_with("go ") {
+            store_go_start(&self.go_started);
+        }
+        writeln!(self.stdin, "{command}")?;
+        self.stdin.flush()
+    }
+
+    fn events(&self) -> &Receiver<EngineEvent> {
+        &self.events
+    }
+
+    fn shutdown(&mut self) {
+        let deadline = Instant::now() + QUIT_TIMEOUT;
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(QUIT_POLL_INTERVAL),
+                // The child can no longer be queried: force-kill below.
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for NativeProcessTransport {
+    fn drop(&mut self) {
+        // Safety net for every exit path, including a failed handshake or
+        // an engine that ignores `quit`: never leak a child or zombie.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Resolve an executable path without changing process state. Explicit
@@ -980,6 +1088,33 @@ mod tests {
 
     static NEXT_PATH_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
+    struct RecordingTransport {
+        commands: Arc<Mutex<Vec<String>>>,
+        events: Receiver<EngineEvent>,
+        shutdown_called: Arc<Mutex<bool>>,
+    }
+
+    impl UciTransport for RecordingTransport {
+        fn send(&mut self, command: &str) -> io::Result<()> {
+            self.commands
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(command.to_owned());
+            Ok(())
+        }
+
+        fn events(&self) -> &Receiver<EngineEvent> {
+            &self.events
+        }
+
+        fn shutdown(&mut self) {
+            *self
+                .shutdown_called
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        }
+    }
+
     fn path_test_dir(tag: &str) -> PathBuf {
         let id = NEXT_PATH_TEST_ID.fetch_add(1, Ordering::Relaxed);
         let path = env::temp_dir().join(format!(
@@ -1045,6 +1180,61 @@ mod tests {
 
         fs::remove_dir_all(launch_dir).expect("launch fixture is cleaned");
         fs::remove_dir_all(path_dir).expect("PATH fixture is cleaned");
+    }
+
+    #[test]
+    fn injected_transport_runs_the_shared_handshake_and_delivers_events() {
+        let (sender, events) = mpsc::channel();
+        sender
+            .send(EngineEvent::IdName("Injected Engine".to_owned()))
+            .expect("name event is queued");
+        sender
+            .send(EngineEvent::Option(OptionDecl {
+                name: "UCI_Elo".to_owned(),
+                option_type: OptionType::Spin,
+                default: Some("1500".to_owned()),
+                min: Some(1000),
+                max: Some(2500),
+                vars: Vec::new(),
+            }))
+            .expect("option event is queued");
+        sender.send(EngineEvent::UciOk).expect("uciok is queued");
+        sender.send(EngineEvent::ReadyOk).expect("readyok is queued");
+        sender
+            .send(EngineEvent::Score { cp: 17, mate: None })
+            .expect("post-handshake event is queued");
+
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let shutdown_called = Arc::new(Mutex::new(false));
+        let transport = RecordingTransport {
+            commands: Arc::clone(&commands),
+            events,
+            shutdown_called: Arc::clone(&shutdown_called),
+        };
+
+        let mut engine =
+            UciEngine::from_transport(transport).expect("injected peer completes UCI startup");
+
+        assert_eq!(engine.engine_name(), Some("Injected Engine"));
+        assert_eq!(engine.elo_bounds(), Some((1000, 2500)));
+        assert_eq!(
+            engine
+                .events()
+                .recv_timeout(Duration::from_millis(10))
+                .expect("later event remains available to the app"),
+            EngineEvent::Score { cp: 17, mate: None }
+        );
+        assert_eq!(
+            *commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            vec!["uci".to_owned(), "isready".to_owned()]
+        );
+
+        engine.quit().expect("transport accepts quit");
+        assert!(*shutdown_called.lock().unwrap_or_else(|p| p.into_inner()));
+        assert_eq!(
+            *commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            vec!["uci".to_owned(), "isready".to_owned(), "quit".to_owned()]
+        );
     }
 
     // ---- parse_line: handshake and reply lines ----

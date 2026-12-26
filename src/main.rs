@@ -15,45 +15,69 @@
 //! a fully successful boot the closure hands over to the real
 //! application state machine, [`GuiApp`](app::GuiApp).
 
+#[cfg(not(target_arch = "wasm32"))]
 mod app;
 // Keep the baseline board helpers as supported module APIs; the app uses
 // their responsive variants for its current layout.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 mod board;
+#[cfg(not(target_arch = "wasm32"))]
 mod clock;
+#[cfg(not(target_arch = "wasm32"))]
 mod config;
+#[cfg(not(target_arch = "wasm32"))]
 mod engine;
+#[cfg(not(target_arch = "wasm32"))]
 mod game;
+#[cfg(not(target_arch = "wasm32"))]
 mod pieces;
+#[cfg(not(target_arch = "wasm32"))]
 mod pgn;
+#[cfg(not(target_arch = "wasm32"))]
 mod polyglot;
+#[cfg(not(target_arch = "wasm32"))]
 mod rating;
+#[cfg(not(target_arch = "wasm32"))]
 mod root_pointer;
+#[cfg(not(target_arch = "wasm32"))]
 mod sound;
+#[cfg(not(target_arch = "wasm32"))]
 mod style;
 
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use app::{boot_load, resolve_boot_paths, Boot, BootPaths, GuiApp, ReadyBoot};
+#[cfg(not(target_arch = "wasm32"))]
 use config::WindowState;
+#[cfg(not(target_arch = "wasm32"))]
 use engine::UciEngine;
+#[cfg(not(target_arch = "wasm32"))]
 use polyglot::PolyglotBook;
 
 /// Fixed custom titlebar and southeast grip, in logical points.
+#[cfg(not(target_arch = "wasm32"))]
 const WINDOW_CHROME_HEIGHT_PX: f32 =
     style::TITLEBAR_HEIGHT_PX + app::RESIZE_GRIP_SIZE_PX;
+#[cfg(not(target_arch = "wasm32"))]
 const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
+#[cfg(not(target_arch = "wasm32"))]
 const WINDOW_CONTENT_SIZE: [f32; 2] = [
     BOARD_TARGET_PX,
     BOARD_TARGET_PX + style::ICON_BUTTON_PX,
 ];
 /// Initial size snugly fits the board, toolbar, and fixed-height chrome.
+#[cfg(not(target_arch = "wasm32"))]
 const WINDOW_INNER_SIZE: [f32; 2] = [
     WINDOW_CONTENT_SIZE[0],
     WINDOW_CONTENT_SIZE[1] + WINDOW_CHROME_HEIGHT_PX,
 ];
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // Framework diagnostics on demand: `RUST_LOG=eframe=debug,winit=debug`
     // traces the window lifecycle (incl. the close flow) to stderr.
@@ -75,8 +99,14 @@ fn main() -> eframe::Result {
     }))
 }
 
+/// The browser entry is the `cdylib` WebRunner bootstrap in `lib.rs`.
+/// Keep Cargo's binary target valid without invoking the native window API.
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
 /// Native startup geometry derived from persisted logical-point settings.
 /// A separate value keeps the scale/position policy testable without a GUI.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StartupViewportOptions {
     inner_size: [f32; 2],
@@ -84,6 +114,7 @@ struct StartupViewportOptions {
     centered: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptions {
     match window {
         Some(state) => StartupViewportOptions {
@@ -104,6 +135,7 @@ fn startup_viewport_options(window: Option<WindowState>) -> StartupViewportOptio
 
 /// Scale only the board and toolbar content. The titlebar and resize grip
 /// remain fixed logical-point chrome at every saved scale.
+#[cfg(not(target_arch = "wasm32"))]
 fn startup_inner_size(scale: f32) -> [f32; 2] {
     [
         WINDOW_CONTENT_SIZE[0] * scale,
@@ -111,6 +143,7 @@ fn startup_inner_size(scale: f32) -> [f32; 2] {
     ]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn native_options(window: Option<WindowState>) -> eframe::NativeOptions {
     let startup = startup_viewport_options(window);
     let mut viewport = egui::ViewportBuilder::default()
@@ -133,10 +166,13 @@ fn native_options(window: Option<WindowState>) -> eframe::NativeOptions {
 /// Minimal stderr logger for the [`log`] facade, installed only when
 /// `RUST_LOG` is present in the environment. It enables framework and
 /// engine-timing diagnostics without adding output to normal launches.
+#[cfg(not(target_arch = "wasm32"))]
 static DIAG_LOGGER: DiagLogger = DiagLogger;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct DiagLogger;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl log::Log for DiagLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         metadata.level() <= log::max_level()
@@ -154,6 +190,7 @@ impl log::Log for DiagLogger {
 /// Rough `RUST_LOG` parsing: any `debug`/`trace` token enables that
 /// level globally, anything else enables `info`. Per-module filters are
 /// not honored — framework logs are the only producers anyway.
+#[cfg(not(target_arch = "wasm32"))]
 fn init_diag_logging() {
     let Ok(spec) = std::env::var("RUST_LOG") else {
         return;
@@ -172,6 +209,7 @@ fn init_diag_logging() {
 
 /// Run the pre-window boot sequence; failures become [`Boot::Failed`] so
 /// the window still opens and shows what went wrong.
+#[cfg(not(target_arch = "wasm32"))]
 fn prepare_boot() -> Boot {
     let launch_dir = std::env::current_dir().ok();
     let paths: BootPaths = match resolve_boot_paths() {
@@ -235,6 +273,7 @@ fn prepare_boot() -> Boot {
 /// successful boot, otherwise the error UI carrying the message. The
 /// GuzGan theme (`style.rs` — the `design/style.html` tokens) is applied
 /// once here, before either app paints.
+#[cfg(not(target_arch = "wasm32"))]
 fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
     style::apply(&cc.egui_ctx);
     match boot {
@@ -246,12 +285,14 @@ fn build_app(boot: Boot, cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::Ap
 /// The simple fatal-error UI: one window, one message, one hint. Shown
 /// when the boot sequence failed — GuzGan never panics its way out of a
 /// startup problem.
+#[cfg(not(target_arch = "wasm32"))]
 struct ErrorApp {
     message: String,
     titlebar_drag: app::TitlebarDragState,
     root_pointer: root_pointer::RootPointerQuery,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ErrorApp {
     fn new(message: String) -> Self {
         Self {
@@ -262,6 +303,7 @@ impl ErrorApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl eframe::App for ErrorApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         style::opaque_clear_color()
@@ -288,7 +330,7 @@ impl eframe::App for ErrorApp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

@@ -1220,7 +1220,7 @@ impl GameSession {
 
     /// Send the game's mode-aware position command + `go ...` for the
     /// engine's reply on a worker thread and return immediately; the reply arrives
-    /// later as a [`EngineEvent::BestMove`]. This keeps pipe writes and
+    /// later as a [`EngineEvent::BestMove`]. This keeps transport writes and
     /// mutex contention off the UI thread. The engine's own remaining
     /// time goes in its color's field, exactly as UCI requires.
     fn request_engine_move(&mut self) {
@@ -1367,7 +1367,11 @@ impl GameSession {
             }
             // Handshake chatter never matters to a live game.
             EngineEvent::IdName(_) | EngineEvent::Option(_) | EngineEvent::UciOk
-            | EngineEvent::ReadyOk => false,
+            | EngineEvent::ReadyOk
+            | EngineEvent::WorkerDataReady
+            | EngineEvent::WorkerStage(_)
+            | EngineEvent::WorkerFinished
+            | EngineEvent::TransportError(_) => false,
         }
     }
 

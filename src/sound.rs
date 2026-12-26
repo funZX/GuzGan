@@ -8,11 +8,16 @@
 //! initialization or device failure degrades to a silent no-op player
 //! instead of failing the app.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_arch = "wasm32"))]
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
 
 /// Unit-test output rate (production uses the device's configured rate).
@@ -29,6 +34,7 @@ const CLICK_PCM: &[u8] = include_bytes!("../assets/sound/wood_click.pcm");
 
 /// One playback request handled by the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum SoundCommand {
     /// Play the wooden piece-move click once.
     PieceMoved,
@@ -36,10 +42,12 @@ pub enum SoundCommand {
 
 /// Non-blocking sound handle owned by the GUI. Constructing it with
 /// `enabled = false` spawns no thread and leaks no channels.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct SoundPlayer {
     commands: Option<Sender<SoundCommand>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SoundPlayer {
     /// Create the player. When enabled, a dedicated thread initializes the
     /// default output device; failures log a warning and leave the player
@@ -122,11 +130,13 @@ pub fn wooden_click_samples(sample_rate: u32) -> Vec<f32> {
 
 /// Cursor into the click buffer owned by the audio callback.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(target_arch = "wasm32"))]
 struct PlaybackState {
     playing: bool,
     position: usize,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PlaybackState {
     fn trigger(&mut self) {
         self.playing = true;
@@ -136,6 +146,7 @@ impl PlaybackState {
 
 /// Read the next mono sample for the callback. Returning to silence after
 /// one pass keeps every click identical and bounded to the click buffer.
+#[cfg(not(target_arch = "wasm32"))]
 fn next_sample(click: &[f32], state: &mut PlaybackState) -> f32 {
     if !state.playing || state.position >= click.len() {
         state.playing = false;
@@ -149,6 +160,7 @@ fn next_sample(click: &[f32], state: &mut PlaybackState) -> f32 {
     sample
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fill_output<T>(
     data: &mut [T],
     channels: usize,
@@ -168,10 +180,12 @@ fn fill_output<T>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 type AudioResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Audio-thread body: open the default output stream, keep it alive while
 /// handling playback requests, and stop when the GUI drops its sender.
+#[cfg(not(target_arch = "wasm32"))]
 fn run_audio(receiver: Receiver<SoundCommand>) -> AudioResult<()> {
     let host = cpal::default_host();
     let device = host
@@ -220,6 +234,7 @@ fn run_audio(receiver: Receiver<SoundCommand>) -> AudioResult<()> {
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn build_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -239,7 +254,96 @@ where
     Ok(stream)
 }
 
-#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+    use web_sys::{AudioBuffer, AudioContext};
+
+    use super::wooden_click_samples;
+
+    struct BrowserAudio {
+        context: AudioContext,
+        click: AudioBuffer,
+    }
+
+    /// Optional Web Audio player. Context creation and resume are deferred
+    /// until `activate`, which the app calls directly from its Play gesture.
+    pub struct SoundPlayer {
+        enabled: bool,
+        activation_attempted: bool,
+        audio: Option<BrowserAudio>,
+    }
+
+    impl SoundPlayer {
+        pub fn new(enabled: bool) -> Self {
+            Self {
+                enabled,
+                activation_attempted: false,
+                audio: None,
+            }
+        }
+
+        /// Initialize synchronously during a trusted browser gesture. The
+        /// resume call is issued before scheduling any future to observe it.
+        pub fn activate(&mut self) {
+            if !self.enabled || self.activation_attempted {
+                return;
+            }
+            self.activation_attempted = true;
+
+            let Ok(context) = AudioContext::new() else {
+                return;
+            };
+            if let Ok(resume) = context.resume() {
+                spawn_local(async move {
+                    // Audio is optional; consume policy/device rejection.
+                    let _ = JsFuture::from(resume).await;
+                });
+            }
+
+            let rate = context.sample_rate().round() as u32;
+            let click = wooden_click_samples(rate);
+            if click.is_empty() || click.len() > u32::MAX as usize {
+                return;
+            }
+            let Ok(buffer) = context.create_buffer(1, click.len() as u32, rate as f32) else {
+                return;
+            };
+            if buffer.copy_to_channel(&click, 0).is_err() {
+                return;
+            }
+
+            self.audio = Some(BrowserAudio { context, click: buffer });
+        }
+
+        /// Play a fresh one-shot source over the cached context and buffer.
+        /// Every Web Audio graph operation is best-effort.
+        pub fn piece_moved(&self) {
+            if !self.enabled {
+                return;
+            }
+            let Some(audio) = &self.audio else {
+                return;
+            };
+            let Ok(source) = audio.context.create_buffer_source() else {
+                return;
+            };
+            source.set_buffer(Some(&audio.click));
+            if source
+                .connect_with_audio_node(&audio.context.destination())
+                .is_err()
+            {
+                return;
+            }
+            let _ = source.start();
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use browser::SoundPlayer;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

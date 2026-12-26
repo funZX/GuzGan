@@ -1,0 +1,127 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  queue: max
+
+jobs:
+  build:
+    name: Build WebAssembly site
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build
+    steps:
+      - name: Check out GuzGan source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out pinned Rodent fork source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: funZX/rodent-iv
+          ref: 9b8a27b7c5ef28ffeeeff539999b34ec63478bd4
+          path: rodent-iv
+          persist-credentials: false
+
+      - name: Verify pinned Rodent fork commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_commit="$(git -C rodent-iv rev-parse HEAD)"
+          expected_commit="9b8a27b7c5ef28ffeeeff539999b34ec63478bd4"
+          if [[ "$actual_commit" != "$expected_commit" ]]; then
+            echo "::error::Expected Rodent source $expected_commit, got $actual_commit."
+            exit 1
+          fi
+
+      - name: Install WebAssembly Rust target
+        run: rustup target add --toolchain stable wasm32-unknown-unknown
+
+      - name: Install pinned Trunk
+        run: cargo install --locked --version 0.22.3 trunk
+
+      - name: Provision pinned Emscripten SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          emsdk_dir="$RUNNER_TEMP/emsdk"
+          git init "$emsdk_dir"
+          git -C "$emsdk_dir" remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C "$emsdk_dir" fetch --depth=1 origin 62a853cd3b3134398ce85cde8bb5cbb2ef0194cb
+          git -C "$emsdk_dir" checkout --detach FETCH_HEAD
+          "$emsdk_dir/emsdk" install 4.0.10
+          "$emsdk_dir/emsdk" activate 4.0.10
+          echo "EMSDK=$emsdk_dir" >> "$GITHUB_ENV"
+          echo "$emsdk_dir" >> "$GITHUB_PATH"
+          echo "$emsdk_dir/upstream/emscripten" >> "$GITHUB_PATH"
+
+      - name: Build pinned Rodent browser engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$EMSDK/emsdk_env.sh"
+          RODENT_SPIKE_BUILD_DIR="$RODENT_WASM_BUILD_DIR" \
+            bash rodent-iv/tools/rodent-wasm-spike/build.sh
+
+      - name: Stage browser engine and licensing assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.js" rodent.js
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.wasm" rodent.wasm
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.data" rodent.data
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/harness/worker-bootstrap.js" engine/worker-bootstrap.js
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/harness/engine-worker.js" engine/engine-worker.js
+
+      - name: Build Trunk site
+        run: cargo +stable check --locked --target wasm32-unknown-unknown && trunk build --release
+
+      - name: Verify Pages site contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          for asset in \
+            index.html \
+            engine/worker-bootstrap.js \
+            engine/engine-worker.js \
+            rodent.js \
+            rodent.wasm \
+            rodent.data \
+            LICENSE \
+            LICENSE-DejaVu.txt \
+            THIRD-PARTY-NOTICES.md \
+            LICENSE-Rodent-IV.txt; do
+            test -s "dist/$asset"
+          done
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: dist/
+
+  deploy:
+    name: Deploy Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

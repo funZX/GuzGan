@@ -1158,6 +1158,10 @@ dependencies = [
  "shakmaty",
  "toml",
  "toml_edit",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "x11rb",
 ]
 

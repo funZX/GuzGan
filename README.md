@@ -78,7 +78,7 @@ Capped games remain rated when you choose rated play, but capped engine play can
 
 ## UCI engine
 
-GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options.
+Native GuzGan releases do not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options. The separate GitHub Pages build bundles the pinned Rodent IV WebAssembly engine and its data; see the web-engine and licensing notices below.
 
 Absolute `engine_command` paths are not rebased. Relative paths resolve from the directory where you launched GuzGan; a bare name such as `stockfish` is checked there first, then on `PATH`. After resolving the executable, GuzGan starts the engine with its own executable directory as the working directory, so adjacent engine data files remain available.
 
@@ -163,6 +163,29 @@ value = "/tmp/stockfish.log"
 ```
 
 Use an absolute, writable log path and make sure its parent directory exists. A relative path is resolved from the engine process's working directory (the engine executable's directory), not from `config.toml`; Stockfish replaces the old log contents when it opens the file. On Windows, use an absolute path such as `C:\\Users\\Alice\\AppData\\Local\\GuzGan\\stockfish.log`.
+
+## Licensing and third-party notices
+
+The root [`LICENSE`](LICENSE) applies to GuzGan-authored code and documentation
+under MIT; it does not change the terms that apply to third-party components.
+The project statically links `shakmaty` under GPL-3.0-or-later, so distributing
+the combined desktop application requires GPL-compatible terms; MIT alone is
+not the distribution license for that combined application. The WebAssembly
+site separately includes Rodent IV engine/data from
+[funZX/rodent-iv](https://github.com/funZX/rodent-iv), also GPL-3.0-or-later.
+The web engine's consumer pin, corresponding-source availability, and license
+text are documented in the [third-party notices](THIRD-PARTY-NOTICES.md), which
+the published site links alongside a copy of the fork's license.
+
+## GitHub Pages
+
+The Pages site is built and deployed from every push to `master`. Before its
+first deployment, set **Settings → Pages → Build and deployment → Source** to
+**GitHub Actions**. The Trunk build uses `/GuzGan/` as its public URL so the app
+and engine assets resolve under the repository's project-site path.
+
+This is general project information, not legal advice. Consult qualified legal
+counsel about obligations for a specific use or distribution.
 
 The config file is created on first run at:
 

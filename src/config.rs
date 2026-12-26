@@ -53,6 +53,10 @@ const MAX_WINDOW_SCALE: f32 = 1.5;
 /// Keep persisted logical-point positions within a generous but finite range.
 const MAX_WINDOW_POSITION: i32 = 1_000_000;
 
+/// Immutable, build-time configuration used only by the browser target.
+#[cfg(any(target_arch = "wasm32", test))]
+const WEB_CONFIG_TOML: &str = include_str!("web-config.toml");
+
 /// Engine executable name shipped next to the application.
 const ENGINE_EXE_NAME: &str = "rodent";
 
@@ -207,7 +211,14 @@ pub struct Config {
     pub polyglot_book_enabled: bool,
     /// Polyglot `.bin` book path. Optional; defaults to `rodent.bin` beside the
     /// running executable. Config loading does not require the file to exist.
-    #[serde(default = "default_polyglot_book_path")]
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        serde(default = "default_polyglot_book_path")
+    )]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        serde(default = "default_web_polyglot_book_path")
+    )]
     pub polyglot_book_path: PathBuf,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
@@ -248,6 +259,12 @@ fn default_chess960_enabled() -> bool {
 /// Serde default for the optional adaptive engine time cap field.
 fn default_adaptive_engine_time_cap_enabled() -> bool {
     true
+}
+
+/// The web config intentionally has no GuzGan Polyglot path.
+#[cfg(target_arch = "wasm32")]
+fn default_web_polyglot_book_path() -> PathBuf {
+    PathBuf::new()
 }
 
 /// Everything that can go wrong while resolving paths, reading, parsing, or
@@ -321,7 +338,9 @@ impl Config {
                     .to_owned(),
             ));
         }
-        if self.polyglot_book_path.as_os_str().is_empty() {
+        if self.polyglot_book_path.as_os_str().is_empty()
+            && (cfg!(not(target_arch = "wasm32")) || self.polyglot_book_enabled)
+        {
             return Err(ConfigError::Invalid(
                 "polyglot_book_path must not be empty".to_owned(),
             ));
@@ -401,6 +420,15 @@ pub fn parse_config(text: &str) -> Result<Config, ConfigError> {
         toml::from_str(text).map_err(|error| ConfigError::Parse(error.to_string()))?;
     config.validate()?;
     Ok(config)
+}
+
+/// Parse the browser's immutable compile-time configuration.
+///
+/// This path deliberately avoids all native config and data path resolution
+/// and performs no filesystem access.
+#[cfg(target_arch = "wasm32")]
+pub fn load_web_config() -> Result<Config, ConfigError> {
+    parse_config(WEB_CONFIG_TOML)
 }
 
 /// Where GuzGan keeps its configuration: `%LOCALAPPDATA%\\GuzGan` on
@@ -621,6 +649,82 @@ mod tests {
         assert!(
             !text.contains("Personality"),
             "the default config must not ship engine-specific options"
+        );
+    }
+
+    #[test]
+    fn embedded_web_config_selects_rodent_dynamic_and_disables_polyglot() {
+        let config = parse_config(WEB_CONFIG_TOML).expect("embedded web config parses");
+
+        assert_eq!(config.engine_command, "rodent");
+        assert!(!config.polyglot_book_enabled);
+        assert!(
+            !WEB_CONFIG_TOML.contains("polyglot_book_path"),
+            "the web input must not name an app-side Polyglot file"
+        );
+        assert_eq!(
+            config
+                .engine_options
+                .iter()
+                .find(|option| option.name == "Personality")
+                .map(|option| option.value.as_str()),
+            Some("Dynamic")
+        );
+        assert_eq!(
+            config
+                .engine_options
+                .iter()
+                .find(|option| option.name == "Ponder")
+                .map(|option| option.value.as_str()),
+            Some("false")
+        );
+        assert!(config.sound);
+        assert!(config.chess960);
+        assert!(config.adaptive_engine_time_cap);
+        assert_eq!(config.player_name, "Player");
+        assert!(
+            !["/home/", "/Users/", "C:\\", "~/.", "/private/"]
+                .iter()
+                .any(|private_path| WEB_CONFIG_TOML.contains(private_path)),
+            "the web input must not embed machine-specific paths"
+        );
+        #[cfg(target_arch = "wasm32")]
+        assert!(config.polyglot_book_path.as_os_str().is_empty());
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn web_loader_returns_the_embedded_config_without_native_book_paths() {
+        let config = load_web_config().expect("compile-time web config loads");
+
+        assert_eq!(config.engine_command, "rodent");
+        assert!(!config.polyglot_book_enabled);
+        assert!(config.polyglot_book_path.as_os_str().is_empty());
+        assert!(config
+            .engine_options
+            .iter()
+            .any(|option| option.name == "Personality" && option.value == "Dynamic"));
+        assert!(config
+            .engine_options
+            .iter()
+            .any(|option| option.name == "Ponder" && option.value == "false"));
+    }
+
+    #[test]
+    fn native_default_config_keeps_its_polyglot_path_and_ponder_behavior() {
+        let config = default_config();
+        let executable = env::current_exe().expect("test executable path is available");
+        let expected_book = default_polyglot_book_path_from_exe(&executable);
+
+        assert_eq!(config.polyglot_book_path, expected_book);
+        assert!(!config.polyglot_book_enabled);
+        assert_eq!(
+            config
+                .engine_options
+                .iter()
+                .find(|option| option.name == "Ponder")
+                .map(|option| option.value.as_str()),
+            Some("true")
         );
     }
 

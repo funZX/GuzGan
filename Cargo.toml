@@ -5,29 +5,11 @@ edition = "2024"
 description = "GuzGan: a minimal chess training app for rated games against a UCI engine"
 license = "MIT"
 
-[dependencies]
-# GUI toolkit (re-exports egui 0.38).
-# X11-only backend (no `wayland`): winit otherwise prefers the Wayland
-# backend when WAYLAND_DISPLAY is set (e.g. WSLg) and crashes with
-# `NoWaylandLib` when libwayland-client is absent. X11 runs fine under
-# VcXsrv/X410/WSLg's X server.
-# - `winit/default` (eframe internal passthrough) is not referenceable from
-#   a dependency features list; transitive deps enable what winit needs.
-# - `accesskit` is dropped: accesskit_winit's defaults force-enable
-#   `winit/wayland`, which would reintroduce the crash.
-# - `wgpu` (not `glow`): the glow/glutin path cannot find a GL config on
-#   VcXsrv at all (`NoGlutinConfigs ... BadConfig`). wgpu's EGL surface
-#   works there; a separate display-update investigation is ongoing.
-eframe = { version = "=0.38.1", default-features = false, features = [
-    "clipboard",
-    "default_fonts",
-    "links",
-    "system_fonts",
-    "web_screen_reader",
-    "wgpu",
-    "x11",
-] }
+[lib]
+name = "guzgan_web"
+crate-type = ["cdylib", "rlib"]
 
+[dependencies]
 # SVG loading for the compile-time-embedded `assets/vector/*.svg` set
 # (resvg backend re-rasterizes at display size — crisp at any window size).
 egui_extras = { version = "=0.38.1", features = ["svg"] }
@@ -55,17 +37,73 @@ serde_json = "=1.0.157"
 # in main.rs that traces the eframe/winit window-close flow.
 log = "=0.4.35"
 
-# Audio output for the procedural engine-move click (ALSA on Linux,
-# WASAPI on Windows). Default features are empty — no extra backends,
-# no decoder or WAV file.
-cpal = { version = "=0.18.2", default-features = false }
-
 # Exact root pointer for app-managed Linux window movement. winit does not
 # expose its X11 connection, so a small pure-Rust secondary connection asks
 # the X server directly instead of reconstructing coordinates from lagging
 # window geometry. Already in the graph via winit.
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", default-features = false }
+
+# Keep the native renderer/platform feature selection isolated from browser
+# builds; the native run_native path and dependency features remain unchanged.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Audio output for the procedural engine-move click (ALSA on Linux,
+# WASAPI on Windows). Default features are empty — no extra backends,
+# no decoder or WAV file. Browser builds use Web Audio instead.
+cpal = { version = "=0.18.2", default-features = false }
+# GUI toolkit (re-exports egui 0.38).
+# X11-only backend (no `wayland`): winit otherwise prefers the Wayland
+# backend when WAYLAND_DISPLAY is set (e.g. WSLg) and crashes with
+# `NoWaylandLib` when libwayland-client is absent. X11 runs fine under
+# VcXsrv/X410/WSLg's X server.
+# - `winit/default` (eframe internal passthrough) is not referenceable from
+#   a dependency features list; transitive deps enable what winit needs.
+# - `accesskit` is dropped: accesskit_winit's defaults force-enable
+#   `winit/wayland`, which would reintroduce the crash.
+# - `wgpu` (not `glow`): the glow/glutin path cannot find a GL config on
+#   VcXsrv at all (`NoGlutinConfigs ... BadConfig`). wgpu's EGL surface
+#   works there; a separate display-update investigation is ongoing.
+eframe = { version = "=0.38.1", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "links",
+    "system_fonts",
+    "web_screen_reader",
+    "wgpu",
+    "x11",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Browser renderer and font setup; intentionally exclude native system-font
+# discovery and platform-window features.
+eframe = { version = "=0.38.1", default-features = false, features = [
+    "default_fonts",
+    "web_screen_reader",
+    "wgpu",
+] }
+# Direct bindings used by the app-owned Worker/UCI bridge. Keep these out
+# of native dependency behavior; versions match the committed Cargo.lock.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-time = "=1.1.0"
+web-sys = { version = "=0.3.107", features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "BaseAudioContext",
+    "Document",
+    "ErrorEvent",
+    "Event",
+    "EventTarget",
+    "HtmlCanvasElement",
+    "MessageEvent",
+    "Node",
+    "Url",
+    "Window",
+    "Worker",
+] }
 
 [dev-dependencies]
 # Headless rasterization guard in the pieces.rs tests: proves every embedded

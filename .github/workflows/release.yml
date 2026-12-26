@@ -135,11 +135,124 @@ jobs:
           path: GuzGan-windows-x64.zip
           if-no-files-found: error
 
+  build_wasm:
+    name: Build WebAssembly release
+    needs: tag_guard
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build
+    steps:
+      - name: Check out GuzGan source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check out pinned Rodent fork source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: funZX/rodent-iv
+          ref: 9b8a27b7c5ef28ffeeeff539999b34ec63478bd4
+          path: rodent-iv
+          persist-credentials: false
+
+      - name: Verify pinned Rodent fork commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_commit="$(git -C rodent-iv rev-parse HEAD)"
+          expected_commit="9b8a27b7c5ef28ffeeeff539999b34ec63478bd4"
+          if [[ "$actual_commit" != "$expected_commit" ]]; then
+            echo "::error::Expected Rodent source $expected_commit, got $actual_commit."
+            exit 1
+          fi
+
+      - name: Install WebAssembly Rust target
+        run: rustup target add --toolchain stable wasm32-unknown-unknown
+
+      - name: Install pinned Trunk
+        run: cargo install --locked --version 0.22.3 trunk
+
+      - name: Provision pinned Emscripten SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          emsdk_dir="$RUNNER_TEMP/emsdk"
+          git init "$emsdk_dir"
+          git -C "$emsdk_dir" remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C "$emsdk_dir" fetch --depth=1 origin 62a853cd3b3134398ce85cde8bb5cbb2ef0194cb
+          git -C "$emsdk_dir" checkout --detach FETCH_HEAD
+          "$emsdk_dir/emsdk" install 4.0.10
+          "$emsdk_dir/emsdk" activate 4.0.10
+          echo "EMSDK=$emsdk_dir" >> "$GITHUB_ENV"
+          echo "$emsdk_dir" >> "$GITHUB_PATH"
+          echo "$emsdk_dir/upstream/emscripten" >> "$GITHUB_PATH"
+
+      - name: Build pinned Rodent browser engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$EMSDK/emsdk_env.sh"
+          RODENT_SPIKE_BUILD_DIR="$RODENT_WASM_BUILD_DIR" \
+            bash rodent-iv/tools/rodent-wasm-spike/build.sh
+
+      - name: Stage browser engine and licensing assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.js" rodent.js
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.wasm" rodent.wasm
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.data" rodent.data
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/harness/worker-bootstrap.js" engine/worker-bootstrap.js
+          install -Dm0644 "$RODENT_WASM_BUILD_DIR/harness/engine-worker.js" engine/engine-worker.js
+
+      - name: Build WebAssembly site
+        run: cargo +stable check --locked --target wasm32-unknown-unknown && trunk build --release
+
+      - name: Package WebAssembly release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          for asset in \
+            index.html \
+            engine/worker-bootstrap.js \
+            engine/engine-worker.js \
+            rodent.js \
+            rodent.wasm \
+            rodent.data \
+            LICENSE \
+            LICENSE-DejaVu.txt \
+            THIRD-PARTY-NOTICES.md \
+            LICENSE-Rodent-IV.txt; do
+            test -s "dist/$asset"
+          done
+          (cd dist && zip -qr "$GITHUB_WORKSPACE/GuzGan-wasm.zip" .)
+          for asset in \
+            index.html \
+            engine/worker-bootstrap.js \
+            engine/engine-worker.js \
+            rodent.js \
+            rodent.wasm \
+            rodent.data \
+            LICENSE \
+            LICENSE-DejaVu.txt \
+            THIRD-PARTY-NOTICES.md \
+            LICENSE-Rodent-IV.txt; do
+            unzip -Z1 GuzGan-wasm.zip | grep -Fxq "$asset"
+          done
+
+      - name: Upload WebAssembly release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-wasm
+          path: GuzGan-wasm.zip
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
     needs:
       - build_ubuntu
       - build_windows
+      - build_wasm
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -156,6 +269,7 @@ jobs:
         run: |
           test -f dist/GuzGan-linux-x64.tar.gz
           test -f dist/GuzGan-windows-x64.zip
+          test -f dist/GuzGan-wasm.zip
 
       - name: Create GitHub release
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"

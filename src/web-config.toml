@@ -1,0 +1,23 @@
+# Read-only browser configuration, embedded at compile time.
+engine_command = "rodent"
+player_name = "Player"
+sound = true
+chess960 = true
+adaptive_engine_time_cap = true
+polyglot_book_enabled = false
+
+[[engine_option]]
+name = "Hash"
+value = "64"
+
+[[engine_option]]
+name = "Threads"
+value = "1"
+
+[[engine_option]]
+name = "Personality"
+value = "Dynamic"
+
+[[engine_option]]
+name = "Ponder"
+value = "false"
