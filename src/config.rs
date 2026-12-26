@@ -103,6 +103,16 @@ fn default_polyglot_book_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR.to_string()).join(POLYGLOT_BOOK_FILE))
 }
 
+/// Resolve a configured path against the directory from which GuzGan was
+/// launched, keeping absolute paths unchanged.
+pub(crate) fn resolve_launch_relative_path(path: &Path, launch_dir: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        launch_dir.join(path)
+    }
+}
+
 /// Pure: escape a value for a TOML basic (double-quoted) string.
 fn escape_toml_basic_string(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
@@ -129,7 +139,7 @@ fn default_config_toml(engine_command: &str) -> String {
         escape_toml_basic_string(&default_polyglot_book_path().to_string_lossy());
     format!(
         r#"# GuzGan configuration
-engine_command = "{engine_command}"   # engine executable path or name found on PATH
+engine_command = "{engine_command}"   # absolute/launch-relative engine path or name found on PATH
 player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
 chess960 = true                # show the Chess960 new-game toolbar option
@@ -170,7 +180,8 @@ pub struct EngineOption {
 /// Parsed contents of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
-    /// Engine executable: a path or a bare name resolved via `$PATH`.
+    /// Engine executable: an absolute path, a path relative to GuzGan's
+    /// launch directory, or a bare name checked there before `$PATH`.
     /// Required; an empty command could never spawn an engine, so
     /// validation rejects it at the load boundary.
     pub engine_command: String,
@@ -982,6 +993,22 @@ mod tests {
         assert_eq!(
             book_path,
             exe.parent().expect("executable parent").join("rodent.bin")
+        );
+    }
+
+    #[test]
+    fn configured_relative_paths_resolve_from_launch_directory() {
+        let launch_dir = env::temp_dir().join("guzgan-launch");
+        let relative = Path::new("books/openings.bin");
+        let absolute = launch_dir.join("books").join("openings.bin");
+
+        assert_eq!(
+            resolve_launch_relative_path(relative, &launch_dir),
+            launch_dir.join(relative)
+        );
+        assert_eq!(
+            resolve_launch_relative_path(&absolute, &launch_dir),
+            absolute
         );
     }
 

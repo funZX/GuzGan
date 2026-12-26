@@ -80,6 +80,8 @@ Capped games remain rated when you choose rated play, but capped engine play can
 
 GuzGan does not include an engine. On first run, the generated `config.toml` sets `engine_command` to `rodent` in the same directory as the GuzGan executable; you can change it to another executable path or a command available on your `PATH`. The engine must declare `UCI_LimitStrength` and `UCI_Elo`; otherwise rated play is refused. For each game, GuzGan sends a declared `UCI_Chess960` option first, then `UCI_Elo` and `UCI_LimitStrength`, before `ucinewgame`. Optional `[[engine_option]]` entries in the config set engine-specific options.
 
+Absolute `engine_command` paths are not rebased. Relative paths resolve from the directory where you launched GuzGan; a bare name such as `stockfish` is checked there first, then on `PATH`. After resolving the executable, GuzGan starts the engine with its own executable directory as the working directory, so adjacent engine data files remain available.
+
 ### Polyglot opening book
 
 Opening-book use is opt-in. The generated config sets `polyglot_book_enabled = false`; configs that omit it also default to disabled. GuzGan bundles no book. Enable it and set the exact `.bin` path with:
@@ -89,7 +91,7 @@ polyglot_book_enabled = true
 polyglot_book_path = "/path/to/openings.bin"
 ```
 
-The generated `polyglot_book_path` defaults to the running executable's absolute parent directory joined with `rodent.bin`. Set `polyglot_book_path` to override that location. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
+The generated `polyglot_book_path` defaults to the running executable's absolute parent directory joined with `rodent.bin`. Set `polyglot_book_path` to override that location; an absolute override is not rebased, while a relative override resolves from the directory where you launched GuzGan. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
 
 When using Rodent IV's `Personality` option, it is recommended to set `polyglot_book_enabled = false` so GuzGan's external book does not override Rodent's personality-specific opening choices.
 

@@ -173,6 +173,7 @@ fn init_diag_logging() {
 /// Run the pre-window boot sequence; failures become [`Boot::Failed`] so
 /// the window still opens and shows what went wrong.
 fn prepare_boot() -> Boot {
+    let launch_dir = std::env::current_dir().ok();
     let paths: BootPaths = match resolve_boot_paths() {
         Ok(paths) => paths,
         Err(error) => return Boot::Failed(error.to_string()),
@@ -199,12 +200,18 @@ fn prepare_boot() -> Boot {
         }
     };
     let opening_book = if data.config.polyglot_book_enabled {
-        match PolyglotBook::load(&data.config.polyglot_book_path) {
+        let book_path = launch_dir
+            .as_deref()
+            .map(|directory| {
+                config::resolve_launch_relative_path(&data.config.polyglot_book_path, directory)
+            })
+            .unwrap_or_else(|| data.config.polyglot_book_path.clone());
+        match PolyglotBook::load(&book_path) {
             Ok(book) => Some(Arc::new(book)),
             Err(error) => {
                 log::warn!(
                     "could not load opening book `{}`: {error}; continuing without it",
-                    data.config.polyglot_book_path.display()
+                    book_path.display()
                 );
                 None
             }

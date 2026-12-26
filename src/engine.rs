@@ -864,17 +864,39 @@ fn spawn_process(command: &str) -> Result<(Child, ChildStdin, ChildStdout), Engi
 /// executable's parent as its working directory on all platforms.
 fn resolve_executable(program: &str) -> Option<PathBuf> {
     let path = Path::new(program);
-    let has_directory = path.is_absolute() || path.components().count() > 1;
-    if has_directory {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            env::current_dir().ok()?.join(path)
-        };
-        return absolute.canonicalize().ok();
+    if path.is_absolute() {
+        return path.canonicalize().ok();
+    }
+    let launch_dir = env::current_dir().ok()?;
+    let search_path = env::var_os("PATH");
+    resolve_executable_from(program, &launch_dir, search_path.as_deref())
+}
+
+/// Resolve from the launch directory first. Explicit relative paths stay
+/// anchored there; bare names fall back to `PATH` when no local executable
+/// exists.
+fn resolve_executable_from(
+    program: &str,
+    launch_dir: &Path,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return path.canonicalize().ok();
     }
 
-    let search_path = env::var_os("PATH")?;
+    let launch_relative = crate::config::resolve_launch_relative_path(path, launch_dir);
+    if path.components().count() > 1 {
+        return launch_relative.canonicalize().ok();
+    }
+    if let Some(local_executable) = executable_candidates(launch_relative)
+        .into_iter()
+        .find_map(|candidate| candidate.canonicalize().ok())
+    {
+        return Some(local_executable);
+    }
+
+    let search_path = search_path?;
     env::split_paths(&search_path)
         .flat_map(|directory| executable_candidates(directory.join(path)))
         .find_map(|candidate| candidate.canonicalize().ok())
@@ -950,7 +972,80 @@ fn start_reader_thread(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
     use super::*;
+
+    static NEXT_PATH_TEST_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn path_test_dir(tag: &str) -> PathBuf {
+        let id = NEXT_PATH_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "guzgan-engine-path-{tag}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("path-test directory is created");
+        path
+    }
+
+    #[test]
+    fn bare_engine_name_prefers_launch_directory_then_falls_back_to_path() {
+        let launch_dir = path_test_dir("launch");
+        let path_dir = path_test_dir("path");
+        let local_program = launch_dir.join("stockfish");
+        let path_program = path_dir.join("stockfish");
+        fs::write(&local_program, b"local").expect("local engine fixture is created");
+        fs::write(&path_program, b"path").expect("PATH engine fixture is created");
+        let search_path = env::join_paths([path_dir.as_path()]).expect("PATH is encoded");
+
+        assert_eq!(
+            resolve_executable_from("stockfish", &launch_dir, Some(&search_path)),
+            Some(local_program.canonicalize().expect("local path resolves"))
+        );
+
+        fs::remove_file(&local_program).expect("local engine fixture is removed");
+        assert_eq!(
+            resolve_executable_from("stockfish", &launch_dir, Some(&search_path)),
+            Some(path_program.canonicalize().expect("PATH path resolves"))
+        );
+
+        fs::remove_dir_all(launch_dir).expect("launch fixture is cleaned");
+        fs::remove_dir_all(path_dir).expect("PATH fixture is cleaned");
+    }
+
+    #[test]
+    fn explicit_relative_engine_path_uses_launch_directory() {
+        let launch_dir = path_test_dir("relative");
+        let path_dir = path_test_dir("relative-path");
+        let relative_program = PathBuf::from("engines").join("stockfish");
+        let local_program = launch_dir.join(&relative_program);
+        let path_program = path_dir.join(&relative_program);
+        fs::create_dir_all(local_program.parent().expect("relative parent exists"))
+            .expect("relative engine directory is created");
+        fs::create_dir_all(path_program.parent().expect("PATH parent exists"))
+            .expect("PATH engine directory is created");
+        fs::write(&local_program, b"local").expect("relative engine fixture is created");
+        fs::write(&path_program, b"path").expect("PATH engine fixture is created");
+        let search_path = env::join_paths([path_dir.as_path()]).expect("PATH is encoded");
+
+        assert_eq!(
+            resolve_executable_from(
+                &relative_program.to_string_lossy(),
+                &launch_dir,
+                Some(&search_path)
+            ),
+            Some(
+                local_program
+                    .canonicalize()
+                    .expect("launch-relative path resolves")
+            )
+        );
+
+        fs::remove_dir_all(launch_dir).expect("launch fixture is cleaned");
+        fs::remove_dir_all(path_dir).expect("PATH fixture is cleaned");
+    }
 
     // ---- parse_line: handshake and reply lines ----
 
