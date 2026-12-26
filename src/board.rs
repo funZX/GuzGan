@@ -495,20 +495,17 @@ fn click_outcome(
         }
         None => ClickOutcome::Selection(InteractionState::Idle),
 
-        // Second click on the selected piece keeps it selected.
-        Some(from) if clicked == from => {
-            ClickOutcome::Selection(InteractionState::PieceSelected { from })
-        }
-
-        // Second click on another own piece reselects.
-        Some(_) if owns_clicked => {
-            ClickOutcome::Selection(InteractionState::PieceSelected { from: clicked })
-        }
-
-        // Second click on a target square: the plain move, the promotion
-        // picker, or nothing — illegal targets clear the selection.
+        // Check the legal move before reselection: a Chess960 castle can
+        // land on its own rook's square or leave the king on its current
+        // square.
         Some(from) => match game.move_from_to(from, clicked) {
             Some(m) => ClickOutcome::Move(m),
+            None if clicked == from => {
+                ClickOutcome::Selection(InteractionState::PieceSelected { from })
+            }
+            None if owns_clicked => {
+                ClickOutcome::Selection(InteractionState::PieceSelected { from: clicked })
+            }
             None if game.is_promotion(from, clicked) => {
                 ClickOutcome::PromotionPending { from, to: clicked }
             }
@@ -1084,6 +1081,7 @@ fn premove_promotion_candidate(
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+    use shakmaty::CastlingMode;
 
     #[test]
     fn piece_ink_center_has_the_role_specific_optical_alignment() {
@@ -1697,6 +1695,42 @@ mod tests {
             }
             other => panic!("expected the castling move, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn chess960_castling_click_on_the_rook_landing_square_plays_the_castle() {
+        let game = GameState::from_fen(
+            "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("Chess960 castling position parses");
+
+        let outcome = click_outcome(
+            InteractionState::PieceSelected { from: Square::B1 },
+            Square::G1,
+            &game,
+            Color::White,
+        );
+
+        assert!(matches!(outcome, ClickOutcome::Move(m) if m.is_castle()));
+    }
+
+    #[test]
+    fn chess960_castling_click_on_the_stationary_king_plays_the_castle() {
+        let game = GameState::from_fen(
+            "4k3/8/8/8/8/8/8/6KR w H - 0 1",
+            CastlingMode::Chess960,
+        )
+        .expect("stationary-king castling position parses");
+
+        let outcome = click_outcome(
+            InteractionState::PieceSelected { from: Square::G1 },
+            Square::G1,
+            &game,
+            Color::White,
+        );
+
+        assert!(matches!(outcome, ClickOutcome::Move(m) if m.is_castle()));
     }
 
     #[test]
