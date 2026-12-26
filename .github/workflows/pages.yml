@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: funZX/rodent-iv
-          ref: 9b8a27b7c5ef28ffeeeff539999b34ec63478bd4
+          ref: 70f6fe80025c4c469ecf12ea7131909391146146
           path: rodent-iv
           persist-credentials: false
 
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           actual_commit="$(git -C rodent-iv rev-parse HEAD)"
-          expected_commit="9b8a27b7c5ef28ffeeeff539999b34ec63478bd4"
+          expected_commit="70f6fe80025c4c469ecf12ea7131909391146146"
           if [[ "$actual_commit" != "$expected_commit" ]]; then
             echo "::error::Expected Rodent source $expected_commit, got $actual_commit."
             exit 1
