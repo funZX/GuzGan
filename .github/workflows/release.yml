@@ -141,8 +141,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    env:
-      RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build
     steps:
       - name: Check out GuzGan source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -189,6 +187,8 @@ jobs:
 
       - name: Build pinned Rodent browser engine
         shell: bash
+        env:
+          RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build
         run: |
           set -euo pipefail
           source "$EMSDK/emsdk_env.sh"
@@ -197,6 +197,8 @@ jobs:
 
       - name: Stage browser engine and licensing assets
         shell: bash
+        env:
+          RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build
         run: |
           set -euo pipefail
           install -Dm0644 "$RODENT_WASM_BUILD_DIR/rodent.js" rodent.js
