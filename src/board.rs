@@ -523,27 +523,13 @@ struct Target {
     capture: bool,
 }
 
-/// Where a move lands in UI terms: castling counts as the king's
-/// destination square (e.g. e1 -> g1), matching the king-landing queries
-/// of `game.rs` (`move_from_to`, `is_promotion`), which keep their own
-/// private translation of this rule.
-fn landing_square(m: Move) -> Square {
-    match m {
-        Move::Castle { king, rook } => {
-            let file = if rook > king { File::G } else { File::C };
-            Square::from_coords(file, king.rank())
-        }
-        _ => m.to(),
-    }
-}
-
 /// The legal destinations of the piece on `from`: what the highlight
 /// overlay paints for a selection.
 fn legal_targets(game: &GameState, from: Square) -> Vec<Target> {
     game.moves_from(from)
         .into_iter()
         .map(|m| Target {
-            square: landing_square(m),
+            square: game.move_input_target_square(m),
             capture: m.is_capture(),
         })
         .collect()
@@ -1698,7 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn chess960_castling_click_on_the_rook_landing_square_plays_the_castle() {
+    fn chess960_castling_drop_on_the_rook_start_square_plays_the_castle() {
         let game = GameState::from_fen(
             "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
             CastlingMode::Chess960,
@@ -1716,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn chess960_castling_click_on_the_stationary_king_plays_the_castle() {
+    fn chess960_stationary_king_castling_drop_on_the_rook_plays_the_castle() {
         let game = GameState::from_fen(
             "4k3/8/8/8/8/8/8/6KR w H - 0 1",
             CastlingMode::Chess960,
@@ -1725,12 +1711,60 @@ mod tests {
 
         let outcome = click_outcome(
             InteractionState::PieceSelected { from: Square::G1 },
-            Square::G1,
+            Square::H1,
             &game,
             Color::White,
         );
 
         assert!(matches!(outcome, ClickOutcome::Move(m) if m.is_castle()));
+    }
+
+    #[test]
+    fn chess960_queenside_castling_drop_on_rook_plays_the_castle() {
+        let cases = [
+            ("4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1", Square::B1),
+            ("4k3/8/8/8/8/8/8/R2K4 w A - 0 1", Square::D1),
+        ];
+
+        for (fen, king_from) in cases {
+            let game = GameState::from_fen(fen, CastlingMode::Chess960)
+                .expect("Chess960 queenside castling position parses");
+            let outcome = click_outcome(
+                InteractionState::PieceSelected { from: king_from },
+                Square::A1,
+                &game,
+                Color::White,
+            );
+
+            assert!(
+                matches!(outcome, ClickOutcome::Move(m) if m.is_castle()),
+                "dragging the king from {king_from:?} onto its rook should castle"
+            );
+        }
+    }
+
+    #[test]
+    fn chess960_king_landing_square_remains_a_normal_king_move() {
+        let cases = [
+            ("4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1", Square::B1),
+            ("4k3/8/8/8/8/8/8/R2K4 w A - 0 1", Square::D1),
+        ];
+
+        for (fen, king_from) in cases {
+            let game = GameState::from_fen(fen, CastlingMode::Chess960)
+                .expect("Chess960 queenside castling position parses");
+            let outcome = click_outcome(
+                InteractionState::PieceSelected { from: king_from },
+                Square::C1,
+                &game,
+                Color::White,
+            );
+
+            assert!(
+                matches!(outcome, ClickOutcome::Move(m) if !m.is_castle()),
+                "dropping on c1 remains a normal king step from {king_from:?}"
+            );
+        }
     }
 
     #[test]

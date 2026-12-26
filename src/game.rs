@@ -465,6 +465,16 @@ fn landing_square(m: Move) -> Square {
     }
 }
 
+/// The square used to select a move from the board. Standard castling uses
+/// the king's final square; Chess960 castling uses the rook's starting square
+/// so the king can still move normally to c1/g1 when that step is legal.
+fn move_input_target_square(m: Move, castling_mode: CastlingMode) -> Square {
+    match (m, castling_mode) {
+        (Move::Castle { rook, .. }, CastlingMode::Chess960) => rook,
+        _ => landing_square(m),
+    }
+}
+
 /// How many plies a takeback keeps in the history, if it is allowed at
 /// all.
 ///
@@ -599,6 +609,13 @@ impl GameState {
         self.position.turn()
     }
 
+    /// The board-input destination for a move: in Chess960 this is the
+    /// castling rook's starting square, while standard castling uses the
+    /// king's final square.
+    pub(crate) fn move_input_target_square(&self, m: Move) -> Square {
+        move_input_target_square(m, self.castling_mode)
+    }
+
     /// All legal moves in the current position.
     pub fn legal_moves(&self) -> MoveList {
         self.position.legal_moves()
@@ -636,11 +653,14 @@ impl GameState {
             .collect()
     }
 
-    /// The unique legal non-promotion move from `from` to `to`, if any.
-    /// Castling is matched by the king's landing square (e.g. e1 → g1).
+    /// The legal non-promotion move from `from` to `to`, if any. Standard
+    /// castling is selected by the king's landing square; Chess960 castling
+    /// is selected by dropping on the rook's starting square.
     pub fn move_from_to(&self, from: Square, to: Square) -> Option<Move> {
         self.legal_moves().into_iter().find(|m| {
-            m.from() == Some(from) && landing_square(*m) == to && !m.is_promotion()
+            m.from() == Some(from)
+                && self.move_input_target_square(*m) == to
+                && !m.is_promotion()
         })
     }
 
@@ -669,7 +689,7 @@ impl GameState {
     pub fn resolve_premove(&self, intent: PremoveIntent) -> Option<Move> {
         self.legal_moves().into_iter().find(|m| {
             m.from() == Some(intent.from)
-                && landing_square(*m) == intent.to
+                && self.move_input_target_square(*m) == intent.to
                 && m.promotion() == intent.promotion
         })
     }
@@ -921,6 +941,82 @@ mod tests {
             game.position_at_ply(2).map(|(position, _)| position),
             Some(game.position().clone())
         );
+    }
+
+    #[test]
+    fn chess960_queenside_castling_uses_rook_origin_not_king_landing_square() {
+        let cases = [
+            (
+                "4k3/8/8/8/8/8/8/RK4R1 w AG - 0 1",
+                Square::B1,
+            ),
+            ("4k3/8/8/8/8/8/8/R2K4 w A - 0 1", Square::D1),
+        ];
+
+        for (fen, king_from) in cases {
+            let game = GameState::from_fen(fen, CastlingMode::Chess960)
+                .expect("Chess960 queenside castling position parses");
+            let candidates: Vec<Move> = game
+                .legal_moves()
+                .into_iter()
+                .filter(|m| m.from() == Some(king_from) && landing_square(*m) == Square::C1)
+                .collect();
+            assert!(
+                candidates.iter().any(|m| !m.is_castle()),
+                "the ordinary king step to c1 is also legal for {king_from:?}"
+            );
+            assert!(
+                candidates.iter().any(|m| m.is_castle()),
+                "the queenside castle to c1 is legal for {king_from:?}"
+            );
+            let castle = candidates
+                .iter()
+                .copied()
+                .find(|m| m.is_castle())
+                .expect("the queenside castle candidate exists");
+            assert_eq!(game.move_input_target_square(castle), Square::A1);
+            assert!(
+                game.move_from_to(king_from, Square::A1)
+                    .is_some_and(|m| m.is_castle()),
+                "dropping on the Chess960 rook's starting square selects castling"
+            );
+
+            let selected = game
+                .move_from_to(king_from, Square::C1)
+                .expect("the ordinary king step resolves at c1");
+            assert!(!selected.is_castle(), "c1 remains a normal king step");
+
+            let mut castling_game = GameState::from_fen(fen, CastlingMode::Chess960)
+                .expect("Chess960 queenside castling position parses again");
+            let castle = castling_game
+                .move_from_to(king_from, Square::A1)
+                .expect("the rook-start destination resolves the castle");
+            assert!(castle.is_castle());
+            castling_game
+                .apply_move(castle)
+                .expect("queenside castle applies");
+
+            let king = castling_game
+                .position()
+                .board()
+                .piece_at(Square::C1)
+                .expect("king ends on c1");
+            let rook = castling_game
+                .position()
+                .board()
+                .piece_at(Square::D1)
+                .expect("rook ends on d1");
+            assert_eq!((king.color, king.role), (Color::White, Role::King));
+            assert_eq!((rook.color, rook.role), (Color::White, Role::Rook));
+            assert!(castling_game.position().board().piece_at(Square::A1).is_none());
+            if king_from != Square::D1 {
+                assert!(castling_game
+                    .position()
+                    .board()
+                    .piece_at(king_from)
+                    .is_none());
+            }
+        }
     }
 
     #[test]
