@@ -6,6 +6,10 @@ GuzGan is a focused chess-training app for rated games against a UCI engine. Cho
 
 <img src="design/GuzGan.gif" alt="GuzGan gameplay preview" width="450" />
 
+## Try it yourself
+
+Play the WebAssembly build in your browser: [funZX.github.io/GuzGan](https://funzx.github.io/GuzGan/)
+
 ## Artwork
 
 The chess-piece designs were created for GuzGan, with visual inspiration from the piece set on lichess.org; they are different artwork.
