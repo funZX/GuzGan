@@ -19,3 +19,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Third-party notices
+
+Rodent IV
+
+The GuzGan WebAssembly site includes the Rodent IV engine and data, along with
+its Worker and related browser assets. These components are maintained by the
+public funZX/rodent-iv fork (https://github.com/funZX/rodent-iv) and are
+licensed under GNU GPL version 3 or (at your option) any later version
+(GPL-3.0-or-later).
+
+A copy of the GPL text is provided as 3rd Party License.txt. The GNU GPL
+version 3 text is also available from the Free Software Foundation
+(https://www.gnu.org/licenses/gpl-3.0.html).
+
+Corresponding source
+
+The fork source, including the fork-owned Emscripten adaptation, Worker, and
+build materials, is available from the funZX/rodent-iv repository
+(https://github.com/funZX/rodent-iv). GuzGan's app-side integration and its web
+packaging declarations are available in the GuzGan source repository
+(https://github.com/funZX/GuzGan), including src/engine/worker.rs, Trunk.toml,
+index.html, and docs/web-engine.md. The published site provides this notice and
+the fork license next to the application. No separate Rodent fork release is
+published or implied by this notice.
+
+Other components
+
+GuzGan-authored code is licensed under MIT as described above. The project also
+uses shakmaty, which is licensed GPL-3.0-or-later. The application embeds
+DejaVu Sans Bold; its license notice is provided as LICENSE-DejaVu.txt. See the
+project README for a general licensing note.

@@ -27,6 +27,8 @@ mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
+mod layout;
+#[cfg(not(target_arch = "wasm32"))]
 mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 mod game;
@@ -44,6 +46,13 @@ mod root_pointer;
 mod sound;
 #[cfg(not(target_arch = "wasm32"))]
 mod style;
+#[cfg(not(target_arch = "wasm32"))]
+mod ui_flow;
+#[cfg(not(target_arch = "wasm32"))]
+mod ui_widgets;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod web_layout;
 
 #[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;

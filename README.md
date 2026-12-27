@@ -173,9 +173,10 @@ the combined desktop application requires GPL-compatible terms; MIT alone is
 not the distribution license for that combined application. The WebAssembly
 site separately includes Rodent IV engine/data from
 [funZX/rodent-iv](https://github.com/funZX/rodent-iv), also GPL-3.0-or-later.
-The web engine's consumer pin, corresponding-source availability, and license
-text are documented in the [third-party notices](THIRD-PARTY-NOTICES.md), which
-the published site links alongside a copy of the fork's license.
+The web engine's license, corresponding-source availability, and third-party
+component notices are included in the root [`LICENSE`](LICENSE), which the
+published site links as `LICENSE.txt` alongside a copy of the fork's license as
+`3rd Party License.txt`.
 
 ## GitHub Pages
 

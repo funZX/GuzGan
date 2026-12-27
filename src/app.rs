@@ -74,76 +74,49 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Color32, Frame, Image, RichText, Sense, StrokeKind, Stroke, Ui, Vec2};
-use shakmaty::{CastlingMode, Chess, Color, Move, Role, Square};
+use eframe::egui::{self, Color32, Frame, RichText, Sense, Stroke, Ui, Vec2};
+use shakmaty::{CastlingMode, Color, Move};
 
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{self, BookDepth, Clock, SpeedGroup, TimeControl};
+use crate::clock::{self, BookDepth, Clock, TimeControl};
 use crate::config::{self, Config, ConfigError};
 use crate::engine::{EngineClockTimes, EngineError, EngineEvent, UciEngine};
-use crate::game::{
-    DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError, WinReason,
-    chess960_from_scharnagl,
-};
+use crate::game::{DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError};
 use crate::pgn::{self, PgnGame, PgnVariant};
 use crate::polyglot::PolyglotBook;
-use crate::pieces;
-use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet, Score};
+use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet};
 use crate::sound::SoundPlayer;
 use crate::style;
+pub use crate::ui_flow::{
+    BOARD_TARGET_PX, Overlay, PlayableSession, ResultPopup, ReviewState, StandingScore,
+    ToolbarAction, clamp_elo, color_name, effective_elo_bounds, engine_display_name, flag_outcome,
+    outcome_score, rating_category_for, review_key_action,
+};
+#[cfg(test)]
+pub use crate::ui_flow::{
+    ResultKind, ResultPresentation, action_available, clock_display, clock_order, outcome_headline,
+    result_presentation, result_symbol_kind, toolbar_offers,
+};
+pub use crate::ui_widgets::{
+    PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
+    toolbar_panel_ui,
+};
+#[cfg(test)]
+pub use crate::ui_widgets::{
+    SETUP_POPUP_PX, SETUP_RATING_LABEL_TEXT_PX, SETUP_SLIDER_MARGIN_PX,
+    SETUP_TIME_CONTROL_HEIGHT_PX, SETUP_TIME_CONTROL_WIDTH_PX, clock_font_size, clock_gap,
+    clock_group_leading_space, clock_tile_size, setup_elo_slider_ui, setup_rating_labels_ui,
+    setup_time_controls_ui, style_rating_slider_track,
+};
 
-#[path = "layout.rs"]
-mod layout;
-use self::layout::LayoutMetrics;
+use crate::layout;
+use crate::layout::LayoutMetrics;
 
-/// Rating range offered when the engine declares no usable `UCI_Elo`
-/// (the documented default UCI Elo range).
-const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
-/// Max rating selected on a fresh install, clamped into the bounds.
-const DEFAULT_SELECTED_ELO: i64 = 2000;
 /// Maximum delay between nonblocking engine-event polls. The forwarder
 /// never holds the engine mutex while waiting for this interval.
 const FORWARD_POLL: Duration = Duration::from_millis(50);
 /// Live-game repaint cadence per the immediate-mode repaint guidance.
 const LIVE_REPAINT: Duration = Duration::from_millis(100);
-/// Shown when an engine completed the handshake without `id name`.
-const UNKNOWN_ENGINE: &str = "unknown engine";
-/// Draw offers are accepted iff the engine's standing evaluation is
-/// within this many centipawns of equal and no mate is forced (user
-/// decision 8).
-const DRAW_CP_LIMIT: i32 = 30;
-/// Side length of the result popup's symbol, in px.
-const RESULT_SYMBOL_PX: f32 = 160.0;
-/// Content width of the setup popup, in px.
-const SETUP_POPUP_PX: f32 = 340.0;
-/// Font size of the time-control choices in the setup popup.
-const SETUP_TIME_CONTROL_TEXT_PX: f32 = 18.0;
-/// Fixed width of each time-control button so all four fit in the popup.
-const SETUP_TIME_CONTROL_WIDTH_PX: f32 = 72.0;
-/// Height of the time-control buttons.
-const SETUP_TIME_CONTROL_HEIGHT_PX: f32 = 40.0;
-/// Font size of the compact variant rating labels above the time controls.
-const SETUP_RATING_LABEL_TEXT_PX: f32 = 13.0;
-/// Height reserved for one rating label row.
-const SETUP_RATING_LABEL_HEIGHT_PX: f32 = 18.0;
-/// Gap between the rating labels and their time controls, in px.
-const SETUP_RATING_LABEL_GAP_PX: f32 = 4.0;
-/// Horizontal margin around the rating slider, in px.
-const SETUP_SLIDER_MARGIN_PX: f32 = 10.0;
-/// Content width of the result popup, in px.
-const RESULT_POPUP_PX: f32 = 320.0;
-/// Vertical rhythm between the popup's sections, in px.
-const POPUP_GAP: f32 = 12.0;
-/// Edge of one color-choice king tile in the setup popup, in px.
-const KING_TILE_PX: f32 = 96.0;
-/// Inset keeping the king art off its tile's border, in px.
-const KING_TILE_INSET: f32 = 8.0;
-/// Gap between the two clock tiles and before them after the icons, px.
-const CLOCK_GAP_PX: f32 = 8.0;
-/// Right inset for the clock group, so both clocks sit slightly left of the edge.
-const CLOCK_RIGHT_INSET_PX: f32 = 2.0;
-/// The board size the window hugs: the 96-px square cap, all 8 ranks.
-const BOARD_TARGET_PX: f32 = 8.0 * board::MAX_SQUARE_PX;
 /// Ignore sub-point differences from viewport rounding and panel layout.
 const WINDOW_SIZE_TOLERANCE_PX: f32 = 1.0;
 /// Persist only geometry that the config schema can safely restore.
@@ -401,29 +374,6 @@ fn persist_captured_window_state(
     }
     Ok(())
 }
-/// Font size of one clock readout at the baseline layout scale.
-const CLOCK_TEXT_PX: f32 = 20.0;
-/// Fixed minimum width of one clock tile, so digits never jitter it.
-const CLOCK_TILE_WIDTH_PX: f32 = 88.0;
-/// Clock tile height, 4px shorter than the toolbar icons.
-const CLOCK_TILE_HEIGHT_PX: f32 = style::ICON_BUTTON_PX - 4.0;
-
-fn clock_tile_size(scale: f32) -> Vec2 {
-    Vec2::new(CLOCK_TILE_WIDTH_PX * scale, CLOCK_TILE_HEIGHT_PX * scale)
-}
-
-fn clock_gap(scale: f32) -> f32 {
-    CLOCK_GAP_PX * scale
-}
-
-fn clock_group_leading_space(available_width: f32, group_width: f32, scale: f32) -> f32 {
-    (available_width - group_width - CLOCK_RIGHT_INSET_PX * scale).max(0.0)
-}
-
-fn clock_font_size(scale: f32) -> f32 {
-    CLOCK_TEXT_PX * scale
-}
-
 // ---------------------------------------------------------------------------
 // Boot: paths, config + ratings load, handoff to the window
 // ---------------------------------------------------------------------------
@@ -551,595 +501,9 @@ pub fn boot_load(paths: &BootPaths) -> Result<BootData, BootError> {
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-/// The rating range the max-rating selector offers: whatever the engine
-/// declared as its `UCI_Elo` spin bounds, or the documented fallback
-/// when the handshake yielded nothing usable.
-pub fn effective_elo_bounds(declared: Option<(i64, i64)>) -> (i64, i64) {
-    declared.unwrap_or(FALLBACK_ELO_BOUNDS)
-}
-
-/// Clamp a selected rating into `(min, max)`. Hand-rolled instead of
-/// `Ord::clamp`, which panics when `min > max` — a broken engine
-/// declaration must never take the app down, and the documented behavior
-/// (matching `engine.rs`) is to prefer the minimum.
-pub fn clamp_elo(rating: i64, (min, max): (i64, i64)) -> i64 {
-    if rating < min {
-        min
-    } else if rating > max {
-        max
-    } else {
-        rating
-    }
-}
-
-/// Engine `id name` with a fallback for engines that never sent one.
-pub fn engine_display_name(name: Option<&str>) -> String {
-    name.unwrap_or(UNKNOWN_ENGINE).to_owned()
-}
-
-/// One clock as `m:ss`, switching to `m:ss.t` under ten seconds so the
-/// final moments stay readable while a flag is approaching.
-fn clock_display(remaining: &Duration) -> String {
-    let secs = remaining.as_secs_f64();
-    if secs < 10.0 {
-        format!(
-            "{}:{:02}.{}",
-            (secs / 60.0) as u64,
-            (secs % 60.0) as u64,
-            ((secs % 1.0) * 10.0) as u64,
-        )
-    } else {
-        let secs = remaining.as_secs();
-        format!("{}:{:02}", secs / 60, secs % 60)
-    }
-}
-
-/// Human name of a shakmaty color.
-fn color_name(color: Color) -> &'static str {
-    match color {
-        Color::White => "White",
-        Color::Black => "Black",
-    }
-}
-
-/// The two sides' clock display order for a view: the bottom player's
-/// clock first — the player reads their own clock nearest the board
-/// bottom, and the Flip Board toggle re-orders accordingly.
-fn clock_order(orientation: Orientation) -> (Color, Color) {
-    match orientation {
-        Orientation::White => (Color::White, Color::Black),
-        Orientation::Black => (Color::Black, Color::White),
-    }
-}
-
-/// The engine's standing evaluation — its latest `info ... score` event
-/// (last-known-wins: each score line during a search supersedes the
-/// previous). `cp` is from the engine's perspective, and a mate score
-/// is decisive whatever the placeholder `cp` reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StandingScore {
-    /// Centipawns from the engine's perspective.
-    pub cp: i32,
-    /// Forced mate: positive = the engine mates in `n`, negative = the
-    /// engine gets mated in `n`.
-    pub mate: Option<i32>,
-}
-
-impl StandingScore {
-    /// The draw-offer judgment (user decision 8): the engine accepts
-    /// iff no mate is forced and its evaluation is within 30cp.
-    pub fn accepts_draw_offer(&self) -> bool {
-        self.mate.is_none() && self.cp.abs() <= DRAW_CP_LIMIT
-    }
-}
-
-/// The Glicko score an outcome yields for the player, or `None` when
-/// the game was never rated (abandonment).
-fn outcome_score(outcome: GameOutcome, player_color: Color) -> Option<Score> {
-    if let Some(winner) = outcome.winner() {
-        return Some(if winner == player_color {
-            Score::Win
-        } else {
-            Score::Loss
-        });
-    }
-    matches!(outcome, GameOutcome::Draw { .. }).then_some(Score::Draw)
-}
-
-/// The rating pool for the exact game variant and selected clock speed.
-/// The selected `TimeControl` itself remains untouched for clock and PGN use.
-fn rating_category_for(game: &GameState, tc: TimeControl) -> RatingCategory {
-    match (game.castling_mode(), tc.speed_group()) {
-        (CastlingMode::Standard, SpeedGroup::Blitz) => RatingCategory::StandardBlitz,
-        (CastlingMode::Standard, SpeedGroup::Rapid) => RatingCategory::StandardRapid,
-        (CastlingMode::Chess960, SpeedGroup::Blitz) => RatingCategory::Chess960Blitz,
-        (CastlingMode::Chess960, SpeedGroup::Rapid) => RatingCategory::Chess960Rapid,
-    }
-}
-
-/// A fallen flag decides the game: the flagged side loses on time, or
-/// the game is drawn when the opponent cannot mate (game.rs's
-/// lichess-style material approximation).
-fn flag_outcome(position: &Chess, flagged: Color) -> GameOutcome {
-    GameOutcome::timeout(position, flagged)
-}
-
-/// Which registry result SVG an outcome shows from the player's perspective.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResultKind {
-    /// The gold clock, for a win on time.
-    TimeoutWin,
-    /// The red clock, for a loss on time.
-    TimeoutLoss,
-    /// The scales, for stalemate.
-    Stalemate,
-    /// The handshake, for a draw by agreement.
-    Agreement,
-    /// The half-and-half plaque, for every other draw reason.
-    OtherDraw,
-    /// The gold crown, for a checkmate win or engine resignation.
-    MateWin,
-    /// The tilted red crown, for a checkmate loss.
-    MateLoss,
-    /// The white flag, for a player resignation.
-    ResignationLoss,
-}
-
-/// The result symbol matching an outcome from the player's perspective.
-/// Abandoned games have no result popup and therefore no symbol.
-pub fn result_symbol_kind(outcome: GameOutcome, player_color: Color) -> Option<ResultKind> {
-    match outcome {
-        GameOutcome::Win {
-            winner,
-            reason: WinReason::Mate,
-        } => Some(if winner == player_color {
-            ResultKind::MateWin
-        } else {
-            ResultKind::MateLoss
-        }),
-        GameOutcome::Win {
-            winner,
-            reason: WinReason::Timeout,
-        } => Some(if winner == player_color {
-            ResultKind::TimeoutWin
-        } else {
-            ResultKind::TimeoutLoss
-        }),
-        GameOutcome::Win {
-            winner,
-            reason: WinReason::Resignation,
-        } => Some(if winner == player_color {
-            // An engine resignation has no distinct asset; use the crown.
-            ResultKind::MateWin
-        } else {
-            ResultKind::ResignationLoss
-        }),
-        GameOutcome::Draw {
-            reason: DrawReason::Stalemate,
-        } => Some(ResultKind::Stalemate),
-        GameOutcome::Draw {
-            reason: DrawReason::Agreed,
-        } => Some(ResultKind::Agreement),
-        GameOutcome::Draw { .. } => Some(ResultKind::OtherDraw),
-        GameOutcome::Abandoned => None,
-    }
-}
-
-/// The result popup's text line for an outcome, from the player's
-/// perspective.
-pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
-    match outcome {
-        GameOutcome::Abandoned => "Game abandoned".to_owned(),
-        GameOutcome::Win { winner, reason } => {
-            let verb = if winner == player_color { "won" } else { "lost" };
-            let how = match reason {
-                WinReason::Mate => "by checkmate",
-                WinReason::Timeout => "on time",
-                WinReason::Resignation => "by resignation",
-            };
-            format!("You {verb} {how}")
-        }
-        GameOutcome::Draw { reason } => {
-            let how = match reason {
-                DrawReason::Stalemate => "by stalemate",
-                DrawReason::InsufficientMaterial => "by insufficient material",
-                DrawReason::ThreefoldRepetition => "by threefold repetition",
-                DrawReason::FiftyMoveRule => "by the fifty-move rule",
-                DrawReason::TimeoutInsufficientMaterial => {
-                    "on time against insufficient material"
-                }
-                DrawReason::Agreed => "by agreement",
-            };
-            format!("Drawn {how}")
-        }
-    }
-}
-
-/// The registry SVG of one result symbol.
-fn result_symbol(kind: ResultKind) -> Image<'static> {
-    match kind {
-        ResultKind::TimeoutWin => pieces::result_timeout_win(),
-        ResultKind::TimeoutLoss => pieces::result_timeout(),
-        ResultKind::Stalemate => pieces::result_stalemate(),
-        ResultKind::Agreement => pieces::result_agreement(),
-        ResultKind::OtherDraw => pieces::result_other_draw(),
-        ResultKind::MateWin => pieces::result_mate(),
-        ResultKind::MateLoss => pieces::result_mate_loss(),
-        ResultKind::ResignationLoss => pieces::result_resignation(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Toolbar model (pure)
 // ---------------------------------------------------------------------------
-
-/// One toolbar icon the window can offer. The toolbar renders exactly
-/// the actions of the active screen; [`action_available`] decides
-/// whether each is actionable (icons grey out at their bounds instead
-/// of vanishing).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolbarAction {
-    /// New Game — opens the Setup popup (Start and Review only).
-    NewGame,
-    /// Chess960 New Game — chooses a fresh starting position.
-    NewGameChess960,
-    /// Flip Board (Playing only).
-    Flip,
-    /// Take back (Playing, the player's turn only).
-    TakeBack,
-    /// Resign (Playing only).
-    Resign,
-    /// Offer Draw (Playing, the player's turn only, once the engine's
-    /// first evaluation arrived).
-    OfferDraw,
-    /// Previous position (Review only).
-    Prev,
-    /// Next position (Review only).
-    Next,
-}
-
-impl ToolbarAction {
-    /// The icon button's tooltip and alt text.
-    pub fn tooltip(self) -> &'static str {
-        match self {
-            ToolbarAction::NewGame => "New Game",
-            ToolbarAction::NewGameChess960 => "New Chess960 Game",
-            ToolbarAction::Flip => "Flip Board",
-            ToolbarAction::TakeBack => "Take back",
-            ToolbarAction::Resign => "Resign",
-            ToolbarAction::OfferDraw => "Offer Draw",
-            ToolbarAction::Prev => "Previous position",
-            ToolbarAction::Next => "Next position",
-        }
-    }
-}
-
-/// The actions the toolbar offers on a screen, in display order. The
-/// Chess960 action is omitted entirely when disabled in config and while
-/// playing, matching the Standard New Game action.
-pub fn toolbar_offers(screen: &Screen, chess960_enabled: bool) -> &'static [ToolbarAction] {
-    match screen {
-        Screen::Start if chess960_enabled => {
-            &[ToolbarAction::NewGame, ToolbarAction::NewGameChess960]
-        }
-        Screen::Start => &[ToolbarAction::NewGame],
-        Screen::Playing(_) => &[
-            ToolbarAction::Flip,
-            ToolbarAction::TakeBack,
-            ToolbarAction::Resign,
-            ToolbarAction::OfferDraw,
-        ],
-        Screen::Review(_) if chess960_enabled => &[
-            ToolbarAction::NewGame,
-            ToolbarAction::NewGameChess960,
-            ToolbarAction::Prev,
-            ToolbarAction::Next,
-        ],
-        Screen::Review(_) => &[
-            ToolbarAction::NewGame,
-            ToolbarAction::Prev,
-            ToolbarAction::Next,
-        ],
-    }
-}
-
-/// Review keyboard shortcuts: Left steps to the previous position, Right
-/// to the next. Pressing both (or neither) is not a navigation request.
-fn review_key_action(left_pressed: bool, right_pressed: bool) -> Option<ToolbarAction> {
-    match (left_pressed, right_pressed) {
-        (true, false) => Some(ToolbarAction::Prev),
-        (false, true) => Some(ToolbarAction::Next),
-        _ => None,
-    }
-}
-
-/// Whether one offered action is currently actionable — the pure
-/// availability model the toolbar renders from.
-pub fn action_available(action: ToolbarAction, screen: &Screen) -> bool {
-    match (action, screen) {
-        (ToolbarAction::NewGame, Screen::Start | Screen::Review(_)) => true,
-        (ToolbarAction::NewGameChess960, Screen::Start | Screen::Review(_)) => true,
-        (ToolbarAction::Flip, Screen::Playing(session)) => session.live(),
-        (ToolbarAction::TakeBack, Screen::Playing(session)) => session.takeback_available(),
-        (ToolbarAction::Resign, Screen::Playing(session)) => session.live(),
-        (ToolbarAction::OfferDraw, Screen::Playing(session)) => session.draw_offer_available(),
-        (ToolbarAction::Prev, Screen::Review(review)) => review.can_prev(),
-        (ToolbarAction::Next, Screen::Review(review)) => review.can_next(),
-        _ => false,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Screen + overlay state machine
-// ---------------------------------------------------------------------------
-
-/// Which screen the window shows. The variants without data keep their
-/// state in [`Flow`]; the data-carrying ones own everything a phase
-/// needs.
-pub enum Screen {
-/// The selected initial position, view-only; the toolbar offers New Game.
-    Start,
-    /// A running game. Boxed — the session dwarfs the other variants and
-    /// keeps the screen enum cheap to move.
-    Playing(Box<GameSession>),
-    /// A finished game kept on the board for browsing: the final
-    /// position, navigable ply by ply (view-only).
-    Review(Box<ReviewState>),
-}
-
-/// The modal overlay, if any — the one popup the window shows over the
-/// screen below it (the board keeps rendering underneath, dimmed and
-/// non-interactive behind the backdrop).
-#[derive(Clone, Debug)]
-pub enum Overlay {
-    /// No popup.
-    None,
-    /// The New Game setup form (over Start or Review).
-    Setup,
-    /// The just-finished game's result (over Review).
-    Result(ResultPopup),
-}
-
-/// The result popup's data — the symbol/headline inputs plus any
-/// persistence failure worth showing under the OK button.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResultPopup {
-    /// Result and termination of the finished game.
-    pub outcome: GameOutcome,
-    /// The side the human played (the headline speaks from their view).
-    pub player_color: Color,
-    /// Human-readable persistence failures (rating save, PGN write) —
-    /// the game is over and saved either way; the popup surfaces them.
-    pub persistence_note: Option<String>,
-}
-
-impl ResultPopup {
-    /// The popup data of a finished game's [`Report`].
-    fn from_report(report: &Report) -> Self {
-        Self {
-            outcome: report.outcome,
-            player_color: report.player_color,
-            persistence_note: report.persistence_note.clone(),
-        }
-    }
-}
-
-/// The one icon and headline rendered for a result popup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ResultPresentation {
-    symbol: ResultKind,
-    headline: String,
-}
-
-/// Build presentation data for completed games. Abandoned games never
-/// open this popup, so every valid popup must have a result symbol.
-fn result_presentation(popup: &ResultPopup) -> ResultPresentation {
-    let symbol = result_symbol_kind(popup.outcome, popup.player_color)
-        .expect("abandoned games do not open the result popup");
-    ResultPresentation {
-        symbol,
-        headline: outcome_headline(popup.outcome, popup.player_color),
-    }
-}
-
-/// The Setup form state. No egui types — the transition logic is pure
-/// and headless-testable.
-pub struct SetupState {
-    /// Selected time control (one of the four offered).
-    pub tc: TimeControl,
-    /// The side the human plays this game, chosen by clicking one of
-    /// the two king images.
-    pub player_color: Color,
-    /// Selected max engine rating; always inside `elo_bounds`.
-    pub max_elo: i64,
-    /// Effective `UCI_Elo` bounds backing the max-rating selector.
-    pub elo_bounds: (i64, i64),
-    /// Last game-start refusal, shown inside the popup until the next
-    /// successful start.
-    pub error: Option<String>,
-    /// A game start is in flight on the worker thread: the popup stays
-    /// open with its buttons disabled until the result arrives through
-    /// [`GuiApp`]'s start channel.
-    pub starting: bool,
-}
-
-impl SetupState {
-    /// Fresh selections for an engine with the given effective bounds.
-    fn new(bounds: (i64, i64)) -> Self {
-        Self {
-            tc: TimeControl::Blitz3Plus2,
-            player_color: Color::White,
-            max_elo: clamp_elo(DEFAULT_SELECTED_ELO, bounds),
-            elo_bounds: bounds,
-            error: None,
-            starting: false,
-        }
-    }
-}
-
-/// A finished game kept for review: the whole game replayed from its
-/// UCI history (so every ply is browsable), which ply the view shows,
-/// and the orientation the game used — kept, as the whole window is.
-pub struct ReviewState {
-    /// The finished game — positions navigable via
-    /// [`GameState::position_at_ply`](crate::game::GameState::position_at_ply).
-    pub game: GameState,
-    /// Which ply the view shows, `0..=plies`; the review starts at the
-    /// final ply.
-    pub view_ply: usize,
-    /// The board orientation the game used.
-    pub orientation: Orientation,
-}
-
-impl ReviewState {
-    /// The review snapshot of a finished session: the game replayed
-    /// from its UCI history ([`finish_game`] consumes the session, so
-    /// the review holds its own record), the view at the final ply.
-    fn from_session(session: &GameSession) -> Self {
-        let plies = session.game.uci_history().len();
-        Self {
-            game: replayed_game_from(&session.game),
-            view_ply: plies,
-            orientation: session.orientation,
-        }
-    }
-
-    /// How many plies the reviewed game holds.
-    pub fn plies(&self) -> usize {
-        self.game.uci_history().len()
-    }
-
-    /// Whether Prev has an earlier position to show.
-    pub fn can_prev(&self) -> bool {
-        self.view_ply > 0
-    }
-
-    /// Whether Next has a later position to show.
-    pub fn can_next(&self) -> bool {
-        self.view_ply < self.plies()
-    }
-
-    /// Step back one ply (refuses at the start).
-    pub fn prev(&mut self) {
-        if self.can_prev() {
-            self.view_ply -= 1;
-        }
-    }
-
-    /// Step forward one ply (refuses at the end).
-    pub fn next(&mut self) {
-        if self.can_next() {
-            self.view_ply += 1;
-        }
-    }
-
-    /// The position and last-move overlay the view shows. The view ply
-    /// is bounded by construction (prev/next refuse out-of-range moves),
-    /// so this always resolves; the default arm is purely defensive.
-    pub fn viewed_position(&self) -> (Chess, Option<(Square, Square)>) {
-        self.game.position_at_ply(self.view_ply).unwrap_or_default()
-    }
-}
-
-/// The window's pure state machine: the screen, the modal overlay and
-/// the setup-form state. [`GuiApp`] owns one and delegates every
-/// transition here — GUI-free, so the headless tests pin the exact
-/// transitions the window performs.
-pub struct Flow {
-    /// The active screen.
-    pub screen: Screen,
-    /// The modal overlay, if any.
-    pub overlay: Overlay,
-    /// Setup-form state (persists across games; the selections stay for
-    /// the next round).
-    pub setup: SetupState,
-    /// Selected initial position used by both the Start preview and Play.
-    pub selected_start: GameState,
-}
-
-impl Flow {
-    /// A fresh flow for an engine with the given effective rating
-    /// bounds: the Start screen, no popup.
-    pub fn new(bounds: (i64, i64)) -> Self {
-        Self {
-            screen: Screen::Start,
-            overlay: Overlay::None,
-            setup: SetupState::new(bounds),
-            selected_start: GameState::new(),
-        }
-    }
-
-    /// The New Game icon: open the setup popup over the current screen
-    /// (Start or Review — the toolbar never offers it mid-game).
-    #[cfg(test)]
-    pub fn open_setup(&mut self) {
-        self.overlay = Overlay::Setup;
-    }
-
-    /// Select orthodox chess explicitly, returning from Review to its
-    /// starting-position preview before opening the setup form.
-    pub fn select_standard_start(&mut self) {
-        self.selected_start = GameState::new();
-        self.screen = Screen::Start;
-        self.overlay = Overlay::Setup;
-    }
-
-    /// Generate and select a fresh uniform Chess960 start position.
-    pub fn select_chess960_start(&mut self) {
-        self.select_chess960_start_with(|| rand::random_range(0..960));
-    }
-
-    /// Injectable generation seam keeps the state transition deterministic
-    /// in tests while production generates a new index on each activation.
-    fn select_chess960_start_with(&mut self, generate_index: impl FnOnce() -> usize) {
-        let index = generate_index();
-        let position = chess960_from_scharnagl(index)
-            .expect("the random Chess960 index is within 0..960");
-        self.selected_start =
-            GameState::from_position(position, CastlingMode::Chess960);
-        self.screen = Screen::Start;
-        self.overlay = Overlay::Setup;
-    }
-
-    /// The setup popup's Cancel: close it and stay on the screen below.
-    pub fn cancel_setup(&mut self) {
-        if matches!(self.overlay, Overlay::Setup) {
-            self.overlay = Overlay::None;
-        }
-    }
-
-    /// The setup popup's Play: a successful start closes the popup and
-    /// switches to the new game (clearing any earlier error); a refusal
-    /// keeps it open and surfaces the engine's message. Returns whether
-    /// a live session began.
-    pub fn apply_start_result(&mut self, result: Result<GameSession, EngineError>) -> bool {
-        match result {
-            Ok(session) => {
-                self.setup.error = None;
-                self.screen = Screen::Playing(Box::new(session));
-                self.overlay = Overlay::None;
-                true
-            }
-            Err(error) => {
-                self.setup.error = Some(error.to_string());
-                false
-            }
-        }
-    }
-
-    /// A finished game enters review with its result popup open.
-    pub fn game_ended(&mut self, review: ReviewState, popup: ResultPopup) {
-        self.screen = Screen::Review(Box::new(review));
-        self.overlay = Overlay::Result(popup);
-    }
-
-    /// The result popup's OK: dismiss it and stay in review.
-    pub fn dismiss_result(&mut self) {
-        if matches!(self.overlay, Overlay::Result(_)) {
-            self.overlay = Overlay::None;
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // GameSession (the unchanged headless core the tests drive)
@@ -1856,20 +1220,6 @@ fn replayed_game(uci_history: &[String]) -> GameState {
     game
 }
 
-/// Replay a recorded game from its retained initial position and castling
-/// mode, preserving Chess960 semantics for review and replay.
-fn replayed_game_from(source: &GameState) -> GameState {
-    let mut game = GameState::from_position(
-        source.initial_position().clone(),
-        source.castling_mode(),
-    );
-    for uci in source.uci_history() {
-        game.apply_uci(uci)
-            .unwrap_or_else(|e| panic!("stored move `{uci}` failed replay: {e}"));
-    }
-    game
-}
-
 /// Finalize a finished game (or a mid-game abort): route completed results
 /// to the game's variant-and-speed Glicko-2 category, persist ratings, write
 /// the PGN, and build the result popup's [`Report`]. A session that
@@ -1968,6 +1318,91 @@ fn build_pgn(
         },
         outcome,
         san_moves: session.game.san_history().to_vec(),
+    }
+}
+
+/// Native browser-flow types pinned to the native session.
+pub type Screen = crate::ui_flow::Screen<GameSession>;
+pub type Flow = crate::ui_flow::Flow<GameSession>;
+
+impl ResultPopup {
+    /// The popup data of a finished game's [`Report`].
+    fn from_report(report: &Report) -> Self {
+        Self {
+            outcome: report.outcome,
+            player_color: report.player_color,
+            persistence_note: report.persistence_note.clone(),
+        }
+    }
+}
+
+impl PlayableSession for GameSession {
+    fn game_state(&self) -> &GameState {
+        &self.game
+    }
+
+    fn game_clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    fn player_color(&self) -> Color {
+        self.player_color
+    }
+
+    fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+
+    fn clock_started(&self) -> bool {
+        self.clock_started
+    }
+
+    fn outcome(&self) -> Option<GameOutcome> {
+        self.outcome
+    }
+
+    fn pending_premove(&self) -> Option<PremoveIntent> {
+        self.pending_premove
+    }
+
+    fn takeback_available(&self) -> bool {
+        GameSession::takeback_available(self)
+    }
+
+    fn draw_offer_available(&self) -> bool {
+        GameSession::draw_offer_available(self)
+    }
+
+    fn flip(&mut self) {
+        GameSession::flip(self);
+    }
+
+    fn take_back(&mut self) {
+        GameSession::take_back(self);
+    }
+
+    fn resign(&mut self) {
+        GameSession::resign(self);
+    }
+
+    fn offer_draw(&mut self) {
+        GameSession::offer_draw(self);
+    }
+
+    fn queue_premove(&mut self, intent: PremoveIntent) {
+        GameSession::queue_premove(self, intent);
+    }
+
+    fn clear_premove(&mut self) {
+        GameSession::clear_premove(self);
+    }
+
+    fn on_player_move(&mut self, movement: Move) -> Result<(), String> {
+        GameSession::on_player_move(self, movement).map_err(|error| error.to_string())
+    }
+
+    fn set_status(&mut self, status: Option<String>) {
+        self.status = status;
     }
 }
 
@@ -2085,49 +1520,12 @@ impl GuiApp {
 
     /// The live session, if the screen shows one.
     fn playing_session_mut(&mut self) -> Option<&mut GameSession> {
-        match &mut self.flow.screen {
-            Screen::Playing(session) => Some(session),
-            _ => None,
-        }
+        self.flow.playing_session_mut()
     }
 
-    /// Apply one toolbar click to the state below (icons render only in
-    /// their own screen, so the arms are guarded rather than matched).
+    /// Apply one toolbar click to the state below.
     fn apply_toolbar(&mut self, action: ToolbarAction) {
-        match action {
-            ToolbarAction::NewGame => self.flow.select_standard_start(),
-            ToolbarAction::NewGameChess960 => self.flow.select_chess960_start(),
-            ToolbarAction::Flip => {
-                if let Some(session) = self.playing_session_mut() {
-                    session.flip();
-                }
-            }
-            ToolbarAction::TakeBack => {
-                if let Some(session) = self.playing_session_mut() {
-                    session.take_back();
-                }
-            }
-            ToolbarAction::Resign => {
-                if let Some(session) = self.playing_session_mut() {
-                    session.resign();
-                }
-            }
-            ToolbarAction::OfferDraw => {
-                if let Some(session) = self.playing_session_mut() {
-                    session.offer_draw();
-                }
-            }
-            ToolbarAction::Prev => {
-                if let Screen::Review(review) = &mut self.flow.screen {
-                    review.prev();
-                }
-            }
-            ToolbarAction::Next => {
-                if let Screen::Review(review) = &mut self.flow.screen {
-                    review.next();
-                }
-            }
-        }
+        self.flow.apply_toolbar(action);
     }
 
     /// Drain the forwarded engine queue. Never blocks: the forwarder
@@ -2299,36 +1697,12 @@ impl eframe::App for GuiApp {
         // board fills everything below it. Icons per screen; while
         // playing, the minimal clock readout rides the same row, right
         // of the icons.
-        let mut toolbar: Option<ToolbarAction> = None;
-        egui::Panel::top("toolbar")
-            .exact_size(style::icon_button_size(layout_scale))
-            .frame(
-                Frame::new()
-                    .fill(style::BOARD_DARK)
-                    .inner_margin(egui::Margin::ZERO),
-            )
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    toolbar = toolbar_row_ui(
-                        ui,
-                        &self.flow.screen,
-                        layout_scale,
-                        self.config.chess960,
-                    );
-                    if let Screen::Playing(session) = &self.flow.screen {
-                        let clock_group_width = 2.0 * clock_tile_size(layout_scale).x
-                            + clock_gap(layout_scale)
-                            + ui.spacing().item_spacing.x;
-                        ui.add_space(clock_group_leading_space(
-                            ui.available_width(),
-                            clock_group_width,
-                            layout_scale,
-                        ));
-                        clock_readout_ui(ui, session, layout_scale);
-                    }
-                });
-            });
+        let toolbar = toolbar_panel_ui(
+            ui,
+            &self.flow.screen,
+            layout_scale,
+            self.config.chess960,
+        );
 
         // Apply toolbar transitions before painting the board. In
         // particular, choosing a new game from Review paints the selected
@@ -2353,68 +1727,22 @@ impl eframe::App for GuiApp {
             .frame(Frame::new().inner_margin(egui::Margin::ZERO))
             .show(ui, |ui| {
                 let max_square = board::MAX_SQUARE_PX * layout_scale;
-                match &mut self.flow.screen {
-                    Screen::Start => {
-                        board::show_position_with_max_square(
-                            ui,
-                            self.flow.selected_start.position(),
-                            None,
-                            Orientation::White,
-                            max_square,
-                        );
-                    }
-                    Screen::Playing(session) => {
-                        board_action = board::show_with_max_square(
-                            ui,
-                            &session.game,
-                            session.player_color,
-                            session.orientation,
-                            session.live() && session.game.turn() != session.player_color,
-                            session.pending_premove,
-                            max_square,
-                        );
-                    }
-                    Screen::Review(review) => {
-                        let (position, last_move) = review.viewed_position();
-                        board::show_position_with_max_square(
-                            ui,
-                            &position,
-                            last_move,
-                            review.orientation,
-                            max_square,
-                        );
-                    }
-                }
+                board_action = flow_board_ui(
+                    ui,
+                    &self.flow.screen,
+                    &self.flow.selected_start,
+                    max_square,
+                );
             });
 
         // Apply a completed board move (the closures above have ended;
         // these are fresh borrows).
-        if !matches!(board_action, BoardAction::None)
-            && let Some(session) = self.playing_session_mut()
-        {
-            match board_action {
-                BoardAction::MovePlayed(m) => match session.on_player_move(m) {
-                    Ok(()) => {
-                        // The board for the release frame was painted from
-                        // the pre-move position. Wake eframe immediately so
-                        // the destination appears without waiting for the
-                        // regular live-clock repaint.
-                        ui.ctx().request_repaint();
-                    }
-                    Err(error) => {
-                        session.status = Some(format!("move rejected: {error}"));
-                    }
-                },
-                BoardAction::PremoveQueued(intent) => {
-                    session.queue_premove(intent);
-                    ui.ctx().request_repaint();
-                }
-                BoardAction::PremoveCancelled => {
-                    session.clear_premove();
-                    ui.ctx().request_repaint();
-                }
-                BoardAction::None => {}
-            }
+        if self.flow.apply_board_action(board_action) {
+            // The board for the release frame was painted from
+            // the pre-move position. Wake eframe immediately so
+            // the destination appears without waiting for the
+            // regular live-clock repaint.
+            ui.ctx().request_repaint();
         }
         // A game that just ended (board move, resign, draw, a flag)
         // persists NOW — before the popups render, so the result popup
@@ -2543,19 +1871,6 @@ fn spawn_forwarder(engine: Arc<Mutex<UciEngine>>, ctx: egui::Context, events: Se
 // ---------------------------------------------------------------------------
 // Rendering (small free functions, no god methods)
 // ---------------------------------------------------------------------------
-
-/// What the Setup popup's buttons did this frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PopupClick {
-    /// Nothing this frame.
-    None,
-    /// The Cancel button.
-    Cancel,
-    /// The Play button.
-    Play,
-    /// The result popup's OK button.
-    Ok,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TitlebarAction {
@@ -3011,376 +2326,6 @@ fn titlebar_ui(
     );
 }
 
-/// The toolbar's icon row: exactly the screen's offers, each actionable
-/// per [`action_available`] — the registry SVGs as the button faces
-/// (they carry their own tactile tile art, so the button itself stays
-/// transparent), a tooltip per icon.
-fn toolbar_row_ui(
-    ui: &mut Ui,
-    screen: &Screen,
-    scale: f32,
-    chess960_enabled: bool,
-) -> Option<ToolbarAction> {
-    let mut clicked = None;
-    for action in toolbar_offers(screen, chess960_enabled) {
-        let tooltip = action.tooltip();
-        let widget = icon_image(*action)
-            .fit_to_exact_size(Vec2::splat(style::icon_button_size(scale)))
-            .sense(Sense::click())
-            .alt_text(tooltip);
-        let enabled = action_available(*action, screen);
-        let response = ui.add_enabled(enabled, widget).on_hover_text(tooltip);
-        style::paint_pressed_overlay(ui, &response, (7.0 * scale).round() as u8);
-        if response.clicked() {
-            clicked = Some(*action);
-        }
-    }
-    clicked
-}
-
-/// The registry SVG of one toolbar action.
-fn icon_image(action: ToolbarAction) -> Image<'static> {
-    match action {
-        ToolbarAction::NewGame => pieces::icon_new(),
-        ToolbarAction::NewGameChess960 => pieces::icon_chess960(),
-        ToolbarAction::Flip => pieces::icon_flip(),
-        ToolbarAction::TakeBack => pieces::icon_takeback(),
-        ToolbarAction::Resign => pieces::icon_resign(),
-        ToolbarAction::OfferDraw => pieces::icon_draw(),
-        ToolbarAction::Prev => pieces::icon_prev(),
-        ToolbarAction::Next => pieces::icon_next(),
-    }
-}
-
-/// The minimal clock readout: both sides' remaining time, the bottom
-/// player's clock first, the running side subtly highlighted (an accent
-/// tile with strong ink; the resting side stays plain and weak).
-/// Nothing else — no names, no ratings.
-fn clock_readout_ui(ui: &mut Ui, session: &GameSession, scale: f32) {
-    let (bottom, top) = clock_order(session.orientation);
-    // Called inside the toolbar's already-centered horizontal layout.
-    // Do not add a nested `ui.horizontal`: its default interact-height
-    // is shorter than the 52px clock tiles and top-offsets the row.
-    clock_tile(ui, session, bottom, scale);
-    ui.add_space(clock_gap(scale));
-    clock_tile(ui, session, top, scale);
-}
-
-/// One side's remaining time as a small fixed-width tile — the active
-/// side's is accent-filled with strong ink, the resting side's plain.
-fn clock_tile(ui: &mut Ui, session: &GameSession, color: Color, scale: f32) {
-    let running = session.outcome.is_none()
-        && session.clock_started
-        && session.clock.active() == color;
-    let (rect, _) = ui.allocate_exact_size(clock_tile_size(scale), Sense::hover());
-    let (fill, stroke, text) = if running {
-        (
-            style::ACCENT,
-            Stroke::new(2.0, style::BORDER),
-            style::TEXT_STRONG,
-        )
-    } else {
-        (
-            style::BOARD_DARK,
-            Stroke::new(1.0, style::ACCENT),
-            style::BG,
-        )
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, style::BUTTON_ROUNDING, fill);
-    painter.rect_stroke(
-        rect,
-        style::BUTTON_ROUNDING,
-        stroke,
-        StrokeKind::Inside,
-    );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .layout(egui::Layout::centered_and_justified(
-                egui::Direction::LeftToRight,
-            )),
-        |ui| {
-            ui.label(
-                RichText::new(clock_display(&session.clock.remaining(color)))
-                    .font(style::clock_font_id(clock_font_size(scale)))
-                    .color(text),
-            );
-        },
-    );
-}
-
-/// The Setup popup: the `.game-window`-framed New Game form over the
-/// board — the time controls as tactile toggle buttons, the color choice
-/// as the two king images, the max-rating slider; a refusal keeps the
-/// popup open with the engine's message.
-fn setup_popup_ui(
-    ui: &mut Ui,
-    setup: &mut SetupState,
-    ratings: [(&'static str, i64); 2],
-) -> PopupClick {
-    let mut click = PopupClick::None;
-    egui::Modal::new(egui::Id::unique("guzgan-setup"))
-        .frame(style::popup_frame())
-        .show(ui.ctx(), |ui| {
-            // Constrain the modal content to the setup-card width.
-            // A minimum alone lets horizontal row spacers measure against
-            // the whole monitor, expanding the popup to full-window size.
-            ui.set_width(SETUP_POPUP_PX);
-            let item_spacing = ui.spacing().item_spacing.x;
-            setup_time_controls_ui(ui, &mut setup.tc, ratings);
-            ui.add_space(POPUP_GAP);
-
-            centered_popup_row(ui, 2.0 * KING_TILE_PX + item_spacing, |ui| {
-                for color in [Color::White, Color::Black] {
-                    if king_tile(ui, color, setup.player_color == color).clicked() {
-                        setup.player_color = color;
-                    }
-                }
-            });
-            ui.add_space(POPUP_GAP);
-
-            setup_elo_slider_ui(ui, setup);
-            ui.add_space(POPUP_GAP);
-
-            if let Some(error) = setup.error.as_deref() {
-                ui.label(RichText::new(error).color(Color32::RED));
-                ui.add_space(POPUP_GAP);
-            }
-
-            let starting = setup.starting;
-            centered_popup_row(ui, 2.0 * 96.0 + item_spacing, |ui| {
-                let response = ui.add_enabled(!starting, style::game_button("Cancel"));
-                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
-                if response.clicked() {
-                    click = PopupClick::Cancel;
-                }
-                let response = ui.add_enabled(!starting, style::game_button("Play"));
-                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
-                if response.clicked() {
-                    click = PopupClick::Play;
-                }
-            });
-        });
-    click
-}
-
-/// The two rating values for the active start variant, rounded for the
-/// compact New Game summary. No rating from the inactive variant escapes.
-fn setup_rating_rows(
-    ratings: &RatingSet,
-    mode: CastlingMode,
-) -> [(&'static str, i64); 2] {
-    let (blitz, rapid) = match mode {
-        CastlingMode::Standard => (
-            RatingCategory::StandardBlitz,
-            RatingCategory::StandardRapid,
-        ),
-        CastlingMode::Chess960 => (
-            RatingCategory::Chess960Blitz,
-            RatingCategory::Chess960Rapid,
-        ),
-    };
-    [
-        (
-            "Blitz",
-            ratings
-                .get_category_or_default(blitz)
-                .rating
-                .round() as i64,
-        ),
-        (
-            "Rapid",
-            ratings
-                .get_category_or_default(rapid)
-                .rating
-                .round() as i64,
-        ),
-    ]
-}
-
-/// The selected max-Elo value with a slider spanning the popup's inner
-/// width, leaving equal margins on both sides.
-fn setup_elo_slider_ui(ui: &mut Ui, setup: &mut SetupState) {
-    let (min, max) = setup.elo_bounds;
-    ui.vertical(|column| {
-        column.set_width(SETUP_POPUP_PX);
-        let slider_width = SETUP_POPUP_PX - 2.0 * SETUP_SLIDER_MARGIN_PX;
-        column.add_sized(
-            Vec2::new(SETUP_POPUP_PX, 26.0),
-            egui::Label::new(
-                RichText::new(setup.max_elo.to_string())
-                    .font(style::bold_font_id(SETUP_RATING_LABEL_TEXT_PX))
-                    .color(style::TEXT_STRONG),
-            )
-            .halign(egui::Align::Center),
-        );
-        column.allocate_ui_with_layout(
-            Vec2::new(SETUP_POPUP_PX, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |row| {
-                row.spacing_mut().item_spacing.x = 0.0;
-                row.spacing_mut().slider_width = slider_width;
-                row.add_space(SETUP_SLIDER_MARGIN_PX);
-                row.scope(|slider_ui| {
-                    style_rating_slider_track(slider_ui);
-                    slider_ui.add_sized(
-                        Vec2::new(slider_width, 24.0),
-                        egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
-                    );
-                });
-                row.add_space(SETUP_SLIDER_MARGIN_PX);
-            },
-        );
-    });
-}
-
-/// Total width of the four equal time-control buttons plus their gaps.
-fn setup_time_controls_width(item_spacing: f32) -> f32 {
-    let count = TimeControl::ALL.len() as f32;
-    count * SETUP_TIME_CONTROL_WIDTH_PX + (count - 1.0) * item_spacing
-}
-
-/// Render the variant ratings above the centered four-control selector.
-fn setup_time_controls_ui(
-    ui: &mut Ui,
-    selected_tc: &mut TimeControl,
-    ratings: [(&'static str, i64); 2],
-) {
-    let item_spacing = ui.spacing().item_spacing.x;
-    let controls_width = setup_time_controls_width(item_spacing);
-    centered_popup_row(ui, controls_width, |row| {
-        row.vertical(|column| {
-            column.set_width(controls_width);
-            setup_rating_labels_ui(column, ratings, controls_width);
-            column.add_space(SETUP_RATING_LABEL_GAP_PX);
-            column.horizontal(|controls| {
-                for tc in TimeControl::ALL {
-                    // The chosen control paints as the accent tile — the
-                    // explicit builder fill would otherwise override the
-                    // selection visuals, so the state is spelled out.
-                    let selected = *selected_tc == tc;
-                    let fill = if selected { style::ACCENT } else { style::BG };
-                    let response = controls.add(
-                        style::game_button_with_text_size(
-                            tc.label(),
-                            SETUP_TIME_CONTROL_TEXT_PX,
-                        )
-                        .min_size(Vec2::new(
-                            SETUP_TIME_CONTROL_WIDTH_PX,
-                            SETUP_TIME_CONTROL_HEIGHT_PX,
-                        ))
-                        .fill(fill)
-                        .selected(selected),
-                    );
-                    style::paint_pressed_overlay(controls, &response, style::BUTTON_ROUNDING);
-                    if response.clicked() {
-                        *selected_tc = tc;
-                    }
-                }
-            });
-        });
-    });
-}
-
-/// Render the two rounded ratings: Blitz left-aligned over its two controls
-/// and Rapid right-aligned over the other two.
-fn setup_rating_labels_ui(ui: &mut Ui, ratings: [(&'static str, i64); 2], width: f32) {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(width, SETUP_RATING_LABEL_HEIGHT_PX),
-        Sense::hover(),
-    );
-    let painter = ui.painter();
-    let font = style::bold_font_id(SETUP_RATING_LABEL_TEXT_PX);
-    painter.text(
-        egui::pos2(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        format!("{}: {}", ratings[0].0, ratings[0].1),
-        font.clone(),
-        style::TEXT_STRONG,
-    );
-    painter.text(
-        egui::pos2(rect.right(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!("{}: {}", ratings[1].0, ratings[1].1),
-        font,
-        style::TEXT_STRONG,
-    );
-}
-
-/// Match the rating slider rail to the toolbar without recoloring other
-/// selection widgets in the New Game popup.
-fn style_rating_slider_track(ui: &mut Ui) {
-    ui.style_mut().visuals.widgets.inactive.bg_fill = style::BOARD_DARK;
-}
-
-/// Place a normal horizontal row at the horizontal center of the popup.
-/// `horizontal_centered` is intentionally avoided here: egui 0.38 gives
-/// it the full remaining vertical height, causing a popup row to consume
-/// the modal and push following controls off-screen.
-fn centered_popup_row(ui: &mut Ui, content_width: f32, add_contents: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|row| {
-        row.add_space(((row.available_width() - content_width).max(0.0)) * 0.5);
-        add_contents(row);
-    });
-}
-
-/// One selectable king tile — the color choice shown as the two king
-/// piece images (piece_wk / piece_bk), never as text. The whole tile is
-/// one click target; the accent fill marks the selection.
-fn king_tile(ui: &mut Ui, color: Color, selected: bool) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::splat(KING_TILE_PX), Sense::click());
-    let painter = ui.painter_at(rect);
-    let fill = if selected { style::ACCENT } else { style::BG };
-    painter.rect_filled(rect, style::BUTTON_ROUNDING, fill);
-    painter.rect_stroke(
-        rect,
-        style::BUTTON_ROUNDING,
-        Stroke::new(style::BUTTON_BORDER_PX, style::BORDER),
-        StrokeKind::Inside,
-    );
-    pieces::piece(color, Role::King).paint_at(
-        ui,
-        rect.shrink2(Vec2::splat(KING_TILE_INSET + style::BUTTON_BORDER_PX)),
-    );
-    let response = response.on_hover_text(color_name(color));
-    style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
-    response
-}
-
-/// The Result popup over the final position: one matching symbol and
-/// headline, any persistence note, and the one OK button that dismisses it.
-fn result_popup_ui(ui: &mut Ui, popup: &ResultPopup) -> bool {
-    let mut ok = false;
-    egui::Modal::new(egui::Id::unique("guzgan-result"))
-        .frame(style::popup_frame())
-        .show(ui.ctx(), |ui| {
-            ui.set_min_width(RESULT_POPUP_PX);
-            ui.vertical_centered(|ui| {
-                let presentation = result_presentation(popup);
-                ui.add(
-                    result_symbol(presentation.symbol)
-                        .fit_to_exact_size(Vec2::splat(RESULT_SYMBOL_PX))
-                        .alt_text(&presentation.headline),
-                );
-                ui.add_space(POPUP_GAP);
-                ui.label(&presentation.headline);
-                if let Some(note) = popup.persistence_note.as_deref() {
-                    ui.add_space(POPUP_GAP);
-                    ui.label(RichText::new(note).color(Color32::RED));
-                }
-                ui.add_space(POPUP_GAP);
-                let response = ui.add(style::game_button("OK"));
-                style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
-                if response.clicked() {
-                    ok = true;
-                }
-            });
-        });
-    ok
-}
-
 // ---------------------------------------------------------------------------
 // Tests — pure parts + the real mock engine, all headless (no window)
 // ---------------------------------------------------------------------------
@@ -3393,9 +2338,10 @@ mod tests {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
-    use shakmaty::Position;
+    use shakmaty::{Chess, Position, Role, Square};
 
-    use crate::game::chess_from_fen;
+    use crate::game::{chess_from_fen, chess960_from_scharnagl, WinReason};
+    use crate::rating::Score;
 
     /// Generous wait for one engine event (the mock replies instantly,
     /// so an expired wait means something is broken, not slow).

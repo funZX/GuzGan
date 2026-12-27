@@ -5,19 +5,14 @@ use shakmaty::Color;
 /// Actions to apply when the per-game Worker readiness barrier completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GameReadyTransition {
-    /// Begin charging the active side's clock immediately.
-    pub(crate) start_clock: bool,
     /// Ask the engine for an opening move when the player chose Black.
+    /// Both clocks stay paused until the first legal move is applied.
     pub(crate) request_engine_move: bool,
 }
 
 /// Derive startup actions from the side to move and the player's color.
-pub(crate) fn game_ready_transition(
-    game_turn: Color,
-    player_color: Color,
-) -> GameReadyTransition {
+pub(crate) fn game_ready_transition(game_turn: Color, player_color: Color) -> GameReadyTransition {
     GameReadyTransition {
-        start_clock: true,
         request_engine_move: game_turn != player_color,
     }
 }
@@ -27,13 +22,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ready_transition_starts_the_clock_for_white_and_black_games() {
+    fn ready_transition_requests_an_opening_move_only_for_black() {
         let white_game = game_ready_transition(Color::White, Color::White);
-        assert!(white_game.start_clock);
         assert!(!white_game.request_engine_move);
 
         let black_game = game_ready_transition(Color::White, Color::Black);
-        assert!(black_game.start_clock);
         assert!(black_game.request_engine_move);
     }
 }

@@ -1,28 +1,39 @@
-//! Browser bootstrap and session-only chess app.
+//! Browser bootstrap and WebAssembly chess app.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, RichText};
-use shakmaty::{CastlingMode, Color, Move};
+use eframe::egui;
+use shakmaty::CastlingMode;
 use wasm_bindgen::prelude::*;
-use web_time::SystemTime;
 
-use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{self, Clock, TimeControl};
+use crate::board::{self, BoardAction};
 use crate::config::{self, Config};
 use crate::engine::web_client::{WebClientEvent, WebUciClient};
-use crate::engine::{EngineClockTimes, EngineEvent, worker::WorkerTransport};
-use crate::game::{GameOutcome, GameState};
-use crate::rating::RatingCategory;
+use crate::engine::worker::WorkerTransport;
+use crate::engine::EngineEvent;
 use crate::sound::SoundPlayer;
+use crate::style;
+use crate::ui_flow::{
+    Flow as GenericFlow, Overlay, ResultPopup, ReviewState, Screen as GenericScreen,
+    ToolbarAction, clamp_elo, effective_elo_bounds, engine_display_name, review_key_action,
+};
+use crate::ui_widgets::{
+    PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
+    toolbar_panel_ui,
+};
+use crate::web_layout;
 use crate::web_lifecycle::game_ready_transition;
-use crate::web_results::{WebGameResult, WebSessionResults};
+use crate::web_results::WebSessionResults;
+use crate::web_session::{WebGameSession, WebSessionSetup};
 
 const WEB_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LIVE_REPAINT: Duration = Duration::from_millis(100);
 const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
+
+type Screen = GenericScreen<WebGameSession>;
+type Flow = GenericFlow<WebGameSession>;
 
 /// Owns the non-Send WebRunner for the lifetime of the browser UI.
 #[wasm_bindgen]
@@ -85,55 +96,38 @@ pub fn start_page() -> Result<(), JsValue> {
     });
 
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(error) = handle.start(canvas).await
-            && let Some(status) = status
-        {
-            status.set_text_content(Some(&format!("GuzGan could not start: {error:?}")));
+        match handle.start(canvas).await {
+            Ok(()) => {
+                if let Some(status) = status {
+                    status.set_text_content(None);
+                }
+            }
+            Err(error) => {
+                if let Some(status) = status {
+                    status.set_text_content(Some(&format!("GuzGan could not start: {error:?}")));
+                }
+            }
         }
     });
 
     Ok(())
 }
 
-struct WebGame {
-    game: GameState,
-    clock: Clock,
-    player_color: Color,
-    orientation: Orientation,
-    max_elo: i64,
-    elo_bounds: (i64, i64),
-    adaptive_cap_enabled: bool,
-    player_name: String,
-    engine_name: String,
-    started_utc: SystemTime,
-    score: Option<(i32, Option<i32>)>,
-    outcome: Option<GameOutcome>,
-    result_recorded: bool,
-    clock_started: bool,
-    status: Option<String>,
-}
-
 struct WebApp {
     config: Option<Config>,
     engine: Option<WebUciClient<WorkerTransport>>,
-    preview: GameState,
-    game: Option<WebGame>,
-    pending_game: Option<WebGame>,
-    error: Option<String>,
-    status: String,
+    pending_game: Option<WebGameSession>,
+    flow: Flow,
     sound: SoundPlayer,
-    time_control: TimeControl,
-    player_color: Color,
-    max_elo: i64,
     session_results: WebSessionResults,
-    chess960: bool,
+    chess960_enabled: bool,
     previous_frame_time: Option<f64>,
 }
 
 impl WebApp {
     fn new(ctx: &egui::Context) -> Self {
         egui_extras::install_image_loaders(ctx);
-        crate::style::apply(ctx);
+        style::apply(ctx);
         match Self::try_new() {
             Ok(app) => app,
             Err(error) => Self::failed(error),
@@ -146,445 +140,238 @@ impl WebApp {
         let transport = WorkerTransport::start().map_err(|error| error.to_string())?;
         let engine = WebUciClient::new(transport, &config.engine_options);
         Ok(Self {
-            chess960: false,
+            chess960_enabled: config.chess960,
             config: Some(config),
             engine: Some(engine),
-            preview: GameState::new(),
-            game: None,
             pending_game: None,
-            error: None,
-            status: "Loading the browser chess engine…".to_owned(),
+            flow: Flow::new(FALLBACK_ELO_BOUNDS),
             sound,
-            time_control: TimeControl::Blitz3Plus2,
-            player_color: Color::White,
-            max_elo: 2000,
             session_results: WebSessionResults::default(),
             previous_frame_time: None,
         })
     }
 
     fn failed(error: String) -> Self {
+        let mut flow = Flow::new(FALLBACK_ELO_BOUNDS);
+        flow.overlay = Overlay::Setup;
+        flow.setup.error = Some(error);
         Self {
             config: None,
             engine: None,
-            preview: GameState::new(),
-            game: None,
             pending_game: None,
-            error: Some(error.clone()),
-            status: "The browser engine could not start.".to_owned(),
+            flow,
             sound: SoundPlayer::new(false),
-            time_control: TimeControl::Blitz3Plus2,
-            player_color: Color::White,
-            max_elo: 2000,
             session_results: WebSessionResults::default(),
-            chess960: false,
+            chess960_enabled: false,
             previous_frame_time: None,
         }
+    }
+
+    fn engine_became_ready(&mut self) {
+        let bounds = self
+            .engine
+            .as_ref()
+            .map(|engine| effective_elo_bounds(engine.elo_bounds()))
+            .unwrap_or(FALLBACK_ELO_BOUNDS);
+        self.flow.setup.elo_bounds = bounds;
+        self.flow.setup.max_elo = clamp_elo(self.flow.setup.max_elo, bounds);
     }
 
     fn handle_engine_events(&mut self, events: Vec<WebClientEvent>) {
         for event in events {
             match event {
-                WebClientEvent::Ready => {
-                    self.status = "Engine ready — choose a game.".to_owned();
-                }
-                WebClientEvent::GameReady => {
-                    self.status = "Game started.".to_owned();
-                    self.game = self.pending_game.take();
-                    let request_opening = if let Some(game) = self.game.as_mut() {
-                        let transition =
-                            game_ready_transition(game.game.turn(), game.player_color);
-                        game.clock_started = transition.start_clock;
-                        transition.request_engine_move
-                    } else {
-                        false
-                    };
-                    if request_opening {
-                        self.request_engine_move();
-                    }
-                }
+                WebClientEvent::Ready => self.engine_became_ready(),
+                WebClientEvent::GameReady => self.finish_web_start(),
                 WebClientEvent::Engine(event) => self.handle_game_event(event),
-                WebClientEvent::Error(message) => {
-                    self.error = Some(message.clone());
-                    self.status = "The engine connection failed.".to_owned();
-                    self.pending_game = None;
-                }
+                WebClientEvent::Error(message) => self.handle_engine_error(message),
             }
         }
     }
 
+    fn finish_web_start(&mut self) {
+        let Some(mut session) = self.pending_game.take() else {
+            return;
+        };
+        let transition = game_ready_transition(session.game.turn(), session.player_color);
+        session.on_game_ready(transition);
+        self.flow.setup.starting = false;
+        self.flow.apply_start_result(Ok(session));
+    }
+
     fn handle_game_event(&mut self, event: EngineEvent) {
-        let engine_moved = {
-            let Some(game) = self.game.as_mut() else {
-                return;
-            };
-            match event {
-                EngineEvent::Score { cp, mate } => {
-                    game.score = Some((cp, mate));
-                    false
-                }
-                EngineEvent::BestMove { uci, .. } => {
-                    let engine_color = game.player_color.other();
-                    if game.outcome.is_some() || game.game.turn() != engine_color {
-                        false
-                    } else {
-                        match game.game.apply_uci(&uci) {
-                            Ok(()) => {
-                                game.clock.on_move_completed(engine_color);
-                                game.clock_started = true;
-                                game.score = None;
-                                game.status = None;
-                                game.outcome = game.game.outcome();
-                                true
-                            }
-                            Err(error) => {
-                                game.status =
-                                    Some(format!("Engine returned an illegal move: {error}"));
-                                false
-                            }
-                        }
-                    }
-                }
-                _ => false,
+        let engine_moved = match self.flow.playing_session_mut() {
+            Some(session) => {
+                let is_game_event = matches!(
+                    &event,
+                    EngineEvent::BestMove { .. } | EngineEvent::Score { .. }
+                );
+                is_game_event && session.on_engine_event(event)
             }
+            None => false,
         };
         if engine_moved {
             self.sound.piece_moved();
         }
     }
 
-    fn request_engine_move(&mut self) {
-        let Some(game) = self.game.as_ref() else {
-            return;
-        };
-        if game.outcome.is_some() || game.game.turn() == game.player_color {
-            return;
-        }
-        let Some(engine) = self.engine.as_mut() else {
-            return;
-        };
-        let move_list = game.game.uci_history().to_vec();
-        let move_refs: Vec<&str> = move_list.iter().map(String::as_str).collect();
-        let mode = game.game.castling_mode();
-        let initial_fen =
-            (mode == CastlingMode::Chess960).then(|| game.game.initial_fen());
-        let increment_ms = game.clock.time_control().increment().as_millis() as u64;
-        let times = EngineClockTimes {
-            white_ms: game.clock.remaining(Color::White).as_millis() as u64,
-            black_ms: game.clock.remaining(Color::Black).as_millis() as u64,
-            white_increment_ms: increment_ms,
-            black_increment_ms: increment_ms,
-        };
-        let movetime = self.config.as_ref().and_then(|config| {
-            config.adaptive_engine_time_cap.then(|| {
-                let (min_elo, max_elo) = engine.elo_bounds().unwrap_or(FALLBACK_ELO_BOUNDS);
-                clock::adaptive_time_cap(
-                    game.clock.time_control(),
-                    game.clock.remaining(game.player_color.other()),
-                    bounded_i32(game.max_elo),
-                    bounded_i32(min_elo),
-                    bounded_i32(max_elo),
-                )
-            })
-        });
-        if let Err(error) = engine.search(initial_fen.as_deref(), &move_refs, times, movetime) {
-            if let Some(game) = self.game.as_mut() {
-                game.status = Some(error);
-            }
+    fn handle_engine_error(&mut self, message: String) {
+        self.pending_game = None;
+        self.flow.setup.starting = false;
+        self.flow.setup.error = Some(message.clone());
+        if let Some(session) = self.flow.playing_session_mut() {
+            session.status = Some(message);
         }
     }
 
-    fn start_game(&mut self) {
+    fn start_web_game(&mut self) {
         self.sound.activate();
-        if self.error.is_some() || self.pending_game.is_some() {
+        if self.flow.setup.starting {
             return;
         }
-        let game = if self.chess960 {
-            let index = rand::random_range(0..960);
-            match crate::game::chess960_from_scharnagl(index) {
-                Ok(position) => GameState::from_position(position, CastlingMode::Chess960),
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    return;
-                }
-            }
-        } else {
-            GameState::new()
-        };
-        let requested_elo = self.max_elo;
-        let player_color = self.player_color;
+        let tc = self.flow.setup.tc;
+        let player_color = self.flow.setup.player_color;
+        let game = self.flow.selected_start.clone();
         let player_name = self
             .config
             .as_ref()
             .map_or_else(|| "Player".to_owned(), |config| config.player_name.clone());
-        let adaptive_cap_enabled = self
+        let adaptive_engine_time_cap = self
             .config
             .as_ref()
             .is_some_and(|config| config.adaptive_engine_time_cap);
+        let chess960 = game.castling_mode() == CastlingMode::Chess960;
+
+        let Some(engine) = self.engine.as_mut() else {
+            self.flow.setup.error = Some("the browser engine is unavailable".to_owned());
+            return;
+        };
+        let bounds = effective_elo_bounds(engine.elo_bounds());
+        let requested_elo = clamp_elo(self.flow.setup.max_elo, bounds);
+        let engine_name = engine_display_name(engine.engine_name());
+        match engine.start_game(requested_elo, chess960) {
+            Ok(max_elo) => {
+                self.pending_game = Some(WebGameSession::new(WebSessionSetup {
+                    game,
+                    tc,
+                    player_color,
+                    max_elo,
+                    elo_bounds: bounds,
+                    adaptive_engine_time_cap,
+                    player_name,
+                    engine_name,
+                }));
+                self.flow.setup.elo_bounds = bounds;
+                self.flow.setup.max_elo = requested_elo;
+                self.flow.setup.error = None;
+                self.flow.setup.starting = true;
+            }
+            Err(error) => {
+                self.flow.setup.starting = false;
+                self.flow.setup.error = Some(error);
+            }
+        }
+    }
+
+    fn sync_engine_search(&mut self) {
+        let Some(session) = self.flow.playing_session_mut() else {
+            return;
+        };
+        let Some(request) = session.take_engine_search_request() else {
+            return;
+        };
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let elo_bounds = engine.elo_bounds().unwrap_or(FALLBACK_ELO_BOUNDS);
-        let engine_name = engine.engine_name().unwrap_or("Rodent IV").to_owned();
-        let start_result = engine.start_game(requested_elo, self.chess960);
-        let max_elo = match start_result {
-            Ok(max_elo) => max_elo,
-            Err(error) => {
-                self.status = error;
-                return;
-            }
-        };
-        self.pending_game = Some(WebGame {
-            game,
-            clock: Clock::new(self.time_control),
-            player_color,
-            orientation: Orientation::for_player(player_color),
-            max_elo,
-            elo_bounds,
-            adaptive_cap_enabled,
-            player_name,
-            engine_name,
-            started_utc: SystemTime::now(),
-            score: None,
-            outcome: None,
-            result_recorded: false,
-            clock_started: false,
-            status: None,
-        });
-        self.status = "Preparing the new game…".to_owned();
-    }
-
-    fn apply_player_move(&mut self, movement: Move) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if game.outcome.is_some() || game.game.turn() != game.player_color {
-            return;
-        }
-        if let Err(error) = game.game.apply_move(movement) {
-            game.status = Some(error.to_string());
-            return;
-        }
-        game.clock_started = true;
-        game.clock.on_move_completed(game.player_color);
-        game.score = None;
-        game.outcome = game.game.outcome();
-        if game.outcome.is_none() {
-            self.request_engine_move();
+        let move_refs: Vec<&str> = request.moves.iter().map(String::as_str).collect();
+        if let Err(error) = engine.search(
+            request.initial_fen.as_deref(),
+            &move_refs,
+            request.times,
+            request.movetime,
+        ) && let Some(session) = self.flow.playing_session_mut()
+        {
+            session.status = Some(format!("could not ask the engine to move: {error}"));
         }
     }
 
-    fn tick_game(&mut self, elapsed: Duration) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if game.outcome.is_some() || !game.clock_started {
-            return;
-        }
-        game.clock.tick(elapsed);
-        let active = game.clock.active();
-        if game.clock.flag(active) {
-            game.outcome = Some(GameOutcome::timeout(game.game.position(), active));
-            if active != game.player_color {
-                if let Some(engine) = self.engine.as_mut() {
-                    let _ = engine.stop_search();
-                }
-            }
-        }
-    }
-
-    fn show_setup(&mut self, ui: &mut egui::Ui) {
-        ui.heading("New game");
-        ui.horizontal(|ui| {
-            ui.label("Time");
-            for tc in TimeControl::ALL {
-                ui.selectable_value(&mut self.time_control, tc, tc.label());
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Play as");
-            ui.selectable_value(&mut self.player_color, Color::White, "White");
-            ui.selectable_value(&mut self.player_color, Color::Black, "Black");
-        });
-        let config = self.config.as_ref();
-        let bounds = self
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.elo_bounds())
-            .unwrap_or(FALLBACK_ELO_BOUNDS);
-        self.max_elo = clamp_elo(self.max_elo, bounds);
-        ui.add(
-            egui::Slider::new(&mut self.max_elo, bounds.0..=bounds.1)
-                .text("Maximum engine Elo"),
+    fn close_ended_game(&mut self) {
+        let ended = matches!(
+            &self.flow.screen,
+            Screen::Playing(session) if session.outcome.is_some()
         );
-        if config.is_some_and(|config| config.chess960) {
-            ui.checkbox(&mut self.chess960, "Chess960");
+        if !ended {
+            return;
         }
-        let can_start = self
-            .engine
-            .as_ref()
-            .is_some_and(|engine| engine.can_start_game());
-        if ui
-            .add_enabled(can_start && self.pending_game.is_none(), egui::Button::new("Play"))
-            .clicked()
-        {
-            self.start_game();
-        }
-    }
-
-    fn show_game(&mut self, ui: &mut egui::Ui) {
-        let mut player_move = None;
-        let mut start_new_game = false;
-        {
-            let Some(game) = self.game.as_mut() else {
+        let screen = std::mem::replace(&mut self.flow.screen, Screen::Start);
+        let session = match screen {
+            Screen::Playing(session) if session.outcome.is_some() => *session,
+            other => {
+                self.flow.screen = other;
                 return;
-            };
-            ui.horizontal(|ui| {
-                ui.label(clock_label(
-                    game.clock.remaining(game.player_color.other()),
-                    game.clock.active() == game.player_color.other(),
-                ));
-                if ui.button("Flip").clicked() {
-                    game.orientation = game.orientation.flipped();
-                }
-                if ui.button("Take back").clicked() {
-                    if let Err(error) = game.game.take_back(game.player_color) {
-                        game.status = Some(error.to_string());
-                    } else {
-                        game.score = None;
-                        game.status = Some("Move taken back.".to_owned());
-                    }
-                }
-                if ui.button("Resign").clicked() && game.outcome.is_none() {
-                    game.outcome = Some(GameOutcome::resignation(game.player_color));
-                    if let Some(engine) = self.engine.as_mut() {
-                        let _ = engine.stop_search();
-                    }
-                }
-            });
-            let action = board::show(
-                ui,
-                &game.game,
-                game.player_color,
-                game.orientation,
-                false,
-                None,
-            );
-            if let BoardAction::MovePlayed(movement) = action {
-                player_move = Some(movement);
             }
-            ui.horizontal(|ui| {
-                ui.label(clock_label(
-                    game.clock.remaining(game.player_color),
-                    game.clock.active() == game.player_color,
-                ));
-                if let Some((cp, mate)) = game.score {
-                    ui.label(match mate {
-                        Some(mate) => format!("Engine evaluation: mate {mate}"),
-                        None => format!("Engine evaluation: {cp:+} cp"),
-                    });
-                }
-            });
-            if let Some(outcome) = game.outcome {
-                ui.colored_label(Color32::DARK_GREEN, format!("Game over: {}", outcome.result_str()));
-                start_new_game = ui.button("New game").clicked();
-            }
-            if let Some(status) = &game.status {
-                ui.colored_label(Color32::DARK_RED, status);
-            }
-        }
-        if let Some(movement) = player_move {
-            self.apply_player_move(movement);
-        }
-        self.record_finished_game();
-        if start_new_game {
-            self.record_finished_game();
-            self.game = None;
+        };
+        let mut session = session;
+        session.record_finished(&mut self.session_results);
+        let review = ReviewState::from_session(&session);
+        let outcome = session
+            .outcome
+            .expect("finished sessions carry an outcome");
+        let popup = ResultPopup {
+            outcome,
+            player_color: session.player_color,
+            persistence_note: None,
+        };
+        self.flow.game_ended(review, popup);
+        if let Some(engine) = self.engine.as_mut() {
+            let _ = engine.stop_search();
         }
     }
 
-    fn record_finished_game(&mut self) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        let Some(outcome) = game.outcome else {
-            return;
-        };
-        if game.result_recorded {
-            return;
-        }
-
-        game.result_recorded = true;
-        self.session_results.record_game(WebGameResult {
-            game: &game.game,
-            started_utc: game.started_utc,
-            player_name: &game.player_name,
-            engine_name: &game.engine_name,
-            player_color: game.player_color,
-            time_control: game.clock.time_control(),
-            selected_elo: game.max_elo,
-            elo_bounds: game.elo_bounds,
-            adaptive_cap_enabled: game.adaptive_cap_enabled,
-            outcome: Some(outcome),
-        });
-    }
-
-    fn show_session_results(&self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.label(format!(
-            "This page session: {} PGN record(s)",
-            self.session_results.records().len()
-        ));
-        let ratings = self.session_results.ratings();
-        ui.horizontal_wrapped(|ui| {
-            for (category, label) in [
-                (RatingCategory::StandardBlitz, "Standard Blitz"),
-                (RatingCategory::StandardRapid, "Standard Rapid"),
-                (RatingCategory::Chess960Blitz, "Chess960 Blitz"),
-                (RatingCategory::Chess960Rapid, "Chess960 Rapid"),
-            ] {
-                ui.label(format!(
-                    "{label}: {:.0}",
-                    ratings.get_category_or_default(category).rating
-                ));
-            }
-        });
-        if !self.session_results.records().is_empty() {
-            egui::CollapsingHeader::new("Session PGNs")
-                .show(ui, |ui| {
-                    for (index, record) in self.session_results.records().iter().enumerate() {
-                        ui.label(format!("Game {}", index + 1));
-                        ui.monospace(record.to_pgn());
-                        ui.separator();
-                    }
-                });
+    fn tick_active_game(&mut self, elapsed: Duration) {
+        if let Some(session) = self.flow.playing_session_mut() {
+            session.on_tick(elapsed);
         }
     }
 }
 
 impl eframe::App for WebApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        web_layout::CANVAS_CLEAR_COLOR
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let time = ctx.input(|input| input.time);
-        let elapsed = self.previous_frame_time.replace(time).map_or(Duration::ZERO, |last| {
-            let seconds = (time - last).max(0.0);
-            Duration::from_secs_f64(seconds.min(86_400.0))
-        });
+        let elapsed = self
+            .previous_frame_time
+            .replace(time)
+            .map_or(Duration::ZERO, |last| {
+                let seconds = (time - last).max(0.0);
+                Duration::from_secs_f64(seconds.min(86_400.0))
+            });
         let events = self
             .engine
             .as_mut()
             .map(|engine| engine.poll())
             .unwrap_or_default();
         self.handle_engine_events(events);
-        self.tick_game(elapsed);
-        self.record_finished_game();
+        self.tick_active_game(elapsed);
+        self.close_ended_game();
+        self.sync_engine_search();
 
         let engine_pending = self
             .engine
             .as_ref()
             .is_some_and(|engine| engine.requires_polling());
-        let game_live = self.game.as_ref().is_some_and(|game| game.outcome.is_none());
-        if engine_pending || game_live || self.pending_game.is_some() {
-            ctx.request_repaint_after(if game_live {
+        let game_live = matches!(
+            &self.flow.screen,
+            Screen::Playing(session) if session.outcome.is_none()
+        );
+        if engine_pending
+            || game_live
+            || self.pending_game.is_some()
+            || self.flow.setup.starting
+        {
+            ctx.request_repaint_after(if game_live && !engine_pending {
                 LIVE_REPAINT
             } else {
                 WEB_POLL_INTERVAL
@@ -593,83 +380,94 @@ impl eframe::App for WebApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.heading("GuzGan");
-                ui.label(&self.status);
-                if let Some(error) = &self.error {
-                    ui.colored_label(Color32::DARK_RED, error);
+        let viewport = ui.ctx().input(|input| input.viewport().clone());
+        let viewport_size = viewport
+            .inner_rect
+            .map(|rect| rect.size())
+            .unwrap_or_else(|| ui.available_size());
+        let layout = web_layout::web_content_layout(viewport_size.x, viewport_size.y);
+        let scale = layout.fit.scale;
+
+        // Review keyboard shortcuts, matching the native shell.
+        if matches!(self.flow.overlay, Overlay::None)
+            && matches!(self.flow.screen, Screen::Review(_))
+            && let Some(action) = ui.input(|input| {
+                review_key_action(
+                    input.key_pressed(egui::Key::ArrowLeft),
+                    input.key_pressed(egui::Key::ArrowRight),
+                )
+            })
+        {
+            self.flow.apply_toolbar(action);
+            ui.ctx().request_repaint();
+        }
+
+        let surface = egui::Rect::from_min_size(
+            egui::pos2(layout.min[0], layout.min[1]),
+            egui::vec2(layout.fit.target_width, layout.fit.target_height),
+        );
+        ui.painter().rect_filled(surface, 0.0, style::BG);
+
+        let chess960_enabled = self.chess960_enabled;
+        let mut toolbar: Option<ToolbarAction> = None;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(surface)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                toolbar = toolbar_panel_ui(ui, &self.flow.screen, scale, chess960_enabled);
+            },
+        );
+        if let Some(action) = toolbar {
+            self.flow.apply_toolbar(action);
+        }
+
+        let board_rect = egui::Rect::from_min_size(
+            egui::pos2(surface.left(), surface.top() + layout.fit.toolbar_height),
+            egui::vec2(layout.fit.target_width, layout.fit.board_extent),
+        );
+        let mut board_action = BoardAction::None;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(board_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                board_action = flow_board_ui(
+                    ui,
+                    &self.flow.screen,
+                    &self.flow.selected_start,
+                    board::MAX_SQUARE_PX * scale,
+                );
+            },
+        );
+        if self.flow.apply_board_action(board_action) {
+            ui.ctx().request_repaint();
+        }
+        self.close_ended_game();
+        self.sync_engine_search();
+
+        let overlay = self.flow.overlay.clone();
+        let mut popup = PopupClick::None;
+        match overlay {
+            Overlay::Setup => {
+                let ratings = setup_rating_rows(
+                    self.session_results.ratings(),
+                    self.flow.selected_start.castling_mode(),
+                );
+                popup = setup_popup_ui(ui, &mut self.flow.setup, ratings);
+            }
+            Overlay::Result(data) => {
+                if result_popup_ui(ui, &data) {
+                    popup = PopupClick::Ok;
                 }
-                ui.separator();
-                if self.game.is_some() {
-                    self.show_game(ui);
-                } else {
-                    self.show_setup(ui);
-                    board::show_position(
-                        ui,
-                        self.preview.position(),
-                        None,
-                        Orientation::White,
-                    );
-                }
-                self.show_session_results(ui);
-            });
-        });
-    }
-}
-
-fn bounded_i32(value: i64) -> i32 {
-    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
-fn clamp_elo(value: i64, bounds: (i64, i64)) -> i64 {
-    if value < bounds.0 {
-        bounds.0
-    } else if value > bounds.1 {
-        bounds.1
-    } else {
-        value
-    }
-}
-
-fn clock_label(remaining: Duration, active: bool) -> RichText {
-    let display = clock_label_text(remaining);
-    let text = if active {
-        RichText::new(display).strong()
-    } else {
-        RichText::new(display)
-    };
-    text.size(20.0)
-}
-
-fn clock_label_text(remaining: Duration) -> String {
-    let seconds = remaining.as_secs_f64();
-    if seconds < 10.0 {
-        format!(
-            "{}:{:02}.{}",
-            (seconds / 60.0) as u64,
-            (seconds % 60.0) as u64,
-            ((seconds % 1.0) * 10.0) as u64
-        )
-    } else {
-        format!("{}:{:02}", remaining.as_secs() / 60, remaining.as_secs() % 60)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn web_elo_clamp_handles_normal_and_reversed_bounds_without_panicking() {
-        assert_eq!(clamp_elo(5000, (1000, 2500)), 2500);
-        assert_eq!(clamp_elo(500, (1000, 2500)), 1000);
-        assert_eq!(clamp_elo(1200, (2000, 1000)), 2000);
-    }
-
-    #[test]
-    fn clock_labels_keep_tenths_near_flag_fall() {
-        assert_eq!(clock_label_text(Duration::from_millis(9_450)), "0:09.4");
-        assert_eq!(clock_label_text(Duration::from_secs(60)), "1:00");
+            }
+            Overlay::None => {}
+        }
+        match popup {
+            PopupClick::None => {}
+            PopupClick::Cancel => self.flow.cancel_setup(),
+            PopupClick::Play => self.start_web_game(),
+            PopupClick::Ok => self.flow.dismiss_result(),
+        }
     }
 }

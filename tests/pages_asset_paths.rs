@@ -7,8 +7,9 @@ const PUBLIC_URL: &str = "/GuzGan/";
 
 const WORKER_ASSETS: &[&str] = &["engine/worker-bootstrap.js", "engine/engine-worker.js"];
 const RODENT_ASSETS: &[&str] = &["rodent.js", "rodent.wasm", "rodent.data"];
-const LEGAL_ASSETS: &[&str] = &["LICENSE", "THIRD-PARTY-NOTICES.md", "LICENSE-Rodent-IV.txt"];
+const LEGAL_ASSETS: &[&str] = &["LICENSE"];
 const FONT_LICENSE_SOURCE: &str = "assets/fonts/LICENSE-DejaVu.txt";
+const PAGES_WORKFLOW: &str = include_str!("../.github/workflows/pages.yml");
 
 fn has_copy_file_asset(path: &str) -> bool {
     copy_file_declaration(path).is_some()
@@ -24,6 +25,22 @@ fn copy_file_declaration(path: &str) -> Option<&str> {
 
 fn browser_url(base: &str, relative_path: &str) -> String {
     format!("{base}{relative_path}")
+}
+
+#[test]
+fn page_background_is_black_to_match_the_canvas() {
+    assert!(
+        INDEX_HTML.contains("<meta name=\"theme-color\" content=\"#000\" />"),
+        "the browser chrome theme color must match the black canvas"
+    );
+    assert!(
+        INDEX_HTML.contains("background: #000;"),
+        "the page canvas background must be black"
+    );
+    assert!(
+        !INDEX_HTML.contains("#181818"),
+        "the old gray page background must not remain"
+    );
 }
 
 #[test]
@@ -86,6 +103,24 @@ fn fork_worker_and_rodent_assets_resolve_under_the_project_path() {
             "legal asset escaped the GitHub Pages project path: {path}"
         );
     }
+
+    assert!(
+        INDEX_HTML.contains("href=\"LICENSE.txt\""),
+        "the published page must link to the deployed license text"
+    );
+    assert!(
+        PAGES_WORKFLOW.contains("mv dist/LICENSE dist/LICENSE.txt"),
+        "the Pages deployment must publish LICENSE as LICENSE.txt for in-browser viewing"
+    );
+    assert!(
+        INDEX_HTML.contains("href=\"3rd%20Party%20License.txt\""),
+        "the published page must link to the deployed third-party license text"
+    );
+    assert!(
+        PAGES_WORKFLOW.contains("rodent-iv/LICENSE")
+            && PAGES_WORKFLOW.contains("dist/3rd Party License.txt"),
+        "the Pages deployment must copy the fork license as 3rd Party License.txt"
+    );
 
     let font_license =
         copy_file_declaration(FONT_LICENSE_SOURCE).expect("font license copy-file declaration");

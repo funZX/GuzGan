@@ -11,6 +11,22 @@ mod config;
 #[path = "board.rs"]
 mod board;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "layout.rs"]
+mod layout;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "ui_flow.rs"]
+mod ui_flow;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "ui_widgets.rs"]
+mod ui_widgets;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "web_layout.rs"]
+mod web_layout;
+
 #[cfg(any(target_arch = "wasm32", test))]
 #[path = "clock.rs"]
 mod clock;
@@ -42,6 +58,10 @@ mod rating;
 #[cfg(any(target_arch = "wasm32", test))]
 #[path = "web_results.rs"]
 mod web_results;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "web_session.rs"]
+mod web_session;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "sound.rs"]

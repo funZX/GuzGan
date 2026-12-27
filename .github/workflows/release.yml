@@ -210,6 +210,13 @@ jobs:
       - name: Build WebAssembly site
         run: cargo +stable check --locked --target wasm32-unknown-unknown && trunk build --release
 
+      - name: Publish license as text
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv dist/LICENSE dist/LICENSE.txt
+          install -Dm644 rodent-iv/LICENSE "dist/3rd Party License.txt"
+
       - name: Package WebAssembly release archive
         shell: bash
         run: |
@@ -221,10 +228,9 @@ jobs:
             rodent.js \
             rodent.wasm \
             rodent.data \
-            LICENSE \
+            LICENSE.txt \
             LICENSE-DejaVu.txt \
-            THIRD-PARTY-NOTICES.md \
-            LICENSE-Rodent-IV.txt; do
+            "3rd Party License.txt"; do
             test -s "dist/$asset"
           done
           (cd dist && zip -qr "$GITHUB_WORKSPACE/GuzGan-wasm.zip" .)
@@ -235,10 +241,9 @@ jobs:
             rodent.js \
             rodent.wasm \
             rodent.data \
-            LICENSE \
+            LICENSE.txt \
             LICENSE-DejaVu.txt \
-            THIRD-PARTY-NOTICES.md \
-            LICENSE-Rodent-IV.txt; do
+            "3rd Party License.txt"; do
             unzip -Z1 GuzGan-wasm.zip | grep -Fxq "$asset"
           done
 

@@ -86,6 +86,13 @@ jobs:
       - name: Build Trunk site
         run: cargo +stable check --locked --target wasm32-unknown-unknown && trunk build --release
 
+      - name: Publish license as text
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv dist/LICENSE dist/LICENSE.txt
+          install -Dm644 rodent-iv/LICENSE "dist/3rd Party License.txt"
+
       - name: Verify Pages site contents
         shell: bash
         run: |
@@ -97,10 +104,9 @@ jobs:
             rodent.js \
             rodent.wasm \
             rodent.data \
-            LICENSE \
+            LICENSE.txt \
             LICENSE-DejaVu.txt \
-            THIRD-PARTY-NOTICES.md \
-            LICENSE-Rodent-IV.txt; do
+            "3rd Party License.txt"; do
             test -s "dist/$asset"
           done
 

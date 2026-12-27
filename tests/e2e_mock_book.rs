@@ -10,6 +10,12 @@ mod board;
 mod clock;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/layout.rs"]
+mod layout;
+#[path = "../src/ui_flow.rs"]
+mod ui_flow;
+#[path = "../src/ui_widgets.rs"]
+mod ui_widgets;
 #[path = "../src/engine.rs"]
 mod engine;
 #[path = "../src/game.rs"]
