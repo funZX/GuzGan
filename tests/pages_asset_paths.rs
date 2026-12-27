@@ -152,8 +152,10 @@ fn fork_worker_and_rodent_assets_resolve_under_the_project_path() {
 
 #[test]
 fn rust_asset_selects_the_unique_web_runner_library_target() {
+    // Windows checkouts may use CRLF; normalize before matching multi-line snippets.
+    let manifest = CARGO_MANIFEST.replace("\r\n", "\n");
     assert!(
-        CARGO_MANIFEST.contains("[lib]\nname = \"guzgan_web\""),
+        manifest.contains("[lib]\nname = \"guzgan_web\""),
         "the WebRunner library target must have a unique name"
     );
     assert!(

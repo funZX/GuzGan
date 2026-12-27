@@ -64,16 +64,18 @@ fn cpal_is_declared_for_native_targets_but_not_wasm() {
 
 #[test]
 fn sound_backends_are_gated_to_their_target() {
+    // Windows checkouts may use CRLF; normalize before matching multi-line snippets.
+    let sound_source = SOUND_SOURCE.replace("\r\n", "\n");
     assert!(
-        SOUND_SOURCE.contains("#[cfg(not(target_arch = \"wasm32\"))]\nuse cpal::traits"),
+        sound_source.contains("#[cfg(not(target_arch = \"wasm32\"))]\nuse cpal::traits"),
         "CPAL imports must remain native-only"
     );
     assert!(
-        SOUND_SOURCE.contains("#[cfg(target_arch = \"wasm32\")]\nmod browser"),
+        sound_source.contains("#[cfg(target_arch = \"wasm32\")]\nmod browser"),
         "the browser sound backend must remain wasm-only"
     );
     assert!(
-        SOUND_SOURCE.contains("#[cfg(target_arch = \"wasm32\")]\npub use browser::SoundPlayer"),
+        sound_source.contains("#[cfg(target_arch = \"wasm32\")]\npub use browser::SoundPlayer"),
         "wasm must expose the browser Web Audio player"
     );
 }
