@@ -4,7 +4,7 @@ player_name = "Player"
 sound = true
 chess960 = true
 adaptive_engine_time_cap = true
-polyglot_book_enabled = false
+openings_book_enabled = false
 
 [[engine_option]]
 name = "Hash"

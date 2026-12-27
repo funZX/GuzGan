@@ -435,9 +435,20 @@ fn declared_chess960(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDe
     (decl.option_type == OptionType::Check).then_some(decl)
 }
 
+/// Pure: the declared `OwnBook`, but only if it is a boolean check.
+fn declared_own_book(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDecl> {
+    let decl = declared_option(options, "OwnBook")?;
+    (decl.option_type == OptionType::Check).then_some(decl)
+}
+
 /// Pure: the Chess960 setting for this game, if the engine declared it.
 fn variant_option_value(chess960: bool, option_declared: bool) -> Option<&'static str> {
     option_declared.then_some(if chess960 { "true" } else { "false" })
+}
+
+/// Pure: the engine-book setting only when the handshake declared support.
+fn own_book_option_value(allow_book: bool, option_declared: bool) -> Option<&'static str> {
+    option_declared.then_some(if allow_book { "true" } else { "false" })
 }
 
 /// Build a protocol position command. FEN starts are always explicit;
@@ -633,6 +644,11 @@ impl UciEngine {
         declared_chess960(&self.options)
     }
 
+    /// The declared `OwnBook` option, but only if it is a check.
+    pub fn own_book_option(&self) -> Option<&OptionDecl> {
+        declared_own_book(&self.options)
+    }
+
     /// Per-game setup: validate strength support, set `UCI_Chess960` when
     /// declared, then set the clamped `UCI_Elo` and
     /// `UCI_LimitStrength=true`, send `ucinewgame`, then pass an `isready`
@@ -758,6 +774,42 @@ impl UciEngine {
         times: EngineClockTimes,
         movetime: Option<Duration>,
     ) -> Result<(), EngineError> {
+        self.request_move_from_fen_with_options(initial_fen, uci_moves, times, movetime, None)
+    }
+
+    /// Request a move while setting the engine's optional internal-book
+    /// check before the position and search. Unsupported option declarations
+    /// are ignored rather than sending an undeclared command.
+    pub fn request_move_from_fen_with_cap_and_own_book(
+        &mut self,
+        initial_fen: Option<&str>,
+        uci_moves: &[&str],
+        times: EngineClockTimes,
+        movetime: Option<Duration>,
+        allow_book: bool,
+    ) -> Result<(), EngineError> {
+        self.request_move_from_fen_with_options(
+            initial_fen,
+            uci_moves,
+            times,
+            movetime,
+            Some(allow_book),
+        )
+    }
+
+    fn request_move_from_fen_with_options(
+        &mut self,
+        initial_fen: Option<&str>,
+        uci_moves: &[&str],
+        times: EngineClockTimes,
+        movetime: Option<Duration>,
+        allow_book: Option<bool>,
+    ) -> Result<(), EngineError> {
+        if let Some(allow_book) = allow_book
+            && let Some(value) = own_book_option_value(allow_book, self.own_book_option().is_some())
+        {
+            self.send(&setoption_line("OwnBook", value))?;
+        }
         let position = position_command(initial_fen, uci_moves);
         self.send(&position)?;
         // Stamp before `go` leaves so a fast reply can never race the stamp.
@@ -1519,6 +1571,27 @@ mod tests {
             parse_option_line("option name UCI_Chess960 type string default false").unwrap();
         options.insert(wrong_type.name.clone(), wrong_type);
         assert_eq!(declared_chess960(&options), None);
+    }
+
+    #[test]
+    fn own_book_option_is_only_available_as_a_check() {
+        let valid = parse_option_line("option name ownbook type check default true")
+            .expect("declaration parses");
+        let mut options = BTreeMap::new();
+        options.insert(valid.name.clone(), valid);
+        assert_eq!(
+            declared_own_book(&options).map(|decl| decl.option_type),
+            Some(OptionType::Check)
+        );
+        assert_eq!(own_book_option_value(true, true), Some("true"));
+        assert_eq!(own_book_option_value(false, true), Some("false"));
+        assert_eq!(own_book_option_value(true, false), None);
+
+        let wrong_type =
+            parse_option_line("option name OwnBook type spin default 1 min 0 max 1")
+                .expect("declaration parses");
+        options.insert(wrong_type.name.clone(), wrong_type);
+        assert_eq!(declared_own_book(&options), None);
     }
 
     #[test]

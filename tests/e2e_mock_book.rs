@@ -296,6 +296,13 @@ mod opening_book_integration_tests {
             assert_eq!(session.game.uci_history(), ["e2e4", "e7e5", "g1f3", "b8c6"]);
             let wire = fs::read_to_string(&log).expect("mock command log is readable");
             assert!(wire.contains("position startpos moves e2e4 e7e5 g1f3\n"));
+            let own_book = wire
+                .find("setoption name OwnBook value true\n")
+                .expect("internal engine book remains enabled below the cap");
+            let position = wire
+                .find("position startpos moves e2e4 e7e5 g1f3")
+                .expect("fallback position is recorded");
+            assert!(own_book < position, "OwnBook is set before position/go");
             assert!(wire.lines().any(|line| {
                 line.starts_with("go wtime ")
                     && line.contains(" winc 2000 binc 2000")
@@ -327,15 +334,22 @@ mod opening_book_integration_tests {
                     to: Square::C4,
                     weight: 1,
                 },
+                Entry {
+                    history: &["e2e4", "e7e5", "g1f3", "b8c6", "d2d3", "d7d6"],
+                    from: Square::B1,
+                    to: Square::C3,
+                    weight: 1,
+                },
             ]);
             let dir = TempDir::new("depth-cap");
             let log = dir.0.join("mock.log");
-            let engine = spawn_mock(&format!("--moves d2d3 --log {}", log.display()));
+            let engine = spawn_mock(&format!("--moves d2d3,c1g5 --log {}", log.display()));
             let mut session =
                 start_session_with_book(&engine, Color::Black, GameState::new(), Some(book));
 
             // Act — after two book engine moves and Black's reply, White is
-            // to move at ply 4; the matching candidate is beyond the cap.
+            // to move at the four-ply boundary. A second matching candidate
+            // sits beyond the cap at ply 6.
             wait_for_book_move(&mut session);
             play_player_move(&mut session, Square::E7, Square::E5);
             wait_for_book_move(&mut session);
@@ -343,15 +357,43 @@ mod opening_book_integration_tests {
             wait_for_request_write(&session);
             let reply = apply_next_uci_reply(&mut session, &engine);
 
-            // Assert — the UCI move wins over the beyond-cap book candidate,
+            // Assert — the UCI move wins over the boundary book candidate,
             // and its request carries all four preceding plies.
             assert_eq!(reply, "d2d3");
             assert_eq!(
                 session.game.uci_history(),
                 ["e2e4", "e7e5", "g1f3", "b8c6", "d2d3"]
             );
+            play_player_move(&mut session, Square::D7, Square::D6);
+            wait_for_request_write(&session);
+            let beyond_cap_reply = apply_next_uci_reply(&mut session, &engine);
+            assert_eq!(beyond_cap_reply, "c1g5");
+            assert_eq!(
+                session.game.uci_history(),
+                ["e2e4", "e7e5", "g1f3", "b8c6", "d2d3", "d7d6", "c1g5"]
+            );
             let wire = fs::read_to_string(&log).expect("mock command log is readable");
             assert!(wire.contains("position startpos moves e2e4 e7e5 g1f3 b8c6\n"));
+            assert!(wire.contains(
+                "position startpos moves e2e4 e7e5 g1f3 b8c6 d2d3 d7d6\n"
+            ));
+            assert_eq!(
+                wire.lines()
+                    .filter(|line| *line == "setoption name OwnBook value false")
+                    .count(),
+                2,
+                "engine-internal book is disabled at the cap and remains disabled afterward"
+            );
+            for position in [
+                "position startpos moves e2e4 e7e5 g1f3 b8c6",
+                "position startpos moves e2e4 e7e5 g1f3 b8c6 d2d3 d7d6",
+            ] {
+                let position_index = wire.find(position).expect("position is recorded");
+                let own_book_index = wire[..position_index]
+                    .rfind("setoption name OwnBook value false")
+                    .expect("book disable setting precedes the capped search");
+                assert!(own_book_index < position_index);
+            }
             quit(&engine);
         }
 

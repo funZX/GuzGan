@@ -16,8 +16,9 @@ use std::time::Instant;
 use crate::config::EngineOption;
 
 use super::{
-    EngineClockTimes, EngineEvent, OptionDecl, UciTransport, clamp_elo, declared_chess960,
-    declared_elo_bounds, declared_limit_strength, go_command, position_command, setoption_line,
+    EngineClockTimes, EngineEvent, OptionDecl, OptionType, UciTransport, clamp_elo,
+    declared_chess960, declared_elo_bounds, declared_limit_strength, go_command,
+    position_command, setoption_line,
 };
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -283,9 +284,20 @@ impl<T: UciTransport> WebUciClient<T> {
         uci_moves: &[&str],
         times: EngineClockTimes,
         movetime: Option<Duration>,
+        allow_own_book: bool,
     ) -> Result<(), String> {
         if self.stage != Stage::GameReady {
             return Err("the engine is not idle for a new search".to_owned());
+        }
+        if self
+            .options
+            .get("ownbook")
+            .is_some_and(|option| option.option_type == OptionType::Check)
+        {
+            self.send(&setoption_line(
+                "OwnBook",
+                if allow_own_book { "true" } else { "false" },
+            ))?;
         }
         self.send(&position_command(initial_fen, uci_moves))?;
         self.send(&go_command(
@@ -420,6 +432,14 @@ mod tests {
         client: &mut WebUciClient<MockTransport>,
         sender: &Sender<EngineEvent>,
     ) {
+        complete_handshake_with_own_book(client, sender, None);
+    }
+
+    fn complete_handshake_with_own_book(
+        client: &mut WebUciClient<MockTransport>,
+        sender: &Sender<EngineEvent>,
+        own_book_type: Option<super::super::OptionType>,
+    ) {
         sender.send(EngineEvent::WorkerDataReady).unwrap();
         assert!(client.poll().is_empty());
         sender
@@ -452,6 +472,18 @@ mod tests {
             },
         ] {
             sender.send(EngineEvent::Option(option)).unwrap();
+        }
+        if let Some(option_type) = own_book_type {
+            sender
+                .send(EngineEvent::Option(OptionDecl {
+                    name: "OwnBook".to_owned(),
+                    option_type,
+                    default: Some("true".to_owned()),
+                    min: None,
+                    max: None,
+                    vars: Vec::new(),
+                }))
+                .unwrap();
         }
         sender.send(EngineEvent::UciOk).unwrap();
         assert!(client.poll().is_empty());
@@ -536,6 +568,7 @@ mod tests {
                     black_increment_ms: 2_000,
                 },
                 Some(Duration::from_secs(3)),
+                false,
             )
             .unwrap();
         sender
@@ -573,6 +606,92 @@ mod tests {
     }
 
     #[test]
+    fn search_sets_declared_own_book_before_position_and_go() {
+        for (allow_own_book, value) in [(true, "true"), (false, "false")] {
+            let MockClient {
+                mut client,
+                sender,
+                commands,
+                ..
+            } = mock_client();
+            complete_handshake_with_own_book(
+                &mut client,
+                &sender,
+                Some(super::super::OptionType::Check),
+            );
+            client.start_game(1700, false).unwrap();
+            sender.send(EngineEvent::ReadyOk).unwrap();
+            client.poll();
+
+            client
+                .search(
+                    None,
+                    &["e2e4"],
+                    EngineClockTimes {
+                        white_ms: 10_000,
+                        black_ms: 9_000,
+                        white_increment_ms: 2_000,
+                        black_increment_ms: 2_000,
+                    },
+                    None,
+                    allow_own_book,
+                )
+                .unwrap();
+
+            let sent = commands.lock().unwrap();
+            let own_book = sent
+                .iter()
+                .position(|command| command == &format!("setoption name OwnBook value {value}"))
+                .expect("declared boolean OwnBook is sent");
+            let position = sent
+                .iter()
+                .position(|command| command == "position startpos moves e2e4")
+                .expect("search position is sent");
+            let go = sent
+                .iter()
+                .position(|command| command.starts_with("go wtime "))
+                .expect("search command is sent");
+            assert!(own_book < position && position < go);
+        }
+    }
+
+    #[test]
+    fn search_omits_own_book_when_missing_or_not_a_boolean_check() {
+        for own_book_type in [None, Some(super::super::OptionType::Spin)] {
+            let MockClient {
+                mut client,
+                sender,
+                commands,
+                ..
+            } = mock_client();
+            complete_handshake_with_own_book(&mut client, &sender, own_book_type);
+            client.start_game(1700, false).unwrap();
+            sender.send(EngineEvent::ReadyOk).unwrap();
+            client.poll();
+
+            client
+                .search(
+                    None,
+                    &[],
+                    EngineClockTimes {
+                        white_ms: 1,
+                        black_ms: 1,
+                        white_increment_ms: 0,
+                        black_increment_ms: 0,
+                    },
+                    None,
+                    false,
+                )
+                .unwrap();
+
+            let sent = commands.lock().unwrap();
+            assert!(!sent.iter().any(|command| command.starts_with("setoption name OwnBook ")));
+            assert!(sent.iter().any(|command| command == "position startpos"));
+            assert!(sent.iter().any(|command| command.starts_with("go wtime ")));
+        }
+    }
+
+    #[test]
     fn stop_waits_for_bestmove_and_discards_cancelled_result() {
         let MockClient {
             mut client,
@@ -595,6 +714,7 @@ mod tests {
                     black_increment_ms: 0,
                 },
                 None,
+                false,
             )
             .unwrap();
 

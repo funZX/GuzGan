@@ -41,6 +41,7 @@ pub struct EngineSearchRequest {
     pub moves: Vec<String>,
     pub times: EngineClockTimes,
     pub movetime: Option<Duration>,
+    pub allow_own_book: bool,
 }
 
 /// One running browser game with native parity for game-flow decisions.
@@ -268,11 +269,18 @@ impl WebGameSession {
                 bounded_i32(self.elo_bounds.1),
             )
         });
+        let allow_own_book = clock::opening_book_depth(
+            self.max_elo,
+            self.elo_bounds.0,
+            self.elo_bounds.1,
+        )
+        .allows_move_at_ply(self.game.uci_history().len());
         Some(EngineSearchRequest {
             initial_fen,
             moves: self.game.uci_history().to_vec(),
             times,
             movetime,
+            allow_own_book,
         })
     }
 

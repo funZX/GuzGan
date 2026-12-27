@@ -84,7 +84,7 @@ fn default_engine_command() -> String {
 }
 
 /// Pure: the default Polyglot book path beside `exe_path`.
-fn default_polyglot_book_path_from_exe(exe_path: &Path) -> PathBuf {
+fn default_openings_book_path_from_exe(exe_path: &Path) -> PathBuf {
     exe_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -95,10 +95,10 @@ fn default_polyglot_book_path_from_exe(exe_path: &Path) -> PathBuf {
 /// Default Polyglot book path for this process. `current_exe` supplies an
 /// absolute executable path; current-directory fallback is used only if the
 /// operating system cannot report it.
-fn default_polyglot_book_path() -> PathBuf {
+fn default_openings_book_path() -> PathBuf {
     env::current_exe()
         .ok()
-        .map(|exe| default_polyglot_book_path_from_exe(&exe))
+        .map(|exe| default_openings_book_path_from_exe(&exe))
         .or_else(|| {
             env::current_dir()
                 .ok()
@@ -139,8 +139,8 @@ fn escape_toml_basic_string(value: &str) -> String {
 /// options are not editable from the UI by design).
 fn default_config_toml(engine_command: &str) -> String {
     let engine_command = escape_toml_basic_string(engine_command);
-    let polyglot_book_path =
-        escape_toml_basic_string(&default_polyglot_book_path().to_string_lossy());
+    let openings_book_path =
+        escape_toml_basic_string(&default_openings_book_path().to_string_lossy());
     format!(
         r#"# GuzGan configuration
 engine_command = "{engine_command}"   # absolute/launch-relative engine path or name found on PATH
@@ -148,8 +148,8 @@ player_name = "Player"         # used in PGN headers
 sound = true                   # play a wooden click when the engine moves
 chess960 = true                # show the Chess960 new-game toolbar option
 adaptive_engine_time_cap = true # cap engine move time according to the game clock
-polyglot_book_enabled = false  # use the optional Polyglot opening book for engine moves
-polyglot_book_path = "{polyglot_book_path}" # rodent.bin beside the GuzGan executable
+openings_book_enabled = false  # use the optional Polyglot opening book for engine moves
+openings_book_path = "{openings_book_path}" # rodent.bin beside the GuzGan executable
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -208,18 +208,18 @@ pub struct Config {
     /// Whether engine-side opening moves may be selected from a Polyglot
     /// book. Optional; defaults to disabled.
     #[serde(default)]
-    pub polyglot_book_enabled: bool,
+    pub openings_book_enabled: bool,
     /// Polyglot `.bin` book path. Optional; defaults to `rodent.bin` beside the
     /// running executable. Config loading does not require the file to exist.
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        serde(default = "default_polyglot_book_path")
+        serde(default = "default_openings_book_path")
     )]
     #[cfg_attr(
         target_arch = "wasm32",
-        serde(default = "default_web_polyglot_book_path")
+        serde(default = "default_web_openings_book_path")
     )]
-    pub polyglot_book_path: PathBuf,
+    pub openings_book_path: PathBuf,
     /// `[[engine_option]]` entries applied via `setoption` once during
     /// engine initialization, before its initial readiness barrier.
     /// Optional; defaults to empty. The TOML key is singular
@@ -263,7 +263,7 @@ fn default_adaptive_engine_time_cap_enabled() -> bool {
 
 /// The web config intentionally has no GuzGan Polyglot path.
 #[cfg(target_arch = "wasm32")]
-fn default_web_polyglot_book_path() -> PathBuf {
+fn default_web_openings_book_path() -> PathBuf {
     PathBuf::new()
 }
 
@@ -338,11 +338,11 @@ impl Config {
                     .to_owned(),
             ));
         }
-        if self.polyglot_book_path.as_os_str().is_empty()
-            && (cfg!(not(target_arch = "wasm32")) || self.polyglot_book_enabled)
+        if self.openings_book_path.as_os_str().is_empty()
+            && (cfg!(not(target_arch = "wasm32")) || self.openings_book_enabled)
         {
             return Err(ConfigError::Invalid(
-                "polyglot_book_path must not be empty".to_owned(),
+                "openings_book_path must not be empty".to_owned(),
             ));
         }
         for option in &self.engine_options {
@@ -392,8 +392,8 @@ fn default_config_with_engine_command(engine_command: &str) -> Config {
         sound: default_sound_enabled(),
         chess960: default_chess960_enabled(),
         adaptive_engine_time_cap: default_adaptive_engine_time_cap_enabled(),
-        polyglot_book_enabled: false,
-        polyglot_book_path: default_polyglot_book_path(),
+        openings_book_enabled: false,
+        openings_book_path: default_openings_book_path(),
         engine_options: vec![
             EngineOption {
                 name: "Hash".to_owned(),
@@ -625,6 +625,8 @@ mod tests {
         let text = default_config_toml("stockfish");
         // Act
         let config = parse_config(&text).expect("default must parse");
+        assert!(text.contains("openings_book_enabled = false"));
+        assert!(text.contains("openings_book_path = "));
         // Assert
         assert_eq!(config, default_config_with_engine_command("stockfish"));
         assert_eq!(config.engine_command, "stockfish");
@@ -657,9 +659,10 @@ mod tests {
         let config = parse_config(WEB_CONFIG_TOML).expect("embedded web config parses");
 
         assert_eq!(config.engine_command, "rodent");
-        assert!(!config.polyglot_book_enabled);
+        assert!(!config.openings_book_enabled);
+        assert!(WEB_CONFIG_TOML.contains("openings_book_enabled = false"));
         assert!(
-            !WEB_CONFIG_TOML.contains("polyglot_book_path"),
+            !WEB_CONFIG_TOML.contains("openings_book_path"),
             "the web input must not name an app-side Polyglot file"
         );
         assert_eq!(
@@ -689,7 +692,7 @@ mod tests {
             "the web input must not embed machine-specific paths"
         );
         #[cfg(target_arch = "wasm32")]
-        assert!(config.polyglot_book_path.as_os_str().is_empty());
+        assert!(config.openings_book_path.as_os_str().is_empty());
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -698,8 +701,8 @@ mod tests {
         let config = load_web_config().expect("compile-time web config loads");
 
         assert_eq!(config.engine_command, "rodent");
-        assert!(!config.polyglot_book_enabled);
-        assert!(config.polyglot_book_path.as_os_str().is_empty());
+        assert!(!config.openings_book_enabled);
+        assert!(config.openings_book_path.as_os_str().is_empty());
         assert!(config
             .engine_options
             .iter()
@@ -714,10 +717,10 @@ mod tests {
     fn native_default_config_keeps_its_polyglot_path_and_ponder_behavior() {
         let config = default_config();
         let executable = env::current_exe().expect("test executable path is available");
-        let expected_book = default_polyglot_book_path_from_exe(&executable);
+        let expected_book = default_openings_book_path_from_exe(&executable);
 
-        assert_eq!(config.polyglot_book_path, expected_book);
-        assert!(!config.polyglot_book_enabled);
+        assert_eq!(config.openings_book_path, expected_book);
+        assert!(!config.openings_book_enabled);
         assert_eq!(
             config
                 .engine_options
@@ -791,38 +794,38 @@ mod tests {
 
         assert!(config.adaptive_engine_time_cap);
         assert!(
-            !config.polyglot_book_enabled,
+            !config.openings_book_enabled,
             "older configs keep the opt-in book disabled"
         );
-        assert_eq!(config.polyglot_book_path, default_polyglot_book_path());
+        assert_eq!(config.openings_book_path, default_openings_book_path());
     }
 
     #[test]
-    fn polyglot_book_settings_accept_an_explicit_toml_override() {
+    fn openings_book_settings_accept_an_explicit_toml_override() {
         let config = parse_config(
             "engine_command = \"stockfish\"\n\
-             polyglot_book_enabled = true\n\
-             polyglot_book_path = \"/books/training.bin\"\n",
+             openings_book_enabled = true\n\
+             openings_book_path = \"/books/training.bin\"\n",
         )
         .expect("configured Polyglot book settings parse");
 
-        assert!(config.polyglot_book_enabled);
+        assert!(config.openings_book_enabled);
         assert_eq!(
-            config.polyglot_book_path,
+            config.openings_book_path,
             PathBuf::from("/books/training.bin")
         );
     }
 
     #[test]
-    fn polyglot_book_settings_reject_invalid_values_without_checking_file() {
+    fn openings_book_settings_reject_invalid_values_without_checking_file() {
         let invalid_path_type = parse_config(
-            "engine_command = \"stockfish\"\npolyglot_book_path = true\n",
+            "engine_command = \"stockfish\"\nopenings_book_path = true\n",
         )
         .unwrap_err();
         assert!(matches!(invalid_path_type, ConfigError::Parse(_)));
 
         let empty_path =
-            parse_config("engine_command = \"stockfish\"\npolyglot_book_path = \"\"\n")
+            parse_config("engine_command = \"stockfish\"\nopenings_book_path = \"\"\n")
                 .unwrap_err();
         assert!(matches!(empty_path, ConfigError::Invalid(_)));
 
@@ -830,11 +833,11 @@ mod tests {
         // is handled by book loading, not config parsing.
         let unavailable = parse_config(
             "engine_command = \"stockfish\"\n\
-             polyglot_book_path = \"/no/such/book.bin\"\n",
+             openings_book_path = \"/no/such/book.bin\"\n",
         )
         .expect("book-file availability is not a config-load requirement");
         assert_eq!(
-            unavailable.polyglot_book_path,
+            unavailable.openings_book_path,
             PathBuf::from("/no/such/book.bin")
         );
     }
@@ -990,8 +993,8 @@ mod tests {
             sound: false,
             chess960: true,
             adaptive_engine_time_cap: false,
-            polyglot_book_enabled: true,
-            polyglot_book_path: PathBuf::from("/books/custom.bin"),
+            openings_book_enabled: true,
+            openings_book_path: PathBuf::from("/books/custom.bin"),
             engine_options: vec![
                 EngineOption {
                     name: "Hash".to_owned(),
@@ -1082,11 +1085,11 @@ mod tests {
     }
 
     #[test]
-    fn default_polyglot_book_path_is_absolute_beside_the_executable() {
+    fn default_openings_book_path_is_absolute_beside_the_executable() {
         let exe = env::current_exe().expect("test executable path is available");
         assert!(exe.is_absolute(), "{exe:?}");
 
-        let book_path = default_polyglot_book_path_from_exe(&exe);
+        let book_path = default_openings_book_path_from_exe(&exe);
 
         assert!(book_path.is_absolute(), "{book_path:?}");
         assert_eq!(book_path.parent(), exe.parent());

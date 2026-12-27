@@ -382,6 +382,37 @@ fn search_requests_carry_history_clock_and_optional_cap() {
 }
 
 #[test]
+fn internal_book_permission_uses_selected_elo_and_absolute_ply_boundary() {
+    let history = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"];
+
+    for (plies, expected) in [(3, true), (4, false), (6, false)] {
+        let mut game = GameState::new();
+        for uci in history.iter().take(plies) {
+            game.apply_uci(uci)
+                .unwrap_or_else(|error| panic!("valid test history {uci}: {error}"));
+        }
+        let player_color = game.turn().other();
+        let mut session = WebGameSession::new(WebSessionSetup {
+            game,
+            tc: TimeControl::Blitz3Plus2,
+            player_color,
+            max_elo: 800,
+            elo_bounds: (800, 2800),
+            adaptive_engine_time_cap: false,
+            player_name: "Player".to_owned(),
+            engine_name: "Rodent IV".to_owned(),
+        });
+        session.on_game_ready(game_ready_transition(session.game.turn(), player_color));
+
+        let request = session
+            .take_engine_search_request()
+            .expect("the engine has the move at each tested position");
+        assert_eq!(request.moves.len(), plies);
+        assert_eq!(request.allow_own_book, expected, "position at ply {plies}");
+    }
+}
+
+#[test]
 fn chess960_search_requests_include_the_initial_fen() {
     let position = chess960_from_scharnagl(518).expect("valid Chess960 index");
     let game = GameState::from_position(position, CastlingMode::Chess960);

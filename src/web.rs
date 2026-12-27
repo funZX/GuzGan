@@ -288,6 +288,7 @@ impl WebApp {
             &move_refs,
             request.times,
             request.movetime,
+            request.allow_own_book,
         ) && let Some(session) = self.flow.playing_session_mut()
         {
             session.status = Some(format!("could not ask the engine to move: {error}"));

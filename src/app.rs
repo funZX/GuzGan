@@ -598,6 +598,7 @@ impl GameSession {
         let ply = moves.len();
         let opening_book = self.opening_book.clone();
         let book_depth = self.opening_book_depth;
+        let allow_book = book_depth.allows_move_at_ply(ply);
         let book_moves = self.book_move_sender.clone();
         let initial_fen = (self.game.castling_mode() == CastlingMode::Chess960)
             .then(|| self.game.initial_fen());
@@ -625,7 +626,7 @@ impl GameSession {
         let results = self.request_result_sender.clone();
         thread::spawn(move || {
             let worker_delay = request_queued_at.elapsed();
-            if book_depth.allows_move_at_ply(ply)
+            if allow_book
                 && let Some(book) = opening_book
                 && let Ok(Some(book_move)) = book.choose_move_with_rng(
                     &position,
@@ -643,7 +644,7 @@ impl GameSession {
                 let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let mutex_wait = lock_started_at.elapsed();
                 let write_started_at = Instant::now();
-                let result = engine.request_move_from_fen_with_cap(
+                let result = engine.request_move_from_fen_with_cap_and_own_book(
                     initial_fen.as_deref(),
                     &move_refs,
                     EngineClockTimes {
@@ -653,6 +654,7 @@ impl GameSession {
                         black_increment_ms: increment_ms,
                     },
                     movetime,
+                    allow_book,
                 );
                 log::debug!(
                     "engine request write finished at {:?}: queued-to-worker={worker_delay:?}, mutex-wait={mutex_wait:?}, write-duration={:?}",

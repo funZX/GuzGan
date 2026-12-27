@@ -148,6 +148,10 @@ fn handshake_collects_name_options_and_elo_bounds() {
         .expect("UCI_Chess960 is declared as a check");
     assert_eq!(chess960.option_type, OptionType::Check);
     assert_eq!(chess960.default.as_deref(), Some("false"));
+    let own_book = engine
+        .own_book_option()
+        .expect("OwnBook is declared as a check");
+    assert_eq!(own_book.default.as_deref(), Some("false"));
     engine.quit().expect("mock exits cleanly on quit");
 }
 
@@ -464,6 +468,98 @@ fn request_move_roundtrips_scripted_bestmoves_with_measured_elapsed() {
     match next_event(&engine) {
         EngineEvent::BestMove { uci, .. } => assert_eq!(uci, "0000"),
         other => panic!("expected BestMove, got {other:?}"),
+    }
+}
+
+#[test]
+fn own_book_setting_precedes_each_position_and_go_with_exact_boolean_values() {
+    let log = TempLog::new("own-book-settings");
+    let mut engine = spawn_mock(&format!("--moves e2e4,e7e5 {}", log.arg()));
+    engine.start_new_game(1500).expect("strength limiting is supported");
+    let times = EngineClockTimes {
+        white_ms: 300_000,
+        black_ms: 295_000,
+        white_increment_ms: 2_000,
+        black_increment_ms: 3_000,
+    };
+
+    for (allow_book, moves, expected_reply) in [
+        (true, &[][..], "e2e4"),
+        (false, &["e2e4"][..], "e7e5"),
+    ] {
+        engine
+            .request_move_from_fen_with_cap_and_own_book(
+                None,
+                moves,
+                times,
+                None,
+                allow_book,
+            )
+            .expect("own-book-aware request is sent");
+        match next_event(&engine) {
+            EngineEvent::BestMove { uci, .. } => assert_eq!(uci, expected_reply),
+            other => panic!("expected BestMove, got {other:?}"),
+        }
+    }
+
+    assert_eq!(
+        log.read(),
+        concat!(
+            "uci\n",
+            "isready\n",
+            "setoption name UCI_Chess960 value false\n",
+            "setoption name UCI_Elo value 1500\n",
+            "setoption name UCI_LimitStrength value true\n",
+            "ucinewgame\n",
+            "isready\n",
+            "setoption name OwnBook value true\n",
+            "position startpos\n",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000\n",
+            "setoption name OwnBook value false\n",
+            "position startpos moves e2e4\n",
+            "go wtime 300000 btime 295000 winc 2000 binc 3000\n",
+        ),
+        "the exact capability-aware setting precedes each position and go"
+    );
+}
+
+#[test]
+fn own_book_is_not_sent_when_undeclared_or_declared_with_the_wrong_type() {
+    for (tag, flags) in [
+        ("undeclared", "--no-own-book"),
+        ("wrong-type", "--own-book-spin"),
+    ] {
+        let log = TempLog::new(tag);
+        let mut engine = spawn_mock(&format!("{flags} {}", log.arg()));
+        engine.start_new_game(1500).expect("strength limiting is supported");
+        assert!(
+            engine.own_book_option().is_none(),
+            "only a boolean OwnBook declaration is usable"
+        );
+
+        for allow_book in [true, false] {
+            engine
+                .request_move_from_fen_with_cap_and_own_book(
+                    None,
+                    &[],
+                    EngineClockTimes {
+                        white_ms: 300_000,
+                        black_ms: 295_000,
+                        white_increment_ms: 2_000,
+                        black_increment_ms: 3_000,
+                    },
+                    None,
+                    allow_book,
+                )
+                .expect("unsupported OwnBook declarations do not block search");
+            assert!(matches!(next_event(&engine), EngineEvent::BestMove { .. }));
+        }
+        assert!(
+            !log.read()
+                .lines()
+                .any(|line| line.starts_with("setoption name OwnBook ")),
+            "{tag}: no undeclared or wrongly typed option command is sent"
+        );
     }
 }
 

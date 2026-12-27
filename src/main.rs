@@ -246,13 +246,13 @@ fn prepare_boot() -> Boot {
             ));
         }
     };
-    let opening_book = if data.config.polyglot_book_enabled {
+    let opening_book = if data.config.openings_book_enabled {
         let book_path = launch_dir
             .as_deref()
             .map(|directory| {
-                config::resolve_launch_relative_path(&data.config.polyglot_book_path, directory)
+                config::resolve_launch_relative_path(&data.config.openings_book_path, directory)
             })
-            .unwrap_or_else(|| data.config.polyglot_book_path.clone());
+            .unwrap_or_else(|| data.config.openings_book_path.clone());
         match PolyglotBook::load(&book_path) {
             Ok(book) => Some(Arc::new(book)),
             Err(error) => {
