@@ -441,6 +441,23 @@ fn declared_own_book(options: &BTreeMap<String, OptionDecl>) -> Option<&OptionDe
     (decl.option_type == OptionType::Check).then_some(decl)
 }
 
+/// Keep an optional Personality value capability-aware: only declared combo
+/// choices can be sent, and UCI combo values are matched exactly.
+fn declared_personality_value<'a>(
+    declaration: Option<&OptionDecl>,
+    selected: Option<&'a str>,
+) -> Option<&'a str> {
+    let declaration = declaration.filter(|decl| {
+        decl.name.eq_ignore_ascii_case("Personality") && decl.option_type == OptionType::Combo
+    })?;
+    selected.filter(|value| {
+        declaration
+            .vars
+            .iter()
+            .any(|choice| choice.as_str() == *value)
+    })
+}
+
 /// Pure: the Chess960 setting for this game, if the engine declared it.
 fn variant_option_value(chess960: bool, option_declared: bool) -> Option<&'static str> {
     option_declared.then_some(if chess960 { "true" } else { "false" })
@@ -675,6 +692,17 @@ impl UciEngine {
         max_elo: i64,
         chess960: bool,
     ) -> Result<(), EngineError> {
+        self.start_new_game_for_variant_with_personality(max_elo, chess960, None)
+    }
+
+    /// Start a game and apply a committed session-only personality when the
+    /// engine declared that exact value in its Personality combo.
+    pub fn start_new_game_for_variant_with_personality(
+        &mut self,
+        max_elo: i64,
+        chess960: bool,
+        personality: Option<&str>,
+    ) -> Result<(), EngineError> {
         let (elo_min, elo_max) = match (self.limit_strength_option().is_some(), self.elo_bounds()) {
             (true, Some(bounds)) => bounds,
             _ => {
@@ -690,6 +718,11 @@ impl UciEngine {
         }
         if let Some(value) = variant_option_value(chess960, self.chess960_option().is_some()) {
             self.send(&setoption_line("UCI_Chess960", value))?;
+        }
+        if let Some(value) =
+            declared_personality_value(self.find_option("Personality"), personality)
+        {
+            self.send(&setoption_line("Personality", value))?;
         }
         self.send(&setoption_line(
             "UCI_Elo",
@@ -714,9 +747,13 @@ impl UciEngine {
 
     /// Apply configured engine options in file order. Values may be
     /// hand-edited home-relative paths; the engine receives them expanded
-    /// because the kernel never expands `~`.
+    /// because the kernel never expands `~`. Personality is session-only:
+    /// the app validates it against the handshake and sends it at game start.
     fn apply_config_options(&mut self, config_options: &[EngineOption]) -> Result<(), EngineError> {
         for option in config_options {
+            if option.name.eq_ignore_ascii_case("Personality") {
+                continue;
+            }
             self.send(&setoption_line(
                 &option.name,
                 &crate::config::expand_tilde(&option.value),

@@ -51,6 +51,9 @@ pub const BG_HOVER: Color32 = Color32::from_rgb(0xfb, 0xf9, 0xf5);
 /// Accent fill — the mock's `#e2dacb` (headers, inner shadows, selected
 /// time controls, the active clock tile).
 pub const ACCENT: Color32 = Color32::from_rgb(0xe2, 0xda, 0xcb);
+/// Translucent blue overlay shared by premove squares and the selected
+/// personality tile.
+pub const PREMOVE_HIGHLIGHT: Color32 = Color32::from_rgba_unmultiplied_const(40, 145, 255, 75);
 /// Board's dark-square color, reused as the toolbar background for
 /// contrast with both clock readouts.
 pub const BOARD_DARK: Color32 = Color32::from_rgb(0x83, 0x7b, 0x6a);
@@ -215,6 +218,10 @@ mod tests {
         assert_eq!(BG, Color32::from_rgb(0xf6, 0xf2, 0xea));
         assert_eq!(BG_HOVER, Color32::from_rgb(0xfb, 0xf9, 0xf5));
         assert_eq!(ACCENT, Color32::from_rgb(0xe2, 0xda, 0xcb));
+        assert_eq!(
+            PREMOVE_HIGHLIGHT,
+            Color32::from_rgba_unmultiplied(40, 145, 255, 75)
+        );
         assert_eq!(BORDER, Color32::from_rgb(0x23, 0x1f, 0x1e));
         assert_eq!(TEXT, Color32::from_rgb(0x40, 0x35, 0x31));
         assert_eq!(TEXT_STRONG, BORDER);

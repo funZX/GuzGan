@@ -85,6 +85,7 @@ use crate::game::{DrawReason, GameError, GameOutcome, GameState, PremoveIntent, 
 use crate::pgn::{self, PgnGame, PgnVariant};
 use crate::polyglot::PolyglotBook;
 use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet};
+use crate::rodent::PersonalitySelection;
 use crate::sound::SoundPlayer;
 use crate::style;
 pub use crate::ui_flow::{
@@ -98,8 +99,8 @@ pub use crate::ui_flow::{
     result_presentation, result_symbol_kind, toolbar_offers,
 };
 pub use crate::ui_widgets::{
-    PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
-    toolbar_panel_ui,
+    PopupClick, flow_board_ui, personality_popup_ui, result_popup_ui, setup_popup_ui,
+    setup_rating_rows, toolbar_panel_ui,
 };
 #[cfg(test)]
 pub use crate::ui_widgets::{
@@ -1028,6 +1029,22 @@ fn start_session_with_game_and_cap_and_book(
     game: GameState,
     opening_book: Option<Arc<PolyglotBook>>,
 ) -> Result<GameSession, EngineError> {
+    start_session_with_game_and_cap_and_book_and_personality(
+        engine,
+        options,
+        game,
+        opening_book,
+        None,
+    )
+}
+
+fn start_session_with_game_and_cap_and_book_and_personality(
+    engine: &Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    opening_book: Option<Arc<PolyglotBook>>,
+    personality: Option<&'static str>,
+) -> Result<GameSession, EngineError> {
     let start_started_at = Instant::now();
     let lock_started_at = Instant::now();
     let (effective_elo, elo_bounds, engine_name) = {
@@ -1041,9 +1058,10 @@ fn start_session_with_game_and_cap_and_book(
             .elo_bounds()
             .unwrap_or_else(|| effective_elo_bounds(None));
         let effective = clamp_elo(options.max_elo, bounds);
-        let result = guard.start_new_game_for_variant(
+        let result = guard.start_new_game_for_variant_with_personality(
             effective,
             game.castling_mode() == CastlingMode::Chess960,
+            personality,
         );
         log::debug!(
             "game start engine setup finished at {:?}: elapsed={:?}, result={result:?}",
@@ -1179,6 +1197,24 @@ fn begin_start_with_game_and_cap_and_book(
     opening_book: Option<Arc<PolyglotBook>>,
     ctx: egui::Context,
 ) -> Receiver<Result<GameSession, EngineError>> {
+    begin_start_with_game_and_cap_and_book_and_personality(
+        engine,
+        options,
+        game,
+        opening_book,
+        None,
+        ctx,
+    )
+}
+
+fn begin_start_with_game_and_cap_and_book_and_personality(
+    engine: Arc<Mutex<UciEngine>>,
+    options: GameStartOptions,
+    game: GameState,
+    opening_book: Option<Arc<PolyglotBook>>,
+    personality: Option<&'static str>,
+    ctx: egui::Context,
+) -> Receiver<Result<GameSession, EngineError>> {
     let (sender, receiver) = mpsc::channel();
     let start_queued_at = Instant::now();
     log::debug!("async game start queued at {:?}", SystemTime::now());
@@ -1188,8 +1224,13 @@ fn begin_start_with_game_and_cap_and_book(
             SystemTime::now(),
             start_queued_at.elapsed()
         );
-        let result =
-            start_session_with_game_and_cap_and_book(&engine, options, game, opening_book);
+        let result = start_session_with_game_and_cap_and_book_and_personality(
+            &engine,
+            options,
+            game,
+            opening_book,
+            personality,
+        );
         log::debug!(
             "async game start result ready at {:?}: queued-to-result={:?}",
             SystemTime::now(),
@@ -1434,6 +1475,8 @@ pub struct GuiApp {
     ratings: RatingSet,
     /// The screen/overlay/setup state machine.
     flow: Flow,
+    /// Session-only profile selection supplied by the engine handshake.
+    personality_selection: Option<PersonalitySelection>,
     /// App-managed titlebar movement state for platforms without native
     /// interactive dragging support.
     titlebar_drag: TitlebarDragState,
@@ -1473,6 +1516,15 @@ impl GuiApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let ReadyBoot { config, ratings, engine, opening_book, paths } = ready;
         let bounds = effective_elo_bounds(engine.elo_bounds());
+        let configured_personality = config
+            .engine_options
+            .iter()
+            .find(|option| option.name.eq_ignore_ascii_case("Personality"))
+            .map(|option| option.value.as_str());
+        let personality_selection = PersonalitySelection::new(
+            engine.find_option("Personality"),
+            configured_personality,
+        );
         let engine = Arc::new(Mutex::new(engine));
         let (forward_tx, events) = mpsc::channel();
         spawn_forwarder(Arc::clone(&engine), cc.egui_ctx.clone(), forward_tx);
@@ -1486,6 +1538,7 @@ impl GuiApp {
             paths,
             ratings,
             flow: Flow::new(bounds),
+            personality_selection: Some(personality_selection),
             titlebar_drag: TitlebarDragState::default(),
             resize_drag: ResizeDragState::default(),
             root_pointer: crate::root_pointer::RootPointerQuery::default(),
@@ -1505,7 +1558,11 @@ impl GuiApp {
     /// is applied in `logic`. Until then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
-        self.start = Some(begin_start_with_game_and_cap_and_book(
+        let personality = self
+            .personality_selection
+            .as_ref()
+            .and_then(PersonalitySelection::committed);
+        self.start = Some(begin_start_with_game_and_cap_and_book_and_personality(
             Arc::clone(&self.engine),
             GameStartOptions {
                 tc: self.flow.setup.tc,
@@ -1516,6 +1573,7 @@ impl GuiApp {
             },
             self.flow.selected_start.clone(),
             self.opening_book.clone(),
+            personality,
             ctx,
         ));
     }
@@ -1704,6 +1762,7 @@ impl eframe::App for GuiApp {
             &self.flow.screen,
             layout_scale,
             self.config.chess960,
+            self.personality_selection.as_ref(),
         );
 
         // Apply toolbar transitions before painting the board. In
@@ -1789,15 +1848,25 @@ impl eframe::App for GuiApp {
         // Popups last, above everything. The modal's backdrop dims the
         // board and swallows clicks, so nothing below stays interactive
         // while one is open.
+        let overlay = self.flow.overlay.clone();
         let mut popup = PopupClick::None;
-        match &self.flow.overlay {
+        match overlay {
             Overlay::Setup => {
                 let ratings =
                     setup_rating_rows(&self.ratings, self.flow.selected_start.castling_mode());
                 popup = setup_popup_ui(ui, &mut self.flow.setup, ratings);
             }
+            Overlay::Personality => {
+                if let Some(selection) = self.personality_selection.as_mut()
+                    && !selection.supported().is_empty()
+                {
+                    popup = personality_popup_ui(ui, selection);
+                } else {
+                    self.flow.dismiss_personality();
+                }
+            }
             Overlay::Result(data) => {
-                if result_popup_ui(ui, data) {
+                if result_popup_ui(ui, &data) {
                     popup = PopupClick::Ok;
                 }
             }
@@ -1808,6 +1877,18 @@ impl eframe::App for GuiApp {
             PopupClick::Cancel => self.flow.cancel_setup(),
             PopupClick::Play => self.start_game(ui.ctx().clone()),
             PopupClick::Ok => self.flow.dismiss_result(),
+            PopupClick::PersonalityCancel => {
+                if let Some(selection) = self.personality_selection.as_mut() {
+                    selection.cancel();
+                }
+                self.flow.dismiss_personality();
+            }
+            PopupClick::PersonalityOk => {
+                if let Some(selection) = self.personality_selection.as_mut() {
+                    selection.commit();
+                }
+                self.flow.dismiss_personality();
+            }
         }
     }
 
@@ -4827,6 +4908,129 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .quit()
             .expect("mock exits cleanly");
+    }
+
+    fn personality_selection_fixture() -> PersonalitySelection {
+        let declaration = crate::engine::OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: crate::engine::OptionType::Combo,
+            default: Some("Amanda".to_owned()),
+            min: None,
+            max: None,
+            vars: crate::rodent::PERSONALITY_PROFILES
+                .iter()
+                .map(|profile| profile.name.to_owned())
+                .collect(),
+        };
+        PersonalitySelection::new(Some(&declaration), None)
+    }
+
+    fn run_toolbar_frame(
+        ctx: &egui::Context,
+        screen: &Screen,
+        selection: Option<&PersonalitySelection>,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> Option<ToolbarAction> {
+        let mut clicked = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, 120.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                clicked = toolbar_panel_ui(ui, screen, 1.0, true, selection);
+            },
+        );
+        output.textures_delta.clear();
+        clicked
+    }
+
+    #[test]
+    fn personality_toolbar_button_is_right_aligned_and_only_uses_the_supplied_selection() {
+        let flow = Flow::new((1320, 3190));
+        let selection = personality_selection_fixture();
+
+        for width in [384.0, 768.0] {
+            let ctx = egui::Context::default();
+            let center = egui::pos2(width - style::ICON_BUTTON_PX * 0.5, style::ICON_BUTTON_PX * 0.5);
+            let _ = run_toolbar_frame(
+                &ctx,
+                &flow.screen,
+                Some(&selection),
+                width,
+                vec![egui::Event::PointerMoved(center)],
+            );
+            let _ = run_toolbar_frame(
+                &ctx,
+                &flow.screen,
+                Some(&selection),
+                width,
+                vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let clicked = run_toolbar_frame(
+                &ctx,
+                &flow.screen,
+                Some(&selection),
+                width,
+                vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+
+            assert_eq!(clicked, Some(ToolbarAction::Personality), "width {width}");
+        }
+
+        let ctx = egui::Context::default();
+        let width = 768.0;
+        let center = egui::pos2(width - style::ICON_BUTTON_PX * 0.5, style::ICON_BUTTON_PX * 0.5);
+        let _ = run_toolbar_frame(
+            &ctx,
+            &flow.screen,
+            None,
+            width,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        let _ = run_toolbar_frame(
+            &ctx,
+            &flow.screen,
+            None,
+            width,
+            vec![egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            run_toolbar_frame(
+                &ctx,
+                &flow.screen,
+                None,
+                width,
+                vec![egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+            None,
+            "an unsupported engine has no right-side picker button"
+        );
     }
 
     #[test]

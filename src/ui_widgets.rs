@@ -6,13 +6,14 @@ use shakmaty::{CastlingMode, Color, Role};
 use crate::board::{self, BoardAction, Orientation};
 use crate::clock::TimeControl;
 use crate::game::GameState;
-use crate::pieces;
+use crate::design;
 use crate::rating::{RatingCategory, RatingSet};
+use crate::rodent::{PersonalityProfile, PersonalitySelection};
 use crate::style;
 use crate::ui_flow::{
     PlayableSession, ResultPopup, Screen, SetupState, StandingScore, ToolbarAction,
-    action_available, clock_display, clock_order, color_name, result_presentation, result_symbol,
-    toolbar_offers,
+    action_available, clock_display, clock_order, color_name, personality_picker_visible,
+    result_presentation, result_symbol, toolbar_offers,
 };
 
 /// Side length of the result popup's symbol, in px.
@@ -35,8 +36,14 @@ pub const SETUP_RATING_LABEL_GAP_PX: f32 = 4.0;
 pub const SETUP_SLIDER_MARGIN_PX: f32 = 10.0;
 /// Content width of the result popup, in px.
 pub const RESULT_POPUP_PX: f32 = 320.0;
+/// Maximum side length of one personality tile in the picker.
+pub const PERSONALITY_TILE_PX: f32 = 72.0;
+/// Gap between personality tiles.
+const PERSONALITY_GRID_GAP_PX: f32 = 8.0;
+const PERSONALITY_ACTION_BUTTON_WIDTH_PX: f32 = 96.0;
 /// Vertical rhythm between the popup's sections, in px.
 pub const POPUP_GAP: f32 = 12.0;
+const PERSONALITY_GRID_ACTION_GAP_PX: f32 = 2.0 * POPUP_GAP;
 /// Edge of one color-choice king tile in the setup popup, in px.
 pub const KING_TILE_PX: f32 = 96.0;
 /// Inset keeping the king art off its tile's border, in px.
@@ -59,6 +66,8 @@ pub enum PopupClick {
     Cancel,
     Play,
     Ok,
+    PersonalityCancel,
+    PersonalityOk,
 }
 
 pub fn clock_tile_size(scale: f32) -> Vec2 {
@@ -84,6 +93,7 @@ pub fn toolbar_panel_ui<S: PlayableSession>(
     screen: &Screen<S>,
     scale: f32,
     chess960_enabled: bool,
+    personality: Option<&PersonalitySelection>,
 ) -> Option<ToolbarAction> {
     let mut toolbar = None;
     egui::Panel::top("toolbar")
@@ -96,7 +106,21 @@ pub fn toolbar_panel_ui<S: PlayableSession>(
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                toolbar = toolbar_row_ui(ui, screen, scale, chess960_enabled);
+                toolbar = toolbar_row_ui(
+                    ui,
+                    screen,
+                    scale,
+                    chess960_enabled,
+                );
+                if personality_picker_visible(screen, personality) {
+                    let tile_size = style::icon_button_size(scale);
+                    ui.add_space((ui.available_width() - tile_size).max(0.0));
+                    if let Some(selection) = personality
+                        && personality_toolbar_button_ui(ui, selection, scale).clicked()
+                    {
+                        toolbar = Some(ToolbarAction::Personality);
+                    }
+                }
                 if let Screen::Playing(session) = screen {
                     let clock_group_width = 2.0 * clock_tile_size(scale).x
                         + clock_gap(scale)
@@ -141,15 +165,175 @@ pub fn toolbar_row_ui<S: PlayableSession>(
 /// The registry SVG of one toolbar action.
 pub fn icon_image(action: ToolbarAction) -> Image<'static> {
     match action {
-        ToolbarAction::NewGame => pieces::icon_new(),
-        ToolbarAction::NewGameChess960 => pieces::icon_chess960(),
-        ToolbarAction::Flip => pieces::icon_flip(),
-        ToolbarAction::TakeBack => pieces::icon_takeback(),
-        ToolbarAction::Resign => pieces::icon_resign(),
-        ToolbarAction::OfferDraw => pieces::icon_draw(),
-        ToolbarAction::Prev => pieces::icon_prev(),
-        ToolbarAction::Next => pieces::icon_next(),
+        ToolbarAction::NewGame => design::icon_new(),
+        ToolbarAction::NewGameChess960 => design::icon_chess960(),
+        ToolbarAction::Personality => {
+            unreachable!("the picker uses its committed profile tile, not a generic toolbar icon")
+        }
+        ToolbarAction::Flip => design::icon_flip(),
+        ToolbarAction::TakeBack => design::icon_takeback(),
+        ToolbarAction::Resign => design::icon_resign(),
+        ToolbarAction::OfferDraw => design::icon_draw(),
+        ToolbarAction::Prev => design::icon_prev(),
+        ToolbarAction::Next => design::icon_next(),
     }
+}
+
+/// Render the right-aligned picker button using the committed profile's
+/// own tile, never a draft tile.
+fn personality_toolbar_button_ui(
+    ui: &mut Ui,
+    selection: &PersonalitySelection,
+    scale: f32,
+) -> egui::Response {
+    let profile = committed_personality_profile(selection)
+        .expect("committed personality is supported");
+    let tooltip = format!("{} personality", profile.name);
+    let response = ui
+        .add(
+            profile
+                .icon()
+                .expect("supported personality has a registered icon")
+                .fit_to_exact_size(Vec2::splat(style::icon_button_size(scale)))
+                .sense(Sense::click())
+                .alt_text(profile.name),
+        )
+        .on_hover_text(tooltip);
+    style::paint_pressed_overlay(ui, &response, (7.0 * scale).round() as u8);
+    response
+}
+
+fn committed_personality_profile(
+    selection: &PersonalitySelection,
+) -> Option<&'static PersonalityProfile> {
+    let committed = selection.committed()?;
+    selection
+        .supported()
+        .iter()
+        .find(|profile| profile.name == committed)
+        .copied()
+}
+
+/// Text shown when a personality tile is hovered.
+pub fn personality_tooltip(profile: &PersonalityProfile) -> String {
+    format!("{}\n{}", profile.name, profile.description)
+}
+
+/// The personality picker: all supported profiles in a 4×4 grid. Tile
+/// clicks stage a draft; the caller commits or discards it from the popup
+/// result so both app shells share identical state semantics.
+pub fn personality_popup_ui(ui: &mut Ui, selection: &mut PersonalitySelection) -> PopupClick {
+    show_personality_popup(ui.ctx(), selection)
+}
+
+fn show_personality_popup(ctx: &egui::Context, selection: &mut PersonalitySelection) -> PopupClick {
+    let mut result = PopupClick::None;
+    egui::Modal::new(egui::Id::unique("guzgan-personality"))
+        .frame(style::popup_frame())
+        .show(ctx, |ui| {
+            result = personality_popup_content_ui(ui, selection);
+        });
+    result
+}
+
+fn personality_popup_content_ui(ui: &mut Ui, selection: &mut PersonalitySelection) -> PopupClick {
+    let mut click = PopupClick::None;
+    let tile_size = personality_tile_size(ui.ctx());
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        personality_grid_ui(ui, selection, tile_size);
+        ui.add_space(PERSONALITY_GRID_ACTION_GAP_PX);
+        let content_width = personality_grid_width(tile_size);
+        let action_width = 2.0 * PERSONALITY_ACTION_BUTTON_WIDTH_PX + PERSONALITY_GRID_GAP_PX;
+        let action_side_space = (content_width - action_width).max(0.0) * 0.5;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(action_side_space);
+            let cancel = ui.add(style::game_button("Cancel"));
+            style::paint_pressed_overlay(ui, &cancel, style::BUTTON_ROUNDING);
+            if cancel.clicked() {
+                click = PopupClick::PersonalityCancel;
+            }
+            ui.add_space(PERSONALITY_GRID_GAP_PX);
+            let ok = ui.add(style::game_button("OK"));
+            style::paint_pressed_overlay(ui, &ok, style::BUTTON_ROUNDING);
+            if ok.clicked() {
+                click = PopupClick::PersonalityOk;
+            }
+            ui.add_space(action_side_space);
+        });
+    });
+    click
+}
+
+fn personality_tile_size(ctx: &egui::Context) -> f32 {
+    let viewport_size = ctx
+        .input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
+        .unwrap_or(Vec2::splat(PERSONALITY_TILE_PX));
+    (viewport_size.x.min(viewport_size.y) * 0.14).clamp(36.0, PERSONALITY_TILE_PX)
+}
+
+fn personality_grid_width(tile_size: f32) -> f32 {
+    4.0 * tile_size + 3.0 * PERSONALITY_GRID_GAP_PX
+}
+
+fn personality_grid_ui(ui: &mut Ui, selection: &mut PersonalitySelection, tile_size: f32) {
+    let profiles = selection.supported().to_vec();
+    let grid_width = personality_grid_width(tile_size);
+    for (row_index, row) in profiles.chunks(4).enumerate() {
+        if row_index > 0 {
+            ui.add_space(PERSONALITY_GRID_GAP_PX);
+        }
+        let row_width = row.len() as f32 * tile_size
+            + row.len().saturating_sub(1) as f32 * PERSONALITY_GRID_GAP_PX;
+        let side_space = (grid_width - row_width).max(0.0) * 0.5;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(side_space);
+            for (index, profile) in row.iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(PERSONALITY_GRID_GAP_PX);
+                }
+                let response = personality_tile_ui(ui, profile, selection.draft(), tile_size);
+                if response.clicked() {
+                    selection.select(profile.name);
+                }
+            }
+            ui.add_space(side_space);
+        });
+    }
+}
+
+fn personality_tile_ui(
+    ui: &mut Ui,
+    profile: &PersonalityProfile,
+    draft: Option<&str>,
+    tile_size: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(tile_size), Sense::click());
+    let selected = draft == Some(profile.name);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, style::BUTTON_ROUNDING, style::BG);
+    profile
+        .icon()
+        .expect("supported personality has a registered icon")
+        .paint_at(ui, rect.shrink(2.0));
+    if selected {
+        painter.rect_filled(
+            rect.shrink(1.0),
+            style::BUTTON_ROUNDING,
+            style::PREMOVE_HIGHLIGHT,
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        style::BUTTON_ROUNDING,
+        Stroke::new(style::BUTTON_BORDER_PX, style::BORDER),
+        StrokeKind::Inside,
+    );
+    let response = response.on_hover_text(personality_tooltip(profile));
+    style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
+    response
 }
 
 /// The minimal clock readout: both sides' remaining time, the bottom
@@ -393,7 +577,7 @@ pub fn king_tile(ui: &mut Ui, color: Color, selected: bool) -> egui::Response {
         Stroke::new(style::BUTTON_BORDER_PX, style::BORDER),
         StrokeKind::Inside,
     );
-    pieces::piece(color, Role::King).paint_at(
+    design::piece(color, Role::King).paint_at(
         ui,
         rect.shrink2(Vec2::splat(KING_TILE_INSET + style::BUTTON_BORDER_PX)),
     );
@@ -479,3 +663,454 @@ pub fn flow_board_ui<S: PlayableSession>(
 /// Unused import guard for shared standing score type re-exported by callers.
 #[allow(dead_code)]
 fn _standing_score_type_is_shared(_: StandingScore) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{OptionDecl, OptionType};
+    use crate::rodent::PERSONALITY_PROFILES;
+
+    fn selection(default: Option<&str>) -> PersonalitySelection {
+        let declaration = OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: OptionType::Combo,
+            default: default.map(str::to_owned),
+            min: None,
+            max: None,
+            vars: PERSONALITY_PROFILES
+                .iter()
+                .map(|profile| profile.name.to_owned())
+                .collect(),
+        };
+        PersonalitySelection::new(Some(&declaration), None)
+    }
+
+    fn popup_frame(
+        ctx: &egui::Context,
+        selection: &mut PersonalitySelection,
+        events: Vec<egui::Event>,
+        size: Vec2,
+    ) -> egui::FullOutput {
+        popup_frame_with_click(ctx, selection, events, size).0
+    }
+
+    fn settled_popup_frame(
+        ctx: &egui::Context,
+        selection: &mut PersonalitySelection,
+        size: Vec2,
+    ) -> egui::FullOutput {
+        let mut initial = popup_frame(ctx, selection, Vec::new(), size);
+        initial.textures_delta.clear();
+        popup_frame(ctx, selection, Vec::new(), size)
+    }
+
+    fn popup_frame_with_click(
+        ctx: &egui::Context,
+        selection: &mut PersonalitySelection,
+        events: Vec<egui::Event>,
+        size: Vec2,
+    ) -> (egui::FullOutput, PopupClick) {
+        let mut click = PopupClick::None;
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut viewports = egui::ViewportIdMap::default();
+        viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                inner_rect: Some(screen_rect),
+                outer_rect: Some(screen_rect),
+                ..Default::default()
+            },
+        );
+        let output = ctx.run_ui(
+            egui::RawInput {
+                viewport_id: egui::ViewportId::ROOT,
+                viewports,
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                click = show_personality_popup(ui.ctx(), selection);
+            },
+        );
+        (output, click)
+    }
+
+    fn click_popup_position(
+        ctx: &egui::Context,
+        selection: &mut PersonalitySelection,
+        position: egui::Pos2,
+        size: Vec2,
+    ) -> PopupClick {
+        let mut output = popup_frame(
+            ctx,
+            selection,
+            vec![egui::Event::PointerMoved(position)],
+            size,
+        );
+        output.textures_delta.clear();
+        let mut output = popup_frame(
+            ctx,
+            selection,
+            vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            size,
+        );
+        output.textures_delta.clear();
+        let (mut output, click) = popup_frame_with_click(
+            ctx,
+            selection,
+            vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            size,
+        );
+        output.textures_delta.clear();
+        click
+    }
+
+    fn rendered_personality_tiles(output: &egui::FullOutput, tile_size: f32) -> Vec<egui::Rect> {
+        let mut rects = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect)
+                    if (rect.rect.width() - tile_size).abs() < 0.1
+                        && (rect.rect.height() - tile_size).abs() < 0.1 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        rects.sort_by(|left, right| {
+            left.top()
+                .total_cmp(&right.top())
+                .then_with(|| left.left().total_cmp(&right.left()))
+        });
+        rects.dedup_by(|left, right| left.min == right.min);
+        rects
+    }
+
+    fn rendered_fills_at(output: &egui::FullOutput, rect: egui::Rect) -> Vec<Color32> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.rect == rect => Some(shape.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn popup_frame_rect(output: &egui::FullOutput) -> egui::Rect {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) if shape.stroke.width == style::WINDOW_BORDER_PX => {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .max_by(|left, right| left.area().total_cmp(&right.area()))
+            .expect("popup frame is rendered")
+    }
+
+    fn text_center(output: &egui::FullOutput, value: &str) -> egui::Pos2 {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.job.text == value => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                let rendered = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                panic!("popup text `{value}` is rendered; found {rendered:?}")
+            })
+    }
+
+    #[test]
+    fn picker_visibility_requires_a_committed_supported_profile_and_nonplaying_screen() {
+        let supported = selection(Some("Amanda"));
+        let no_default = selection(None);
+
+        assert!(personality_picker_visible(
+            &Screen::<()>::Start,
+            Some(&supported)
+        ));
+        assert!(personality_picker_visible(
+            &Screen::<()>::Review(Box::new(crate::ui_flow::ReviewState {
+                game: GameState::new(),
+                view_ply: 0,
+                orientation: Orientation::White,
+            })),
+            Some(&supported)
+        ));
+        assert!(!personality_picker_visible(
+            &Screen::<()>::Playing(Box::new(())),
+            Some(&supported)
+        ));
+        assert!(!personality_picker_visible(&Screen::<()>::Start, None));
+        assert!(personality_picker_visible(
+            &Screen::<()>::Start,
+            Some(&no_default)
+        ));
+        assert!(!personality_picker_visible(
+            &Screen::<()>::Start,
+            Some(&PersonalitySelection::new(None, None))
+        ));
+    }
+
+    #[test]
+    fn picker_is_visible_when_uci_default_has_no_registered_tile() {
+        let declaration = OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: OptionType::Combo,
+            default: Some("Unlisted".to_owned()),
+            min: None,
+            max: None,
+            vars: vec!["Unlisted".to_owned(), "Amanda".to_owned()],
+        };
+        let selection = PersonalitySelection::new(Some(&declaration), None);
+
+        assert_eq!(selection.committed(), Some("Amanda"));
+        assert!(personality_picker_visible(
+            &Screen::<()>::Start,
+            Some(&selection)
+        ));
+    }
+
+    #[test]
+    fn current_personality_tile_uses_the_premove_blue_overlay() {
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Amanda"));
+        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let selected_fills = rendered_fills_at(&output, tiles[0].shrink(1.0));
+        let unselected_fills = rendered_fills_at(&output, tiles[1].shrink(1.0));
+        output.textures_delta.clear();
+
+        assert_eq!(selected_fills.len(), 1);
+        assert!(unselected_fills.is_empty());
+        let overlay = selected_fills[0];
+        assert!(overlay.a() > 0);
+        assert!(overlay.b() > overlay.r(), "overlay is blue: {overlay:?}");
+    }
+
+    #[test]
+    fn popup_frame_contains_grid_gap_and_centered_action_row() {
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Amanda"));
+        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let frame = popup_frame_rect(&output);
+        let cancel_center = text_center(&output, "Cancel");
+        let ok_center = text_center(&output, "OK");
+        let button_size = Vec2::new(96.0, 40.0);
+        let last_tile_bottom = tiles.last().expect("all 16 tiles render").bottom();
+        output.textures_delta.clear();
+
+        assert_eq!(tiles.len(), 16);
+        assert!(
+            !output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                egui::Shape::Text(text) if text.galley.job.text == "Rodent Personality"
+            ))
+        );
+        assert!(tiles.iter().all(|tile| frame.contains_rect(*tile)));
+        assert!(frame.contains_rect(egui::Rect::from_center_size(cancel_center, button_size)));
+        assert!(frame.contains_rect(egui::Rect::from_center_size(ok_center, button_size)));
+        assert!((cancel_center.y - ok_center.y).abs() < 0.1);
+        assert!(
+            ((cancel_center.x + ok_center.x) * 0.5 - frame.center().x).abs() < 0.1,
+            "buttons {cancel_center:?}, {ok_center:?} should center in frame {frame:?}"
+        );
+        assert!(
+            cancel_center.y - button_size.y * 0.5 - last_tile_bottom
+                >= PERSONALITY_GRID_ACTION_GAP_PX
+        );
+    }
+
+    #[test]
+    fn each_partial_personality_grid_row_is_horizontally_centered() {
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let vars = PERSONALITY_PROFILES
+            .iter()
+            .take(15)
+            .map(|profile| profile.name.to_owned())
+            .collect();
+        let declaration = OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: OptionType::Combo,
+            default: Some("Amanda".to_owned()),
+            min: None,
+            max: None,
+            vars,
+        };
+        let mut selection = PersonalitySelection::new(Some(&declaration), None);
+        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let frame = popup_frame_rect(&output);
+        output.textures_delta.clear();
+
+        assert_eq!(tiles.len(), 15);
+        for row in tiles.chunks(4) {
+            let row_center = (row[0].left() + row[row.len() - 1].right()) * 0.5;
+            assert!(
+                (row_center - frame.center().x).abs() < 0.1,
+                "row center {row_center}, popup center {} for {row:?} in {frame:?}",
+                frame.center().x
+            );
+        }
+    }
+
+    #[test]
+    fn picker_toolbar_tile_tracks_committed_value_not_the_open_draft() {
+        let mut selection = selection(Some("Amanda"));
+        assert_eq!(
+            committed_personality_profile(&selection).map(|profile| profile.name),
+            Some("Amanda")
+        );
+
+        selection.select("Balanced");
+        assert_eq!(selection.draft(), Some("Balanced"));
+        assert_eq!(
+            committed_personality_profile(&selection).map(|profile| profile.name),
+            Some("Amanda")
+        );
+
+        selection.commit();
+        assert_eq!(
+            committed_personality_profile(&selection).map(|profile| profile.name),
+            Some("Balanced")
+        );
+    }
+
+    #[test]
+    fn personality_hover_text_uses_each_readme_name_and_description() {
+        for profile in &PERSONALITY_PROFILES {
+            assert_eq!(
+                personality_tooltip(profile),
+                format!("{}\n{}", profile.name, profile.description)
+            );
+            assert!(profile.icon().is_some(), "{} has an icon", profile.name);
+        }
+    }
+
+    #[test]
+    fn headless_picker_renders_four_by_four_and_stages_only_the_clicked_draft() {
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Amanda"));
+
+        let size = Vec2::new(800.0, 600.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        output.textures_delta.clear();
+        assert_eq!(tiles.len(), 16);
+        assert_eq!(selection.committed(), Some("Amanda"));
+
+        let balanced_center = tiles[9].center();
+        assert_eq!(
+            click_popup_position(
+                &ctx,
+                &mut selection,
+                balanced_center,
+                Vec2::new(800.0, 600.0),
+            ),
+            PopupClick::None,
+            "tiles do not close the popup"
+        );
+
+        assert_eq!(selection.draft(), Some("Balanced"));
+        assert_eq!(selection.committed(), Some("Amanda"));
+
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+        let cancel_center = text_center(&output, "Cancel");
+        output.textures_delta.clear();
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, cancel_center, Vec2::new(800.0, 600.0),),
+            PopupClick::PersonalityCancel
+        );
+        selection.cancel();
+        assert_eq!(selection.draft(), Some("Amanda"));
+
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+        let balanced_center =
+            rendered_personality_tiles(&output, personality_tile_size(&ctx))[9].center();
+        output.textures_delta.clear();
+        let _ = click_popup_position(
+            &ctx,
+            &mut selection,
+            balanced_center,
+            Vec2::new(800.0, 600.0),
+        );
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+        let ok_center = text_center(&output, "OK");
+        output.textures_delta.clear();
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, ok_center, Vec2::new(800.0, 600.0)),
+            PopupClick::PersonalityOk
+        );
+        selection.commit();
+        assert_eq!(selection.committed(), Some("Balanced"));
+    }
+
+    #[test]
+    fn headless_picker_tiles_remain_visible_at_compact_and_baseline_sizes() {
+        for size in [Vec2::new(440.0, 480.0), Vec2::new(800.0, 600.0)] {
+            let ctx = egui::Context::default();
+            style::apply(&ctx);
+            egui_extras::install_image_loaders(&ctx);
+            let mut selection = selection(Some("Dynamic"));
+            let mut output = settled_popup_frame(&ctx, &mut selection, size);
+            let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let all_tiles_visible = tiles.iter().all(|rect| screen.contains_rect(*rect));
+            output.textures_delta.clear();
+            assert_eq!(tiles.len(), 16, "viewport {size:?}");
+            assert!(
+                tiles.iter().all(|rect| {
+                    (rect.width() - rect.height()).abs() < f32::EPSILON
+                        && rect.width() <= PERSONALITY_TILE_PX
+                }),
+                "picker tiles are square and adapt to viewport {size:?}: {:?}",
+                tiles
+            );
+            assert!(
+                all_tiles_visible,
+                "picker tiles fit viewport {size:?}: {:?}",
+                tiles
+            );
+        }
+    }
+}

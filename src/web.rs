@@ -13,6 +13,7 @@ use crate::config::{self, Config};
 use crate::engine::web_client::{WebClientEvent, WebUciClient};
 use crate::engine::worker::WorkerTransport;
 use crate::engine::EngineEvent;
+use crate::rodent::PersonalitySelection;
 use crate::sound::SoundPlayer;
 use crate::style;
 use crate::ui_flow::{
@@ -21,7 +22,7 @@ use crate::ui_flow::{
 };
 use crate::ui_widgets::{
     PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
-    toolbar_panel_ui,
+    personality_popup_ui, toolbar_panel_ui,
 };
 use crate::web_layout;
 use crate::web_lifecycle::game_ready_transition;
@@ -118,6 +119,8 @@ struct WebApp {
     engine: Option<WebUciClient<WorkerTransport>>,
     pending_game: Option<WebGameSession>,
     flow: Flow,
+    /// Session-only profile selection supplied by the engine handshake.
+    personality_selection: Option<PersonalitySelection>,
     sound: SoundPlayer,
     session_results: WebSessionResults,
     chess960_enabled: bool,
@@ -145,6 +148,7 @@ impl WebApp {
             engine: Some(engine),
             pending_game: None,
             flow: Flow::new(FALLBACK_ELO_BOUNDS),
+            personality_selection: None,
             sound,
             session_results: WebSessionResults::default(),
             previous_frame_time: None,
@@ -160,6 +164,7 @@ impl WebApp {
             engine: None,
             pending_game: None,
             flow,
+            personality_selection: None,
             sound: SoundPlayer::new(false),
             session_results: WebSessionResults::default(),
             chess960_enabled: false,
@@ -175,6 +180,24 @@ impl WebApp {
             .unwrap_or(FALLBACK_ELO_BOUNDS);
         self.flow.setup.elo_bounds = bounds;
         self.flow.setup.max_elo = clamp_elo(self.flow.setup.max_elo, bounds);
+        let configured_personality = self
+            .config
+            .as_ref()
+            .and_then(|config| {
+                config
+                    .engine_options
+                    .iter()
+                    .find(|option| option.name.eq_ignore_ascii_case("Personality"))
+            })
+            .map(|option| option.value.as_str());
+        let declaration = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.option_declaration("Personality"));
+        self.personality_selection = Some(PersonalitySelection::new(
+            declaration,
+            configured_personality,
+        ));
     }
 
     fn handle_engine_events(&mut self, events: Vec<WebClientEvent>) {
@@ -240,6 +263,10 @@ impl WebApp {
             .as_ref()
             .is_some_and(|config| config.adaptive_engine_time_cap);
         let chess960 = game.castling_mode() == CastlingMode::Chess960;
+        let personality = self
+            .personality_selection
+            .as_ref()
+            .and_then(PersonalitySelection::committed);
 
         let Some(engine) = self.engine.as_mut() else {
             self.flow.setup.error = Some("the browser engine is unavailable".to_owned());
@@ -248,7 +275,7 @@ impl WebApp {
         let bounds = effective_elo_bounds(engine.elo_bounds());
         let requested_elo = clamp_elo(self.flow.setup.max_elo, bounds);
         let engine_name = engine_display_name(engine.engine_name());
-        match engine.start_game(requested_elo, chess960) {
+        match engine.start_game(requested_elo, chess960, personality) {
             Ok(max_elo) => {
                 self.pending_game = Some(WebGameSession::new(WebSessionSetup {
                     game,
@@ -416,7 +443,13 @@ impl eframe::App for WebApp {
                 .max_rect(surface)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
-                toolbar = toolbar_panel_ui(ui, &self.flow.screen, scale, chess960_enabled);
+                toolbar = toolbar_panel_ui(
+                    ui,
+                    &self.flow.screen,
+                    scale,
+                    chess960_enabled,
+                    self.personality_selection.as_ref(),
+                );
             },
         );
         if let Some(action) = toolbar {
@@ -457,6 +490,15 @@ impl eframe::App for WebApp {
                 );
                 popup = setup_popup_ui(ui, &mut self.flow.setup, ratings);
             }
+            Overlay::Personality => {
+                if let Some(selection) = self.personality_selection.as_mut()
+                    && !selection.supported().is_empty()
+                {
+                    popup = personality_popup_ui(ui, selection);
+                } else {
+                    self.flow.dismiss_personality();
+                }
+            }
             Overlay::Result(data) => {
                 if result_popup_ui(ui, &data) {
                     popup = PopupClick::Ok;
@@ -469,6 +511,18 @@ impl eframe::App for WebApp {
             PopupClick::Cancel => self.flow.cancel_setup(),
             PopupClick::Play => self.start_web_game(),
             PopupClick::Ok => self.flow.dismiss_result(),
+            PopupClick::PersonalityCancel => {
+                if let Some(selection) = self.personality_selection.as_mut() {
+                    selection.cancel();
+                }
+                self.flow.dismiss_personality();
+            }
+            PopupClick::PersonalityOk => {
+                if let Some(selection) = self.personality_selection.as_mut() {
+                    selection.commit();
+                }
+                self.flow.dismiss_personality();
+            }
         }
     }
 }

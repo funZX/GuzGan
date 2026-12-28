@@ -4,6 +4,7 @@
 Run from the repository root:
 
     python3 tools/split_sheets.py [--out DIR] [--results-only]
+    python3 tools/split_sheets.py [--out DIR] [--personalities-only]
                                                 (default DIR = assets/vector)
 
 Method: pure viewBox cropping. Non-icon sheets keep the entire source document
@@ -19,8 +20,13 @@ Cell maps (verified against the sheets' own <use> placements and comments):
                  row 1 cols 0-3             -> icon_{new,prev,next,chess960}.svg
 - result.svg    (1024x512): 4 cols x 2 rows, cell 256 -> eight result icons
 - promotion.svg (1024x512): 4 cols x 2 rows; cols Q,N,R,B (user-confirmed);
-                row 0 = white, row 1 = black -> promo_{w,b}{q,n,r,b}.svg
+                 row 0 = white, row 1 = black -> promo_{w,b}{q,n,r,b}.svg
+- personalities.svg (1024x1024): 4 cols x 4 rows, cell 256; stable profile names
+                  -> personality_{name}.svg
 - board.svg     (square, full-bleed 8x8 — any size): copied verbatim -> board.svg
+
+Use --personalities-only to generate the 16 personality crops without
+touching any pre-existing generated assets.
 """
 
 import copy
@@ -43,6 +49,24 @@ RESULT_SLICES = [
     ("resignation", 2 * CELL, CELL, "Resignation (White Flag)"),
     ("other_draw", 3 * CELL, CELL, "Draw by Other Rules (1/2 - 1/2 Score Plaque)"),
 ]
+PERSONALITY_SLICES = [
+    ("amanda", 0, 0),
+    ("ampere", CELL, 0),
+    ("cloe", 2 * CELL, 0),
+    ("deborah", 3 * CELL, 0),
+    ("defender", 0, CELL),
+    ("dynamic", CELL, CELL),
+    ("grumpy", 2 * CELL, CELL),
+    ("partisan", 3 * CELL, CELL),
+    ("pawnsacker", 0, 2 * CELL),
+    ("balanced", CELL, 2 * CELL),
+    ("pedrita", 2 * CELL, 2 * CELL),
+    ("preston", 3 * CELL, 2 * CELL),
+    ("simple", 0, 3 * CELL),
+    ("spitfire", CELL, 3 * CELL),
+    ("strangler", 2 * CELL, 3 * CELL),
+    ("swapper", 3 * CELL, 3 * CELL),
+]
 
 # (sheet, out_name, x0, y0)
 SLICES = []
@@ -61,6 +85,12 @@ for name, x, y, _comment in RESULT_SLICES:
 for ci, col in enumerate(PROMO_COLS):
     for ri, row in enumerate(["w", "b"]):
         SLICES.append(("promotion.svg", f"promo_{row}{col}.svg", ci * CELL, ri * CELL))
+for name, x, y in PERSONALITY_SLICES:
+    SLICES.append(("personalities.svg", f"personality_{name}.svg", x, y))
+PERSONALITY_ASSET_SLICES = [
+    ("personalities.svg", f"personality_{name}.svg", x, y)
+    for name, x, y in PERSONALITY_SLICES
+]
 
 
 def crop_to_cell(svg_text, x0, y0, w, h):
@@ -172,12 +202,26 @@ def validate_result_crop(path, x0, y0):
         raise RuntimeError(f"{path} has the wrong root or viewBox")
 
 
+def validate_crop_view_box(path, x0, y0):
+    root = ET.parse(path).getroot()
+    expected_view_box = (x0, y0, CELL, CELL)
+    try:
+        view_box = tuple(float(value) for value in (root.get("viewBox") or "").split())
+    except ValueError as error:
+        raise RuntimeError(f"{path} has an invalid viewBox") from error
+    if not root.tag.endswith("svg") or view_box != expected_view_box:
+        raise RuntimeError(f"{path} has the wrong root or viewBox")
+
+
 def main():
     out = "assets/vector"
     if "--out" in sys.argv:
         out = sys.argv[sys.argv.index("--out") + 1]
 
     results_only = "--results-only" in sys.argv
+    personalities_only = "--personalities-only" in sys.argv
+    if results_only and personalities_only:
+        raise RuntimeError("--results-only and --personalities-only cannot be combined")
     if results_only:
         with open("design/result.svg") as f:
             result_source = f.read()
@@ -185,11 +229,19 @@ def main():
         slices = [("result.svg", f"result_{name}.svg", x, y)
                   for name, x, y, _comment in RESULT_SLICES]
         sheets = {"result.svg": result_source}
+    elif personalities_only:
+        with open("design/personalities.svg", newline="") as f:
+            sheets = {"personalities.svg": f.read()}
+        slices = PERSONALITY_ASSET_SLICES
     else:
         slices = SLICES
         sheets = {}
-        for name in ["pieces.svg", "highlights.svg", "icons.svg", "result.svg", "promotion.svg"]:
-            with open(f"design/{name}") as f:
+        for name in [
+            "pieces.svg", "highlights.svg", "icons.svg", "result.svg", "promotion.svg",
+            "personalities.svg",
+        ]:
+            newline = "" if name == "personalities.svg" else None
+            with open(f"design/{name}", newline=newline) as f:
                 sheets[name] = f.read()
 
     written = []
@@ -198,11 +250,10 @@ def main():
         for name, x, y, _comment in RESULT_SLICES
     }
     for sheet, out_name, x0, y0 in slices:
-        text = (
-            crop_icon_to_cell(sheets[sheet], x0, y0)
-            if sheet == "icons.svg"
-            else crop_to_cell(sheets[sheet], x0, y0, CELL, CELL)
-        )
+        if sheet == "icons.svg":
+            text = crop_icon_to_cell(sheets[sheet], x0, y0)
+        else:
+            text = crop_to_cell(sheets[sheet], x0, y0, CELL, CELL)
         path = f"{out}/{out_name}"
         try:
             with open(path) as f:
@@ -220,9 +271,11 @@ def main():
                     f.write(text)
         if out_name in result_positions:
             validate_result_crop(path, *result_positions[out_name])
+        elif out_name.startswith("personality_"):
+            validate_crop_view_box(path, x0, y0)
         written.append(out_name)
 
-    if not results_only:
+    if not results_only and not personalities_only:
         shutil.copyfile("design/board.svg", f"{out}/board.svg")
         written.append("board.svg")
 

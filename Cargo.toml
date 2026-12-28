@@ -1,6 +1,6 @@
 [package]
 name = "guzgan"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 description = "GuzGan: a minimal chess training app for rated games against a UCI engine"
 license = "MIT"
@@ -106,7 +106,7 @@ web-sys = { version = "=0.3.107", features = [
 ] }
 
 [dev-dependencies]
-# Headless rasterization guard in the pieces.rs tests: proves every embedded
+# Headless rasterization guard in the design.rs tests: proves every embedded
 # SVG renders visible pixels through the same resvg the svg loader uses.
 # Pinned to the exact resvg egui_extras 0.38.1 depends on (no extra copies).
 resvg = "=0.50.0"

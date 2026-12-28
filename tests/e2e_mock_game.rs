@@ -23,7 +23,7 @@
 //! this binary. All of them are hermetic — temp directories, injected
 //! paths, the mock binary — so the duplicates cannot fail differently.
 //!
-//! The `#[allow(dead_code)]` on `app`, `board` and `pieces` is scoped to
+//! The `#[allow(dead_code)]` on `app`, `board` and `design` is scoped to
 //! THIS binary: the egui shell (`GuiApp`, the per-screen rendering, the
 //! pieces accessors it paints with) is fully wired in the real binary
 //! target — where `cargo clippy` enforces the wiring — but a headless
@@ -53,9 +53,12 @@ mod engine;
 #[path = "../src/game.rs"]
 mod game;
 
-#[path = "../src/pieces.rs"]
+#[path = "../src/design.rs"]
 #[allow(dead_code)]
-mod pieces;
+mod design;
+
+#[path = "../src/rodent.rs"]
+mod rodent;
 
 #[path = "../src/polyglot.rs"]
 #[allow(dead_code)]

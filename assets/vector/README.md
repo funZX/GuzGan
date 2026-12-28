@@ -1,6 +1,6 @@
 # Vector assets — derivation notes
 
-All 41 `.svg` files in this directory are **derived from the user-authored sheet SVGs in
+All 57 `.svg` files in this directory are **derived from the user-authored sheet SVGs in
 `design/`** by pure viewBox cropping:
 
 ```bash
@@ -9,7 +9,7 @@ python3 tools/split_sheets.py            # writes this directory (assets/vector)
 
 ## Method: viewBox cropping (no geometry rewriting)
 
-`tools/split_sheets.py` keeps each non-icon sheet's **entire document** — defs, gradients,
+`tools/split_sheets.py` keeps each sheet-derived crop's **entire document** — defs, gradients,
 shared silhouette groups, `<use>` placements — and rewrites the root `<svg>` tag so the
 `viewBox` covers exactly one 256x256 cell. Icon crops instead contain only the shared defs
 and selected cell group, so sibling icons are not copied into each file. No geometry is
@@ -18,10 +18,19 @@ correct SVG namespace, so sheets with a typo'd/missing namespace declaration sti
 cleanly. The slicer also leaves an existing icon crop byte-for-byte unchanged when that
 cell's group and shared defs have not changed.
 
+The 16 `personality_{name}.svg` crops use the 4x4 grid in
+`design/personalities.svg`. The supplied `design/guzgan.svg` artwork remains in the design
+source tree but is not generated, embedded, or used by the application. To regenerate only
+the 16 personality assets without touching any existing crop, run:
+
+```bash
+python3 tools/split_sheets.py --personalities-only
+```
+
 The cells were verified against the sheets' own `<use>` placements and comments; the full
 cell maps live in the script's docstring.
 
-## Asset map (the embedded 41-file registry)
+## Asset map (the embedded 57-file registry)
 
 | Files | Source sheet | Cell map |
 |---|---|---|
@@ -29,6 +38,7 @@ cell maps live in the script's docstring.
 | `highlight_{dot,capture,check,lastmove}.svg` (4) | `design/highlights.svg` (1024x256) | 4 cols: legal-move dot, capture wedges, check glow, thin upward-pointing last-move arrow |
 | `icon_{flip,takeback,resign,draw}.svg` (4) | `design/icons.svg` (1024x512) | row 0: Flip Board, Takeback, Resign, Offer Draw |
 | `icon_{new,prev,next,chess960}.svg` (4) | `design/icons.svg` (1024x512) | row 1 cols 0-3: New Game, Previous Move, Next Move, Chess960 |
+| `personality_{amanda,ampere,cloe,deborah,defender,dynamic,grumpy,partisan,pawnsacker,balanced,pedrita,preston,simple,spitfire,strangler,swapper}.svg` (16) | `design/personalities.svg` (1024x1024) | 4 cols x 4 rows, cell 256, row-major in the listed order |
 | `result_timeout_win.svg` | `design/result.svg` (1024x512) | win on time, col 0 row 0 (x=0, y=0) |
 | `result_timeout.svg` | `design/result.svg` (1024x512) | timeout loss, col 1 row 0 (x=256, y=0) |
 | `result_stalemate.svg` | `design/result.svg` (1024x512) | stalemate scales, col 2 row 0 (x=512, y=0) |
@@ -42,13 +52,13 @@ cell maps live in the script's docstring.
 
 The last-move arrow glyph (`highlight_lastmove.svg`) points **upward** as authored. The board
 rotates and stretches it from the move's origin square to its destination, painting the arrow
-under the destination piece. Rasterization tests in `src/pieces.rs` pin the upward base pose
+under the destination piece. Rasterization tests in `src/design.rs` pin the upward base pose
 and re-verify visibility, together with the pattern/texture visibility of the board image.
 
 ## Embedding
 
-All 41 SVGs are embedded into the GuzGan binary at compile time (`include_bytes!` from
-`src/pieces.rs`) and rendered through egui_extras' SVG loader (resvg), which re-rasterizes
+All 57 SVGs are embedded into the GuzGan binary at compile time (`include_bytes!` from
+`src/design.rs`) and rendered through egui_extras' SVG loader (resvg), which re-rasterizes
 at display size — crisp at any window size. No runtime reads of `assets/` or `design/`.
 
 ## History
@@ -57,6 +67,6 @@ This set replaced an earlier potrace bitmap-trace pipeline (`tools/trace_assets.
 deleted) that the user rejected as unfaithful to the original artwork. The user-authored
 sheets in `design/` are the visual source of truth; regenerate this directory with the
 command above after any `design/` change. `cargo test` guards this: the
-`embedded_assets_are_fresh_crops_of_the_user_sheets` test in `src/pieces.rs` re-derives
+`embedded_assets_are_fresh_crops_of_the_user_sheets` test in `src/design.rs` re-derives
 every crop byte-for-byte from the current sheets, so a stale embed fails the build's
 test run loudly instead of shipping outdated artwork.

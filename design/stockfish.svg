@@ -1,0 +1,33 @@
+<svg xmlns="http://w3.org" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Base UI Tile (Matches your exact button template) -->
+  <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
+  <rect x="24" y="22" width="208" height="204" rx="28" fill="#f6f2ea"/>
+
+  <!-- Stockfish Chess Engine Icon -->
+  <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+
+    <!-- Chess Crown -->
+    <path d="M 94 102 L 88 74 L 106 86 L 118 68 L 130 86 L 148 74 L 142 102 Z"
+          fill="#403531" stroke-width="8"/>
+
+    <!-- Dorsal Fin -->
+    <path d="M 118 106 L 134 88 L 146 108 Z"
+          fill="#403531" stroke-width="8"/>
+
+    <!-- Ventral Fin -->
+    <path d="M 114 162 L 130 180 L 142 160 Z"
+          fill="#403531" stroke-width="8"/>
+
+    <!-- Fish Body & Forked Tail -->
+    <path d="M 62 134 C 82 100, 128 100, 156 126 L 188 102 L 178 134 L 188 166 L 156 142 C 128 168, 82 168, 62 134 Z"
+          fill="#403531" stroke-width="10"/>
+
+    <!-- Gill Curve -->
+    <path d="M 106 116 A 24 24 0 0 1 106 152"
+          fill="none" stroke="#f6f2ea" stroke-width="7"/>
+
+    <!-- Eye -->
+    <circle cx="86" cy="128" r="6" fill="#f6f2ea" stroke="none"/>
+
+  </g>
+</svg>

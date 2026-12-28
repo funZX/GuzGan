@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Base UI Tile -->
+  <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
+  <rect x="24" y="22" width="208" height="204" rx="28" fill="#f6f2ea"/>
+
+  <!-- Rodent Chess Engine Icon -->
+  <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+
+    <!-- Ears (Lowered and positioned on the sides of the head) -->
+    <circle cx="74" cy="118" r="24" fill="#403531" stroke-width="9"/>
+    <circle cx="182" cy="118" r="24" fill="#403531" stroke-width="9"/>
+    <circle cx="78" cy="120" r="10" fill="#e2dacb" stroke="none"/>
+    <circle cx="178" cy="120" r="10" fill="#e2dacb" stroke="none"/>
+
+    <!-- Mini Chess Crown -->
+    <path d="M 106 90 L 102 68 L 116 78 L 128 62 L 140 78 L 154 68 L 150 90 Z" 
+          fill="#403531" stroke-width="7" transform="translate(0 -10)"/>
+
+    <!-- Head / Snout Silhouette -->
+    <path d="M 88 106 C 88 86, 168 86, 168 106 C 170 134, 152 162, 128 176 C 104 162, 86 134, 88 106 Z" 
+          fill="#403531" stroke-width="10"/>
+
+    <!-- Eyes -->
+    <circle cx="110" cy="126" r="6.5" fill="#f6f2ea" stroke="none"/>
+    <circle cx="146" cy="126" r="6.5" fill="#f6f2ea" stroke="none"/>
+
+    <!-- Nose -->
+    <ellipse cx="128" cy="174" rx="10" ry="7" fill="#231f1e" stroke="none"/>
+
+    <!-- Whiskers (Shifted down and shortened to clear the ears) -->
+    <g stroke="#403531" stroke-width="7">
+      <line x1="96" y1="158" x2="70" y2="155"/>
+      <line x1="102" y1="168" x2="76" y2="174"/>
+      <line x1="160" y1="158" x2="186" y2="155"/>
+      <line x1="154" y1="168" x2="180" y2="174"/>
+    </g>
+  </g>
+</svg>
+

@@ -22,8 +22,11 @@ mod engine;
 #[path = "../src/game.rs"]
 mod game;
 
-#[path = "../src/pieces.rs"]
-mod pieces;
+#[path = "../src/design.rs"]
+mod design;
+
+#[path = "../src/rodent.rs"]
+mod rodent;
 
 #[path = "../src/pgn.rs"]
 mod pgn;

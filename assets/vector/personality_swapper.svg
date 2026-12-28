@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="768 768 256 256" width="256" height="256">
+  <defs>
+    <!-- Base UI Tile (Matches your exact button template) -->
+    <g id="ui-tile">
+      <rect x="18" y="18" width="220" height="220" rx="34" fill="#e2dacb" stroke="#231f1e" stroke-width="12"/>
+      <rect x="24" y="22" width="208" height="204" rx="28" fill="#f6f2ea"/>
+    </g>
+  </defs>
+
+  <!-- ==================== ROW 0 ==================== -->
+
+  <!-- Col 0 (0, 0): Amanda (Attacker / Gambits -> Crossed Swords over Gambit Pawn) -->
+  <g transform="translate(0, 0)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="74" y1="176" x2="182" y2="68" stroke="#403531" stroke-width="14"/>
+      <line x1="182" y1="176" x2="74" y2="68" stroke="#403531" stroke-width="14"/>
+      <line x1="72" y1="146" x2="104" y2="178" stroke-width="10"/>
+      <line x1="184" y1="146" x2="152" y2="178" stroke-width="10"/>
+      <circle cx="128" cy="110" r="18" fill="#f6f2ea" stroke-width="9"/>
+      <path d="M 104 166 C 108 136, 148 136, 152 166 Z" fill="#403531" stroke-width="9"/>
+    </g>
+  </g>
+
+  <!-- Col 1 (256, 0): Ampere (High-voltage / Energetic -> Bold Lightning Bolt) -->
+  <g transform="translate(256, 0)">
+    <use href="#ui-tile"/>
+    <path d="M 142 64 L 84 134 H 126 L 114 192 L 172 122 H 130 Z" 
+          fill="#403531" stroke="#231f1e" stroke-width="10" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Col 2 (512, 0): Cloe (Closed + Single Open Rook File -> Rook between Wall Bars) -->
+  <g transform="translate(512, 0)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="76" y1="74" x2="76" y2="182" stroke="#403531" stroke-width="14"/>
+      <line x1="180" y1="74" x2="180" y2="182" stroke="#403531" stroke-width="14"/>
+      <path d="M 104 82 V 104 H 152 V 82 H 140 V 92 H 134 V 82 H 122 V 92 H 116 V 82 Z" fill="#403531" stroke-width="8"/>
+      <path d="M 110 104 L 106 162 H 150 L 146 104 Z" fill="#403531" stroke-width="8"/>
+      <rect x="98" y="162" width="60" height="16" rx="4" fill="#403531" stroke-width="8"/>
+    </g>
+  </g>
+
+  <!-- Col 3 (768, 0): Deborah (Melancholy / Defensive Bishops -> Bishop Mitre + Tear) -->
+  <g transform="translate(768, 0)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="128" cy="68" r="9" fill="#403531" stroke-width="7"/>
+      <path d="M 128 78 C 98 102, 94 134, 104 162 H 152 C 162 134, 158 102, 128 78 Z" fill="#403531" stroke-width="9"/>
+      <line x1="138" y1="100" x2="116" y2="126" stroke="#f6f2ea" stroke-width="9"/>
+      <rect x="96" y="162" width="64" height="16" rx="5" fill="#403531" stroke-width="8"/>
+      <path d="M 176 116 C 176 116, 190 134, 190 144 A 14 14 0 0 1 162 144 C 162 134, 176 116, 176 116 Z" fill="#e2dacb" stroke-width="8"/>
+    </g>
+  </g>
+
+  <!-- ==================== ROW 1 ==================== -->
+
+  <!-- Col 0 (0, 256): Defender (CEO Suit / Solid / Equal Draw -> Shield with Tie) -->
+  <g transform="translate(0, 256)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 76 74 H 180 V 126 C 180 162, 128 186, 128 186 C 128 186, 76 162, 76 126 Z" fill="#403531" stroke-width="10"/>
+      <polygon points="106,74 150,74 128,104" fill="#f6f2ea" stroke-width="7"/>
+      <polygon points="128,96 120,144 128,158 136,144" fill="#e2dacb" stroke-width="7"/>
+    </g>
+  </g>
+
+  <!-- Col 1 (256, 256): Dynamic (Piece Mobility / Open Lines -> 8-Way Compass Star) -->
+  <g transform="translate(256, 256)">
+    <use href="#ui-tile"/>
+    <g fill="none" stroke="#403531" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="128" y1="68" x2="128" y2="188"/>
+      <line x1="68" y1="128" x2="188" y2="128"/>
+      <line x1="86" y1="86" x2="170" y2="170"/>
+      <line x1="170" y1="86" x2="86" y2="170"/>
+      <polyline points="116,80 128,68 140,80"/>
+      <polyline points="116,176 128,188 140,176"/>
+      <polyline points="80,116 68,128 80,140"/>
+      <polyline points="176,116 188,128 176,140"/>
+    </g>
+    <circle cx="128" cy="128" r="18" fill="#f6f2ea" stroke="#231f1e" stroke-width="9"/>
+  </g>
+
+  <!-- Col 2 (512, 256): Grumpy (Old / Scowling / Restricting -> Furrowed Brow Scowl) -->
+  <g transform="translate(512, 256)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="128" cy="128" r="56" fill="#403531" stroke-width="10"/>
+      <polyline points="92,106 118,118" stroke="#f6f2ea" stroke-width="11"/>
+      <polyline points="164,106 138,118" stroke="#f6f2ea" stroke-width="11"/>
+      <circle cx="106" cy="126" r="5" fill="#f6f2ea" stroke="none"/>
+      <circle cx="150" cy="126" r="5" fill="#f6f2ea" stroke="none"/>
+      <path d="M 102 158 Q 128 140 154 158" fill="none" stroke="#f6f2ea" stroke-width="10"/>
+    </g>
+  </g>
+
+  <!-- Col 3 (768, 256): Partisan (Starts Slowly / Ambush -> Coiled Strike Arrow) -->
+  <g transform="translate(768, 256)">
+    <use href="#ui-tile"/>
+    <g fill="none" stroke="#403531" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 78 168 H 148 A 20 20 0 0 0 148 128 H 104 A 20 20 0 0 1 104 88 H 174"/>
+      <polyline points="152,68 178,88 152,108"/>
+    </g>
+  </g>
+
+  <!-- ==================== ROW 2 ==================== -->
+
+  <!-- Col 0 (0, 512): Pawnsacker (Flashy / Parts with Pawns -> Falling Pawn + Sparkle) -->
+  <g transform="translate(0, 512)">
+    <use href="#ui-tile"/>
+    <path d="M 78 72 L 84 88 L 100 94 L 84 100 L 78 116 L 72 100 L 56 94 L 72 88 Z" fill="#403531"/>
+    <g transform="translate(136, 134) rotate(32)" stroke="#231f1e" stroke-linejoin="round">
+      <circle cx="0" cy="-34" r="18" fill="#403531" stroke-width="9"/>
+      <path d="M -24 24 C -20 -8, 20 -8, 24 24 Z" fill="#403531" stroke-width="9"/>
+      <rect x="-30" y="24" width="60" height="14" rx="5" fill="#403531" stroke-width="8"/>
+    </g>
+  </g>
+
+  <!-- Col 1 (256, 512): Balanced / Active Sacrifice (Balance Scale + Pawn) -->
+  <g transform="translate(256, 512)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="128" y1="74" x2="128" y2="176" stroke="#403531" stroke-width="12"/>
+      <line x1="94" y1="176" x2="162" y2="176" stroke="#403531" stroke-width="14"/>
+      <line x1="74" y1="106" x2="182" y2="88" stroke="#403531" stroke-width="11"/>
+      <path d="M 58 134 Q 74 148 90 134" fill="none" stroke="#403531" stroke-width="10"/>
+      <path d="M 166 116 Q 182 130 198 116" fill="none" stroke="#403531" stroke-width="10"/>
+      <circle cx="74" cy="122" r="10" fill="#403531" stroke-width="6"/>
+    </g>
+  </g>
+
+  <!-- Col 2 (512, 512): Pedrita ("Pawns, Defense, Restraint" -> Pawn Chain Fortress) -->
+  <g transform="translate(512, 512)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="152" cy="88" r="15" fill="#403531" stroke-width="8"/>
+      <path d="M 132 132 C 136 108, 168 108, 172 132 Z" fill="#403531" stroke-width="8"/>
+      <circle cx="104" cy="116" r="17" fill="#403531" stroke-width="8"/>
+      <path d="M 80 168 C 84 140, 124 140, 128 168 Z" fill="#403531" stroke-width="8"/>
+      <line x1="118" y1="112" x2="140" y2="96" stroke="#231f1e" stroke-width="10"/>
+      <line x1="72" y1="176" x2="184" y2="176" stroke="#403531" stroke-width="14"/>
+    </g>
+  </g>
+
+  <!-- Col 3 (768, 512): Preston (Pressure / Initiative / Closed -> Pressing Down Arrow on Square) -->
+  <g transform="translate(768, 512)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="128" y1="68" x2="128" y2="132" stroke="#403531" stroke-width="18"/>
+      <polyline points="98,106 128,136 158,106" fill="none" stroke="#403531" stroke-width="18"/>
+      <rect x="78" y="152" width="100" height="26" rx="8" fill="#403531" stroke-width="9"/>
+    </g>
+  </g>
+
+  <!-- ==================== ROW 3 ==================== -->
+
+  <!-- Col 0 (0, 768): Simple (Computer-like / Minimalist -> Retro CPU Microchip) -->
+  <g transform="translate(0, 768)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <g stroke="#403531" stroke-width="11">
+        <line x1="106" y1="70" x2="106" y2="186"/>
+        <line x1="150" y1="70" x2="150" y2="186"/>
+        <line x1="70" y1="106" x2="186" y2="106"/>
+        <line x1="70" y1="150" x2="186" y2="150"/>
+      </g>
+      <rect x="88" y="88" width="80" height="80" rx="14" fill="#403531" stroke-width="9"/>
+      <rect x="108" y="108" width="40" height="40" rx="6" fill="#f6f2ea" stroke="none"/>
+    </g>
+  </g>
+
+  <!-- Col 1 (256, 768): Spitfire (Leather Jacket / Keeps Queens -> Queen Crown + Jacket Lapels) -->
+  <g transform="translate(256, 768)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Queen Coronet -->
+      <path d="M 92 104 L 84 76 L 108 92 L 128 70 L 148 92 L 172 76 L 164 104 Z" fill="#403531" stroke-width="8"/>
+      <circle cx="84" cy="72" r="5" fill="#403531" stroke-width="4"/>
+      <circle cx="128" cy="66" r="5" fill="#403531" stroke-width="4"/>
+      <circle cx="172" cy="72" r="5" fill="#403531" stroke-width="4"/>
+      <!-- Leather Jacket Collar & Lapels -->
+      <path d="M 74 176 L 86 122 L 128 148 L 170 122 L 182 176 Z" fill="#403531" stroke-width="9"/>
+      <polygon points="86,122 114,122 128,148 98,154" fill="#e2dacb" stroke-width="7"/>
+      <polygon points="170,122 142,122 128,148 158,154" fill="#e2dacb" stroke-width="7"/>
+    </g>
+  </g>
+
+  <!-- Col 2 (512, 768): Strangler (Boa Constrictor -> Coiled Spiral + Serpent Head) -->
+  <g transform="translate(512, 768)">
+    <use href="#ui-tile"/>
+    <g stroke="#231f1e" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Coiled Boa Body -->
+      <path d="M 86 168 H 170 M 82 146 H 174 M 90 124 H 166" fill="none" stroke="#403531" stroke-width="16"/>
+      <!-- Neck & Striking Head -->
+      <path d="M 102 124 C 98 96, 124 84, 152 92" fill="none" stroke="#403531" stroke-width="15"/>
+      <ellipse cx="156" cy="92" rx="18" ry="12" fill="#403531" stroke-width="8"/>
+      <circle cx="158" cy="89" r="3.5" fill="#f6f2ea" stroke="none"/>
+      <!-- Forked Tongue -->
+      <path d="M 174 92 L 188 86 M 174 92 L 188 98" fill="none" stroke="#231f1e" stroke-width="5"/>
+    </g>
+  </g>
+
+  <!-- Col 3 (768, 768): Swapper (Aggressive Piece Exchange -> Bold Opposing Arrows) -->
+  <g transform="translate(768, 768)">
+    <use href="#ui-tile"/>
+    <g fill="none" stroke="#403531" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Top Right Arrow -->
+      <line x1="78" y1="102" x2="178" y2="102"/>
+      <polyline points="148,74 178,102 148,130"/>
+      <!-- Bottom Left Arrow -->
+      <line x1="178" y1="154" x2="78" y2="154"/>
+      <polyline points="108,126 78,154 108,182"/>
+    </g>
+  </g>
+</svg>

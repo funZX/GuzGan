@@ -20,9 +20,11 @@ mod ui_widgets;
 mod engine;
 #[path = "../src/game.rs"]
 mod game;
-#[path = "../src/pieces.rs"]
+#[path = "../src/design.rs"]
 #[allow(dead_code)]
-mod pieces;
+mod design;
+#[path = "../src/rodent.rs"]
+mod rodent;
 #[path = "../src/pgn.rs"]
 mod pgn;
 #[path = "../src/polyglot.rs"]

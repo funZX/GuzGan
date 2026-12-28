@@ -1,6 +1,6 @@
 //! Embedded vector asset registry — the app's entire visual set.
 //!
-//! All 41 user-authored SVGs of `assets/vector/` are embedded at compile
+//! All 57 user-authored SVGs of `assets/vector/` are embedded at compile
 //! time with [`include_bytes!`]; nothing is ever read from disk at
 //! runtime, keeping the executable fully self-contained. The files are
 //! pure viewBox crops of the hand-authored sheets in `design/`
@@ -16,7 +16,7 @@
 //! out — no context, no filesystem, no GPU work here. The unit tests pin
 //! every mapping to its file-name constant, re-derive every crop
 //! byte-for-byte from the user sheets in `design/` (a stale embed fails
-//! loudly), and rasterize all 41 SVGs headlessly (visible-pixel floors
+//! loudly), and rasterize all 57 SVGs headlessly (visible-pixel floors
 //! as fractions of the rasterization cell, the last-move arrow's
 //! intrinsic downward pose, and the board image's pattern/texture
 //! visibility), so a broken asset fails `cargo test` instead of
@@ -25,7 +25,7 @@
 //! Asset map (see `assets/vector/README.md` for the cropping
 //! derivation):
 //! * `piece_{w,b}{k,q,r,b,n,p}.svg` — the 12 pieces, addressed by
-//!   [`pieces::piece`] as `(color, role)`.
+//!   [`design::piece`] as `(color, role)`.
 //! * `highlight_{dot,capture,check,lastmove}.svg` — legal-move dot,
 //!   capture brackets, king-in-check glow, last-move arrow.
 //! * `icon_{flip,takeback,resign,draw}.svg` — the in-game toolbar
@@ -35,6 +35,8 @@
 //!   arrows.
 //! * `icon_chess960.svg` — the Chess960 toolbar button (row 1, column 3
 //!   of the icons sheet).
+//! * `personality_{name}.svg` — the 16 personality tiles, in the authored
+//!   4x4 grid of `design/personalities.svg`.
 //! * `result_{timeout_win,timeout,stalemate,agreement,mate,mate_loss,resignation,other_draw}.svg`
 //!   — result popup symbols for timeout wins/losses, stalemate scales,
 //!   agreement handshake, other-draw plaque, checkmate wins/losses, and
@@ -43,13 +45,13 @@
 //!   mapping: row 0 = white, row 1 = black; columns Q, N, R, B.
 //! * `board.svg` — the whole-board background image (64 squares as a
 //!   pattern fill with a stone-grain filter; a1 dark bottom-left in the
-//!   natural orientation), consumed by `board.rs` via [`pieces::board`].
+//!   natural orientation), consumed by `board.rs` via [`design::board`].
 
 use eframe::egui::Image;
 use shakmaty::{Color, Role};
 
 // ---------------------------------------------------------------------------
-// Embedded SVGs (the 41-file set of assets/vector)
+// Embedded SVGs (the 57-file set of assets/vector)
 // ---------------------------------------------------------------------------
 
 /// White pieces: `piece_w{k,q,r,b,n,p}.svg`.
@@ -86,6 +88,23 @@ const ICON_PREV: &[u8] = include_bytes!("../assets/vector/icon_prev.svg");
 const ICON_NEXT: &[u8] = include_bytes!("../assets/vector/icon_next.svg");
 const ICON_CHESS960: &[u8] = include_bytes!("../assets/vector/icon_chess960.svg");
 
+/// Personality tiles cropped from `design/personalities.svg`, row-major.
+const PERSONALITY_AMANDA: &[u8] = include_bytes!("../assets/vector/personality_amanda.svg");
+const PERSONALITY_AMPERE: &[u8] = include_bytes!("../assets/vector/personality_ampere.svg");
+const PERSONALITY_CLOE: &[u8] = include_bytes!("../assets/vector/personality_cloe.svg");
+const PERSONALITY_DEBORAH: &[u8] = include_bytes!("../assets/vector/personality_deborah.svg");
+const PERSONALITY_DEFENDER: &[u8] = include_bytes!("../assets/vector/personality_defender.svg");
+const PERSONALITY_DYNAMIC: &[u8] = include_bytes!("../assets/vector/personality_dynamic.svg");
+const PERSONALITY_GRUMPY: &[u8] = include_bytes!("../assets/vector/personality_grumpy.svg");
+const PERSONALITY_PARTISAN: &[u8] = include_bytes!("../assets/vector/personality_partisan.svg");
+const PERSONALITY_PAWNSACKER: &[u8] = include_bytes!("../assets/vector/personality_pawnsacker.svg");
+const PERSONALITY_BALANCED: &[u8] = include_bytes!("../assets/vector/personality_balanced.svg");
+const PERSONALITY_PEDRITA: &[u8] = include_bytes!("../assets/vector/personality_pedrita.svg");
+const PERSONALITY_PRESTON: &[u8] = include_bytes!("../assets/vector/personality_preston.svg");
+const PERSONALITY_SIMPLE: &[u8] = include_bytes!("../assets/vector/personality_simple.svg");
+const PERSONALITY_SPITFIRE: &[u8] = include_bytes!("../assets/vector/personality_spitfire.svg");
+const PERSONALITY_STRANGLER: &[u8] = include_bytes!("../assets/vector/personality_strangler.svg");
+const PERSONALITY_SWAPPER: &[u8] = include_bytes!("../assets/vector/personality_swapper.svg");
 /// Result popup symbols cropped from all eight cells of `design/result.svg`.
 const RESULT_TIMEOUT_WIN: &[u8] = include_bytes!("../assets/vector/result_timeout_win.svg");
 const RESULT_MATE: &[u8] = include_bytes!("../assets/vector/result_mate.svg");
@@ -322,6 +341,55 @@ pub fn icon_chess960() -> Image<'static> {
     from_asset(icon_asset(Icon::Chess960))
 }
 
+/// Stable profile names in the row-major order used by the authored sheet.
+#[cfg(test)]
+pub const PERSONALITY_NAMES: [&str; 16] = [
+    "Amanda",
+    "Ampere",
+    "Cloe",
+    "Deborah",
+    "Defender",
+    "Dynamic",
+    "Grumpy",
+    "Partisan",
+    "Pawnsacker",
+    "Balanced",
+    "Pedrita",
+    "Preston",
+    "Simple",
+    "Spitfire",
+    "Strangler",
+    "Swapper",
+];
+
+/// The `(loader URI, embedded bytes)` pair for a personality tile.
+fn personality_asset(name: &str) -> Option<(&'static str, &'static [u8])> {
+    match name {
+        "Amanda" => Some(("bytes://personality_amanda.svg", PERSONALITY_AMANDA)),
+        "Ampere" => Some(("bytes://personality_ampere.svg", PERSONALITY_AMPERE)),
+        "Cloe" => Some(("bytes://personality_cloe.svg", PERSONALITY_CLOE)),
+        "Deborah" => Some(("bytes://personality_deborah.svg", PERSONALITY_DEBORAH)),
+        "Defender" => Some(("bytes://personality_defender.svg", PERSONALITY_DEFENDER)),
+        "Dynamic" => Some(("bytes://personality_dynamic.svg", PERSONALITY_DYNAMIC)),
+        "Grumpy" => Some(("bytes://personality_grumpy.svg", PERSONALITY_GRUMPY)),
+        "Partisan" => Some(("bytes://personality_partisan.svg", PERSONALITY_PARTISAN)),
+        "Pawnsacker" => Some(("bytes://personality_pawnsacker.svg", PERSONALITY_PAWNSACKER)),
+        "Balanced" => Some(("bytes://personality_balanced.svg", PERSONALITY_BALANCED)),
+        "Pedrita" => Some(("bytes://personality_pedrita.svg", PERSONALITY_PEDRITA)),
+        "Preston" => Some(("bytes://personality_preston.svg", PERSONALITY_PRESTON)),
+        "Simple" => Some(("bytes://personality_simple.svg", PERSONALITY_SIMPLE)),
+        "Spitfire" => Some(("bytes://personality_spitfire.svg", PERSONALITY_SPITFIRE)),
+        "Strangler" => Some(("bytes://personality_strangler.svg", PERSONALITY_STRANGLER)),
+        "Swapper" => Some(("bytes://personality_swapper.svg", PERSONALITY_SWAPPER)),
+        _ => None,
+    }
+}
+
+/// The icon tile for one supported personality name, if the name is known.
+pub fn personality_icon(name: &str) -> Option<Image<'static>> {
+    personality_asset(name).map(from_asset)
+}
+
 /// The result popup symbols cropped from `design/result.svg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultSymbol {
@@ -421,7 +489,7 @@ mod tests {
     use super::*;
     use eframe::egui::SizeHint;
 
-    /// The complete embedded set as `(file name, bytes)` — 41 SVGs.
+    /// The complete embedded set as `(file name, bytes)` — 57 SVGs.
     fn all_svgs() -> Vec<(&'static str, &'static [u8])> {
         vec![
             ("piece_wk.svg", PIECE_WK),
@@ -448,6 +516,22 @@ mod tests {
             ("icon_prev.svg", ICON_PREV),
             ("icon_next.svg", ICON_NEXT),
             ("icon_chess960.svg", ICON_CHESS960),
+            ("personality_amanda.svg", PERSONALITY_AMANDA),
+            ("personality_ampere.svg", PERSONALITY_AMPERE),
+            ("personality_cloe.svg", PERSONALITY_CLOE),
+            ("personality_deborah.svg", PERSONALITY_DEBORAH),
+            ("personality_defender.svg", PERSONALITY_DEFENDER),
+            ("personality_dynamic.svg", PERSONALITY_DYNAMIC),
+            ("personality_grumpy.svg", PERSONALITY_GRUMPY),
+            ("personality_partisan.svg", PERSONALITY_PARTISAN),
+            ("personality_pawnsacker.svg", PERSONALITY_PAWNSACKER),
+            ("personality_balanced.svg", PERSONALITY_BALANCED),
+            ("personality_pedrita.svg", PERSONALITY_PEDRITA),
+            ("personality_preston.svg", PERSONALITY_PRESTON),
+            ("personality_simple.svg", PERSONALITY_SIMPLE),
+            ("personality_spitfire.svg", PERSONALITY_SPITFIRE),
+            ("personality_strangler.svg", PERSONALITY_STRANGLER),
+            ("personality_swapper.svg", PERSONALITY_SWAPPER),
             ("result_timeout_win.svg", RESULT_TIMEOUT_WIN),
             ("result_timeout.svg", RESULT_TIMEOUT),
             ("result_stalemate.svg", RESULT_STALEMATE),
@@ -497,11 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_embeds_exactly_38_assets() {
+    fn the_registry_embeds_exactly_57_assets() {
         // Act
         let all = all_svgs();
         // Assert — the documented set size; new assets extend this list.
-        assert_eq!(all.len(), 41);
+        assert_eq!(all.len(), 57);
     }
 
     #[test]
@@ -533,7 +617,7 @@ mod tests {
     /// Edge of one cell in the sheets' authoring grid.
     const CELL: u32 = 256;
 
-    /// The 40 cell crops as `(sheet, registry file, x0, y0)` — the exact
+    /// The 56 sheet-derived assets as `(sheet, registry file, x0, y0)` — the exact
     /// slice table `tools/split_sheets.py` derives (mirrored here so the
     /// test can re-derive every registry file from the sheets).
     fn sheet_slices() -> Vec<(&'static str, String, u32, u32)> {
@@ -586,6 +670,15 @@ mod tests {
                 ));
             }
         }
+        for (index, name) in PERSONALITY_NAMES.iter().enumerate() {
+            let file_name = format!("personality_{}.svg", name.to_ascii_lowercase());
+            slices.push((
+                "personalities.svg",
+                file_name,
+                (index % 4) as u32 * CELL,
+                (index / 4) as u32 * CELL,
+            ));
+        }
         slices
     }
 
@@ -633,10 +726,17 @@ mod tests {
 
     #[test]
     fn embedded_assets_are_fresh_crops_of_the_user_sheets() {
-        // Arrange — the five sheets, read once; the slice table; the
+        // Arrange — all six sheets, read once; the slice table; the
         // embedded registry.
         let mut sheets = std::collections::HashMap::new();
-        for name in ["pieces.svg", "highlights.svg", "icons.svg", "result.svg", "promotion.svg"] {
+        for name in [
+            "pieces.svg",
+            "highlights.svg",
+            "icons.svg",
+            "result.svg",
+            "promotion.svg",
+            "personalities.svg",
+        ] {
             let path = format!("design/{name}");
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("cannot read the user sheet {path}: {error}"));
@@ -671,6 +771,59 @@ mod tests {
         let fresh_board = std::fs::read("design/board.svg")
             .expect("cannot read the user sheet design/board.svg");
         assert_fresh_crop("board.svg", &fresh_board, BOARD);
+    }
+
+    fn svg_view_box(bytes: &[u8]) -> [u32; 4] {
+        let text = std::str::from_utf8(bytes).expect("SVG is UTF-8");
+        let root_end = text.find('>').expect("SVG root is terminated");
+        let root = &text[..root_end];
+        let value = root
+            .split_once("viewBox=\"")
+            .and_then(|(_, value)| value.split_once('"').map(|(value, _)| value))
+            .expect("SVG root has a viewBox");
+        let values: Vec<u32> = value
+            .split_whitespace()
+            .map(|part| part.parse().expect("viewBox coordinate is an integer"))
+            .collect();
+        values
+            .try_into()
+            .expect("viewBox has four coordinates")
+    }
+
+    #[test]
+    fn personality_assets_match_their_source_cells_and_view_boxes() {
+        let sheet = std::fs::read_to_string("design/personalities.svg")
+            .expect("cannot read design/personalities.svg");
+        let registry = all_svgs();
+
+        assert_eq!(PERSONALITY_NAMES.len(), 16);
+        for (index, name) in PERSONALITY_NAMES.iter().enumerate() {
+            let file = format!("personality_{}.svg", name.to_ascii_lowercase());
+            let (x, y) = ((index % 4) as u32 * CELL, (index / 4) as u32 * CELL);
+            let fresh = crop_cell(&sheet, x, y);
+            let (_, embedded) = registry
+                .iter()
+                .find(|(registered, _)| *registered == file)
+                .unwrap_or_else(|| panic!("{file} is missing from the asset registry"));
+
+            assert_eq!(*embedded, fresh.as_bytes(), "{file} does not match its source cell");
+            assert_eq!(svg_view_box(embedded), [x, y, CELL, CELL], "{file} viewBox");
+        }
+    }
+
+    #[test]
+    fn new_picker_assets_rasterize_to_visible_pixels() {
+        for (file, bytes) in all_svgs()
+            .into_iter()
+            .filter(|(file, _)| file.starts_with("personality_"))
+        {
+            let visible = visible_pixels(&rasterize(bytes));
+            let floor = visible_pixel_floor(file);
+            assert!(
+                visible >= floor,
+                "{file} renders only {visible} visible pixels (floor {floor})"
+            );
+        }
     }
 
     #[test]
@@ -786,7 +939,14 @@ mod tests {
             | "icon_chess960.svg"
             | "result_timeout_win.svg" | "result_timeout.svg" | "result_stalemate.svg"
             | "result_agreement.svg" | "result_other_draw.svg" | "result_mate.svg"
-            | "result_mate_loss.svg" | "result_resignation.svg" => {
+            | "result_mate_loss.svg" | "result_resignation.svg"
+            | "personality_amanda.svg" | "personality_ampere.svg" | "personality_cloe.svg"
+            | "personality_deborah.svg" | "personality_defender.svg" | "personality_dynamic.svg"
+            | "personality_grumpy.svg" | "personality_partisan.svg"
+            | "personality_pawnsacker.svg" | "personality_balanced.svg"
+            | "personality_pedrita.svg" | "personality_preston.svg" | "personality_simple.svg"
+            | "personality_spitfire.svg" | "personality_strangler.svg"
+            | "personality_swapper.svg" => {
                 fraction_of_cell(40)
             }
             // The piece-card badges measure 84%.
@@ -1038,8 +1198,27 @@ mod tests {
     }
 
     #[test]
+    fn personality_accessors_resolve_registry_assets() {
+        for name in PERSONALITY_NAMES {
+            let file = format!("personality_{}.svg", name.to_ascii_lowercase());
+            let (uri, bytes) =
+                personality_asset(name).unwrap_or_else(|| panic!("{name} has no icon mapping"));
+            assert_eq!(uri, format!("bytes://{file}"), "{name} loader URI");
+            assert!(
+                all_svgs().iter().any(|(registered, embedded)| {
+                    *registered == file && *embedded == bytes
+                }),
+                "{name} does not resolve to the {file} registry entry"
+            );
+            assert!(personality_icon(name).is_some(), "{name} should expose an Image");
+        }
+
+        assert!(personality_asset("unknown").is_none());
+    }
+
+    #[test]
     fn board_resolves_the_whole_board_image() {
-        // Act + Assert — the 38th asset: the board background image.
+        // Act + Assert — the board background image.
         let (uri, bytes) = board_asset();
         assert_eq!(uri, "bytes://board.svg");
         assert_eq!(bytes, BOARD);

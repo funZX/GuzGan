@@ -25,6 +25,12 @@ mod clock;
 mod engine;
 #[path = "../src/game.rs"]
 mod game;
+#[path = "../src/design.rs"]
+#[allow(dead_code)]
+mod design;
+#[path = "../src/rodent.rs"]
+#[allow(dead_code)]
+mod rodent;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,6 +42,7 @@ use config::EngineOption;
 use clock::{adaptive_time_cap, TimeControl};
 use engine::{EngineClockTimes, EngineError, EngineEvent, OptionType, UciEngine};
 use game::GameState;
+use rodent::PersonalitySelection;
 use shakmaty::CastlingMode;
 
 /// Absolute path of the mock binary, provided by cargo for this package.
@@ -400,6 +407,100 @@ fn standard_game_without_chess960_option_remains_supported() {
             "ucinewgame\n",
             "isready\n",
         )
+    );
+}
+
+#[test]
+fn configured_personality_is_selected_and_sent_before_each_new_game() {
+    let log = TempLog::new("personality-configured");
+    let options = [EngineOption {
+        name: "Personality".to_owned(),
+        value: "Balanced".to_owned(),
+    }];
+    let mut engine = spawn_mock_with_options(&log.arg(), &options);
+    let selection =
+        PersonalitySelection::new(engine.find_option("Personality"), Some("Balanced"));
+
+    assert_eq!(selection.committed(), Some("Balanced"));
+    engine
+        .start_new_game_for_variant_with_personality(1500, false, selection.committed())
+        .expect("valid configured Personality starts");
+    engine
+        .start_new_game_for_variant_with_personality(1500, false, selection.committed())
+        .expect("the committed selection applies on subsequent games");
+
+    let received = log.read();
+    let sent: Vec<&str> = received.lines().collect();
+    assert_eq!(
+        sent,
+        [
+            "uci",
+            "isready",
+            "setoption name UCI_Chess960 value false",
+            "setoption name Personality value Balanced",
+            "setoption name UCI_Elo value 1500",
+            "setoption name UCI_LimitStrength value true",
+            "ucinewgame",
+            "isready",
+            "setoption name UCI_Chess960 value false",
+            "setoption name Personality value Balanced",
+            "setoption name UCI_Elo value 1500",
+            "setoption name UCI_LimitStrength value true",
+            "ucinewgame",
+            "isready",
+        ]
+    );
+}
+
+#[test]
+fn invalid_configured_personality_falls_back_to_declared_default() {
+    let log = TempLog::new("personality-default");
+    let mut engine = spawn_mock(&log.arg());
+    let selection =
+        PersonalitySelection::new(engine.find_option("Personality"), Some("NotDeclared"));
+
+    assert_eq!(selection.committed(), Some("Dynamic"));
+    engine
+        .start_new_game_for_variant_with_personality(1500, false, selection.committed())
+        .expect("declared default starts");
+
+    let received = log.read();
+    let sent: Vec<&str> = received.lines().collect();
+    let personality = sent
+        .iter()
+        .position(|line| *line == "setoption name Personality value Dynamic")
+        .expect("declared default is sent");
+    let new_game = sent
+        .iter()
+        .position(|line| *line == "ucinewgame")
+        .expect("new game is sent");
+    assert!(personality < new_game, "Personality precedes ucinewgame");
+}
+
+#[test]
+fn unsupported_personality_is_not_sent_even_when_configured_or_selected() {
+    let log = TempLog::new("personality-unsupported");
+    let options = [EngineOption {
+        name: "Personality".to_owned(),
+        value: "Balanced".to_owned(),
+    }];
+    let mut engine = UciEngine::spawn_with_options(
+        &format!("{MOCK_ENGINE} --no-personality {}", log.arg()),
+        &options,
+    )
+    .expect("mock without Personality starts");
+    let selection =
+        PersonalitySelection::new(engine.find_option("Personality"), Some("Balanced"));
+
+    assert_eq!(selection.committed(), None);
+    engine
+        .start_new_game_for_variant_with_personality(1500, false, Some("Balanced"))
+        .expect("unsupported Personality does not block game start");
+
+    let sent = log.read();
+    assert!(
+        !sent.contains("setoption name Personality"),
+        "no undeclared Personality command is sent: {sent}"
     );
 }
 

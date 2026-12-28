@@ -19,6 +19,7 @@
 //!   declarations; GuzGan must refuse to start games in this mode.
 //! - `--no-chess960` — omit the `UCI_Chess960` declaration; standard games
 //!   remain supported, but GuzGan must refuse Chess960 games.
+//! - `--no-personality` — omit the Personality combo declaration.
 //! - `--no-own-book` / `--own-book-spin` — omit `OwnBook` or declare it with
 //!   the wrong type, for capability-aware native-search tests.
 //! - `--score-cp N` — eval scripting: every `go` emits a final
@@ -49,6 +50,7 @@ struct MockConfig {
     moves: Vec<String>,
     declare_strength: bool,
     declare_chess960: bool,
+    declare_personality: bool,
     declare_own_book: bool,
     own_book_check: bool,
     /// Eval scripting: a cp score announced right before every reply.
@@ -65,7 +67,8 @@ fn main() -> ExitCode {
             eprintln!("mock_engine: {message}");
             eprintln!(
                 "usage: mock_engine [--moves e2e4,e7e5,...] [--no-limit-strength] \
-                 [--no-own-book] [--own-book-spin] [--score-cp N] [--score-mate M] [--log FILE]"
+                 [--no-chess960] [--no-personality] [--no-own-book] [--own-book-spin] \
+                 [--score-cp N] [--score-mate M] [--log FILE]"
             );
             return ExitCode::from(2);
         }
@@ -136,6 +139,12 @@ fn reply_handshake(out: &mut impl Write, config: &MockConfig) -> io::Result<()> 
     if config.declare_chess960 {
         send(out, "option name UCI_Chess960 type check default false")?;
     }
+    if config.declare_personality {
+        send(
+            out,
+            "option name Personality type combo default Dynamic var Dynamic var Balanced var Amanda",
+        )?;
+    }
     if config.declare_own_book {
         let option_type = if config.own_book_check { "check" } else { "spin" };
         send(
@@ -159,6 +168,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<MockConfig, String> 
         moves: DEFAULT_MOVES.iter().map(|m| (*m).to_owned()).collect(),
         declare_strength: true,
         declare_chess960: true,
+        declare_personality: true,
         declare_own_book: true,
         own_book_check: true,
         score_cp: None,
@@ -170,6 +180,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<MockConfig, String> 
         match arg.as_str() {
             "--no-limit-strength" => config.declare_strength = false,
             "--no-chess960" => config.declare_chess960 = false,
+            "--no-personality" => config.declare_personality = false,
             "--no-own-book" => config.declare_own_book = false,
             "--own-book-spin" => config.own_book_check = false,
             "--moves" => {

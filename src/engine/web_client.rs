@@ -114,6 +114,11 @@ impl<T: UciTransport> WebUciClient<T> {
         self.engine_name.as_deref()
     }
 
+    /// UCI option declaration collected during the asynchronous handshake.
+    pub fn option_declaration(&self, name: &str) -> Option<&OptionDecl> {
+        self.options.get(&name.to_ascii_lowercase())
+    }
+
     /// Declared bounded `UCI_Elo` range, if usable.
     pub fn elo_bounds(&self) -> Option<(i64, i64)> {
         declared_elo_bounds(&self.options)
@@ -203,6 +208,14 @@ impl<T: UciTransport> WebUciClient<T> {
             EngineEvent::UciOk if self.stage == Stage::Handshake => {
                 let config_options = self.config_options.clone();
                 for option in config_options {
+                    if option.name.eq_ignore_ascii_case("Personality")
+                        && !valid_personality_value(
+                            self.options.get("personality"),
+                            &option.value,
+                        )
+                    {
+                        continue;
+                    }
                     self.send(&setoption_line(&option.name, &option.value))?;
                 }
                 self.send("isready")?;
@@ -244,7 +257,12 @@ impl<T: UciTransport> WebUciClient<T> {
 
     /// Apply strength/variant settings and complete the async game barrier.
     /// The returned Elo is exactly the clamped value sent to the engine.
-    pub fn start_game(&mut self, requested_elo: i64, chess960: bool) -> Result<i64, String> {
+    pub fn start_game(
+        &mut self,
+        requested_elo: i64,
+        chess960: bool,
+        personality: Option<&str>,
+    ) -> Result<i64, String> {
         if !self.can_start_game() {
             return Err("the engine is not ready to start a game".to_owned());
         }
@@ -271,6 +289,11 @@ impl<T: UciTransport> WebUciClient<T> {
         }
         self.send(&setoption_line("UCI_Elo", &selected_elo.to_string()))?;
         self.send(&setoption_line(&limit_strength_name, "true"))?;
+        if let Some(personality) = personality
+            && valid_personality_value(self.options.get("personality"), personality)
+        {
+            self.send(&setoption_line("Personality", personality))?;
+        }
         self.send("ucinewgame")?;
         self.send("isready")?;
         self.transition(Stage::GameReadyBarrier, Instant::now());
@@ -365,6 +388,14 @@ impl<T: UciTransport> WebUciClient<T> {
     }
 }
 
+fn valid_personality_value(declaration: Option<&OptionDecl>, value: &str) -> bool {
+    declaration.is_some_and(|declaration| {
+        declaration.name.eq_ignore_ascii_case("Personality")
+            && declaration.option_type == OptionType::Combo
+            && declaration.vars.iter().any(|choice| choice == value)
+    })
+}
+
 impl<T: UciTransport> Drop for WebUciClient<T> {
     fn drop(&mut self) {
         self.transport.shutdown();
@@ -407,6 +438,13 @@ mod tests {
     }
 
     fn mock_client() -> MockClient {
+        mock_client_with_options(&[EngineOption {
+            name: "Hash".to_owned(),
+            value: "64".to_owned(),
+        }])
+    }
+
+    fn mock_client_with_options(config_options: &[EngineOption]) -> MockClient {
         let (sender, events) = mpsc::channel();
         let commands = Arc::new(Mutex::new(Vec::new()));
         let stopped = Arc::new(Mutex::new(false));
@@ -417,10 +455,7 @@ mod tests {
                     commands: Arc::clone(&commands),
                     stopped: Arc::clone(&stopped),
                 },
-                &[EngineOption {
-                    name: "Hash".to_owned(),
-                    value: "64".to_owned(),
-                }],
+                config_options,
             ),
             sender,
             commands,
@@ -439,6 +474,26 @@ mod tests {
         client: &mut WebUciClient<MockTransport>,
         sender: &Sender<EngineEvent>,
         own_book_type: Option<super::super::OptionType>,
+    ) {
+        let extra_options = own_book_type
+            .map(|option_type| {
+                vec![OptionDecl {
+                    name: "OwnBook".to_owned(),
+                    option_type,
+                    default: Some("true".to_owned()),
+                    min: None,
+                    max: None,
+                    vars: Vec::new(),
+                }]
+            })
+            .unwrap_or_default();
+        complete_handshake_with_options(client, sender, &extra_options);
+    }
+
+    fn complete_handshake_with_options(
+        client: &mut WebUciClient<MockTransport>,
+        sender: &Sender<EngineEvent>,
+        extra_options: &[OptionDecl],
     ) {
         sender.send(EngineEvent::WorkerDataReady).unwrap();
         assert!(client.poll().is_empty());
@@ -473,17 +528,8 @@ mod tests {
         ] {
             sender.send(EngineEvent::Option(option)).unwrap();
         }
-        if let Some(option_type) = own_book_type {
-            sender
-                .send(EngineEvent::Option(OptionDecl {
-                    name: "OwnBook".to_owned(),
-                    option_type,
-                    default: Some("true".to_owned()),
-                    min: None,
-                    max: None,
-                    vars: Vec::new(),
-                }))
-                .unwrap();
+        for option in extra_options {
+            sender.send(EngineEvent::Option(option.clone())).unwrap();
         }
         sender.send(EngineEvent::UciOk).unwrap();
         assert!(client.poll().is_empty());
@@ -527,7 +573,7 @@ mod tests {
         } = mock_client();
         complete_handshake(&mut client, &sender);
 
-        assert_eq!(client.start_game(5000, true).unwrap(), 2500);
+        assert_eq!(client.start_game(5000, true, None).unwrap(), 2500);
         assert!(!client.game_is_ready());
         assert_eq!(
             &commands.lock().unwrap()[3..],
@@ -545,6 +591,168 @@ mod tests {
     }
 
     #[test]
+    fn personality_selection_uses_valid_config_then_sends_committed_choice_before_newgame() {
+        let configured = EngineOption {
+            name: "Personality".to_owned(),
+            value: "Dynamic".to_owned(),
+        };
+        let MockClient {
+            mut client,
+            sender,
+            commands,
+            ..
+        } = mock_client_with_options(&[configured]);
+        let declaration = OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: OptionType::Combo,
+            default: Some("Balanced".to_owned()),
+            min: None,
+            max: None,
+            vars: vec!["Dynamic".to_owned(), "Balanced".to_owned()],
+        };
+        complete_handshake_with_options(&mut client, &sender, &[declaration]);
+
+        assert_eq!(
+            client
+                .option_declaration("personality")
+                .map(|option| option.default.as_deref()),
+            Some(Some("Balanced"))
+        );
+        let mut selection = crate::rodent::PersonalitySelection::new(
+            client.option_declaration("Personality"),
+            Some("Dynamic"),
+        );
+        assert_eq!(selection.committed(), Some("Dynamic"));
+        assert!(selection.select("Balanced"));
+        selection.commit();
+
+        client
+            .start_game(1700, false, selection.committed())
+            .expect("supported personality and strength options start");
+
+        let sent = commands.lock().unwrap();
+        let personality = sent
+            .iter()
+            .rposition(|line| line == "setoption name Personality value Balanced")
+            .expect("accepted choice is sent for the next game");
+        let new_game = sent
+            .iter()
+            .position(|line| line == "ucinewgame")
+            .expect("new game begins after its options");
+        assert!(personality < new_game);
+        assert!(
+            sent.iter()
+                .any(|line| line == "setoption name Personality value Dynamic"),
+            "the valid embedded config initializes the engine"
+        );
+    }
+
+    #[test]
+    fn personality_falls_back_to_declared_default_and_cancel_keeps_committed_choice() {
+        let configured = EngineOption {
+            name: "Personality".to_owned(),
+            value: "Not declared".to_owned(),
+        };
+        let MockClient {
+            mut client,
+            sender,
+            commands,
+            ..
+        } = mock_client_with_options(&[configured]);
+        let declaration = OptionDecl {
+            name: "Personality".to_owned(),
+            option_type: OptionType::Combo,
+            default: Some("Balanced".to_owned()),
+            min: None,
+            max: None,
+            vars: vec!["Balanced".to_owned(), "Dynamic".to_owned()],
+        };
+        complete_handshake_with_options(&mut client, &sender, &[declaration]);
+        let mut selection = crate::rodent::PersonalitySelection::new(
+            client.option_declaration("Personality"),
+            Some("Not declared"),
+        );
+        assert_eq!(selection.committed(), Some("Balanced"));
+        assert!(selection.select("Dynamic"));
+        selection.cancel();
+        assert_eq!(selection.committed(), Some("Balanced"));
+
+        client
+            .start_game(1700, false, selection.committed())
+            .expect("default choice remains supported");
+
+        let sent = commands.lock().unwrap();
+        assert!(
+            !sent
+                .iter()
+                .any(|line| line == "setoption name Personality value Not declared"),
+            "invalid config values are not sent"
+        );
+        assert!(
+            !sent
+                .iter()
+                .any(|line| line == "setoption name Personality value Dynamic"),
+            "cancelled draft choices are not sent"
+        );
+        let personality = sent
+            .iter()
+            .position(|line| line == "setoption name Personality value Balanced")
+            .expect("declared default is the session's active choice");
+        let new_game = sent
+            .iter()
+            .position(|line| line == "ucinewgame")
+            .expect("new game starts");
+        assert!(personality < new_game);
+    }
+
+    #[test]
+    fn personality_commands_are_omitted_when_option_is_unsupported_or_not_a_combo() {
+        for declaration in [
+            None,
+            Some(OptionDecl {
+                name: "Personality".to_owned(),
+                option_type: OptionType::String,
+                default: Some("Balanced".to_owned()),
+                min: None,
+                max: None,
+                vars: vec!["Balanced".to_owned()],
+            }),
+            Some(OptionDecl {
+                name: "Personality".to_owned(),
+                option_type: OptionType::Combo,
+                default: Some("Balanced".to_owned()),
+                min: None,
+                max: None,
+                vars: vec!["Dynamic".to_owned()],
+            }),
+        ] {
+            let MockClient {
+                mut client,
+                sender,
+                commands,
+                ..
+            } = mock_client_with_options(&[EngineOption {
+                name: "Personality".to_owned(),
+                value: "Balanced".to_owned(),
+            }]);
+            complete_handshake_with_options(
+                &mut client,
+                &sender,
+                declaration.as_slice(),
+            );
+            client
+                .start_game(1700, false, Some("Balanced"))
+                .expect("Personality does not affect strength requirements");
+
+            let sent = commands.lock().unwrap();
+            assert!(
+                !sent.iter().any(|line| line.starts_with("setoption name Personality ")),
+                "unsupported or invalid Personality is never sent"
+            );
+        }
+    }
+
+    #[test]
     fn search_delivers_scores_and_bestmove_without_blocking() {
         let MockClient {
             mut client,
@@ -553,7 +761,7 @@ mod tests {
             ..
         } = mock_client();
         complete_handshake(&mut client, &sender);
-        client.start_game(1700, false).unwrap();
+        client.start_game(1700, false, None).unwrap();
         sender.send(EngineEvent::ReadyOk).unwrap();
         client.poll();
 
@@ -619,7 +827,7 @@ mod tests {
                 &sender,
                 Some(super::super::OptionType::Check),
             );
-            client.start_game(1700, false).unwrap();
+            client.start_game(1700, false, None).unwrap();
             sender.send(EngineEvent::ReadyOk).unwrap();
             client.poll();
 
@@ -665,7 +873,7 @@ mod tests {
                 ..
             } = mock_client();
             complete_handshake_with_own_book(&mut client, &sender, own_book_type);
-            client.start_game(1700, false).unwrap();
+            client.start_game(1700, false, None).unwrap();
             sender.send(EngineEvent::ReadyOk).unwrap();
             client.poll();
 
@@ -700,7 +908,7 @@ mod tests {
             ..
         } = mock_client();
         complete_handshake(&mut client, &sender);
-        client.start_game(1700, false).unwrap();
+        client.start_game(1700, false, None).unwrap();
         sender.send(EngineEvent::ReadyOk).unwrap();
         client.poll();
         client
@@ -800,7 +1008,7 @@ mod tests {
 
         assert!(
             client
-                .start_game(1600, false)
+                .start_game(1600, false, None)
                 .unwrap_err()
                 .contains("does not support strength limiting")
         );

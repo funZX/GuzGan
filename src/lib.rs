@@ -36,8 +36,12 @@ mod clock;
 mod game;
 
 #[cfg(target_arch = "wasm32")]
-#[path = "pieces.rs"]
-mod pieces;
+#[path = "design.rs"]
+mod design;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "rodent.rs"]
+mod rodent;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "style.rs"]

@@ -11,8 +11,9 @@ use crate::clock::{Clock, SpeedGroup, TimeControl};
 use crate::game::{
     DrawReason, GameOutcome, GameState, PremoveIntent, WinReason, chess960_from_scharnagl,
 };
-use crate::pieces;
+use crate::design;
 use crate::rating::{RatingCategory, Score};
+use crate::rodent::PersonalitySelection;
 
 /// Rating range offered when the engine declares no usable `UCI_Elo`
 /// (the documented default UCI Elo range).
@@ -300,14 +301,14 @@ pub fn outcome_headline(outcome: GameOutcome, player_color: Color) -> String {
 /// The registry SVG of one result symbol.
 pub fn result_symbol(kind: ResultKind) -> Image<'static> {
     match kind {
-        ResultKind::TimeoutWin => pieces::result_timeout_win(),
-        ResultKind::TimeoutLoss => pieces::result_timeout(),
-        ResultKind::Stalemate => pieces::result_stalemate(),
-        ResultKind::Agreement => pieces::result_agreement(),
-        ResultKind::OtherDraw => pieces::result_other_draw(),
-        ResultKind::MateWin => pieces::result_mate(),
-        ResultKind::MateLoss => pieces::result_mate_loss(),
-        ResultKind::ResignationLoss => pieces::result_resignation(),
+        ResultKind::TimeoutWin => design::result_timeout_win(),
+        ResultKind::TimeoutLoss => design::result_timeout(),
+        ResultKind::Stalemate => design::result_stalemate(),
+        ResultKind::Agreement => design::result_agreement(),
+        ResultKind::OtherDraw => design::result_other_draw(),
+        ResultKind::MateWin => design::result_mate(),
+        ResultKind::MateLoss => design::result_mate_loss(),
+        ResultKind::ResignationLoss => design::result_resignation(),
     }
 }
 
@@ -320,6 +321,7 @@ pub fn result_symbol(kind: ResultKind) -> Image<'static> {
 pub enum ToolbarAction {
     NewGame,
     NewGameChess960,
+    Personality,
     Flip,
     TakeBack,
     Resign,
@@ -334,6 +336,7 @@ impl ToolbarAction {
         match self {
             ToolbarAction::NewGame => "New Game",
             ToolbarAction::NewGameChess960 => "New Chess960 Game",
+            ToolbarAction::Personality => "Rodent Personality",
             ToolbarAction::Flip => "Flip Board",
             ToolbarAction::TakeBack => "Take back",
             ToolbarAction::Resign => "Resign",
@@ -342,6 +345,19 @@ impl ToolbarAction {
             ToolbarAction::Next => "Next position",
         }
     }
+}
+
+/// Whether the session's committed profile tile can be offered as a picker.
+/// A selection with supported choices but no committed value has no truthful
+/// icon to display, so the picker stays hidden until one is available.
+pub fn personality_picker_visible<S>(
+    screen: &Screen<S>,
+    selection: Option<&PersonalitySelection>,
+) -> bool {
+    matches!(screen, Screen::Start | Screen::Review(_))
+        && selection.is_some_and(|selection| {
+            !selection.supported().is_empty() && selection.committed().is_some()
+        })
 }
 
 /// The actions the toolbar offers on a screen, in display order.
@@ -412,6 +428,7 @@ pub enum Screen<S> {
 pub enum Overlay {
     None,
     Setup,
+    Personality,
     Result(ResultPopup),
 }
 
@@ -597,6 +614,12 @@ impl<S: PlayableSession> Flow<S> {
         }
     }
 
+    pub fn dismiss_personality(&mut self) {
+        if matches!(self.overlay, Overlay::Personality) {
+            self.overlay = Overlay::None;
+        }
+    }
+
     pub fn playing_session_mut(&mut self) -> Option<&mut S> {
         match &mut self.screen {
             Screen::Playing(session) => Some(session),
@@ -609,6 +632,11 @@ impl<S: PlayableSession> Flow<S> {
         match action {
             ToolbarAction::NewGame => self.select_standard_start(),
             ToolbarAction::NewGameChess960 => self.select_chess960_start(),
+            ToolbarAction::Personality => {
+                if matches!(self.screen, Screen::Start | Screen::Review(_)) {
+                    self.overlay = Overlay::Personality;
+                }
+            }
             ToolbarAction::Flip => {
                 if let Some(session) = self.playing_session_mut() {
                     session.flip();

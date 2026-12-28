@@ -55,7 +55,7 @@ use eframe::egui::{
 use shakmaty::{Chess, Color, File, Move, Position, Rank, Role, Square};
 
 use crate::game::{GameState, PremoveIntent};
-use crate::{pieces, style};
+use crate::{design, style};
 
 /// Upper bound for one board square in px. The target range is ~72-96 px;
 /// the board shrinks below that only when the window is smaller than the
@@ -329,7 +329,7 @@ pub fn show_position_with_max_square(
 
     paint_board_background(ui, board, orientation);
     if let Some(king) = checked_king(position) {
-        pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
+        design::highlight_check().paint_at(ui, square_rect(king, board, orientation));
     }
     paint_last_move_arrow(ui, board, last_move, orientation);
     paint_pieces_at(ui, board, position, orientation, None);
@@ -725,7 +725,7 @@ fn paint_board(
         let drag_square = Rect::from_center_size(pos, Vec2::splat(side));
         let piece_image = piece_rect(drag_square, piece.role);
         let pixels_per_point = ui.ctx().pixels_per_point();
-        pieces::piece(piece.color, piece.role)
+        design::piece(piece.color, piece.role)
             .paint_at(ui, snap_piece_rect_to_pixels(piece_image, pixels_per_point));
     }
 
@@ -822,11 +822,11 @@ fn player_piece_color_at(game: &GameState, square: Square, player_color: Color) 
 /// allocated board rect and never sees it).
 fn paint_board_background(ui: &Ui, board: Rect, orientation: Orientation) {
     let background = match orientation {
-        Orientation::White => pieces::board(),
+        Orientation::White => design::board(),
         // 180 degrees about the image center (origin in normalized UV
         // space): a square rotated onto itself, both axes flipped.
         Orientation::Black => {
-            pieces::board().rotate(std::f32::consts::PI, Vec2::splat(0.5))
+            design::board().rotate(std::f32::consts::PI, Vec2::splat(0.5))
         }
     };
     background.paint_at(ui, board);
@@ -857,7 +857,7 @@ fn paint_highlights(
     can_queue_premove: bool,
 ) {
     if let Some(king) = checked_king(game.position()) {
-        pieces::highlight_check().paint_at(ui, square_rect(king, board, orientation));
+        design::highlight_check().paint_at(ui, square_rect(king, board, orientation));
     }
 
     let Some(from) = selected_square(state) else {
@@ -872,9 +872,9 @@ fn paint_highlights(
     for target in legal_targets(game, from) {
         let rect = square_rect(target.square, board, orientation);
         if target.capture {
-            pieces::highlight_capture().paint_at(ui, rect);
+            design::highlight_capture().paint_at(ui, rect);
         } else {
-            pieces::highlight_dot().paint_at(ui, rect);
+            design::highlight_dot().paint_at(ui, rect);
         }
     }
 }
@@ -898,7 +898,7 @@ fn paint_pieces_at(
         if let Some(piece) = position.board().piece_at(square) {
             let rect = square_rect(square, board, orientation);
             let image_rect = piece_rect(rect, piece.role);
-            pieces::piece(piece.color, piece.role)
+            design::piece(piece.color, piece.role)
                 .paint_at(ui, snap_piece_rect_to_pixels(image_rect, pixels_per_point));
         }
     }
@@ -919,7 +919,7 @@ fn piece_rect(square: Rect, role: Role) -> Rect {
     let center = square.center()
         + Vec2::new(
             0.0,
-            (0.5 - pieces::ink_center_y(role)) * size.y + optical_y * square.height(),
+            (0.5 - design::ink_center_y(role)) * size.y + optical_y * square.height(),
         );
     Rect::from_center_size(center, size)
 }
@@ -958,7 +958,7 @@ fn paint_last_move_arrow(
     let to_center = square_rect(to, board, orientation).center();
     let side = board.width() / 8.0;
     let (rect, angle) = arrow_placement(from_center, to_center, side);
-    pieces::highlight_lastmove()
+    design::highlight_lastmove()
         .rotate(angle, Vec2::splat(0.5))
         .paint_at(ui, rect);
 }
@@ -986,9 +986,9 @@ fn paint_premove_highlights(
         return;
     };
     let [from, to] = premove_highlight_rects(intent, board, orientation);
-    let overlay = Color32::from_rgba_unmultiplied(40, 145, 255, 75);
-    ui.painter().rect_filled(from, 0.0, overlay);
-    ui.painter().rect_filled(to, 0.0, overlay);
+    ui.painter()
+        .rect_filled(from, 0.0, style::PREMOVE_HIGHLIGHT);
+    ui.painter().rect_filled(to, 0.0, style::PREMOVE_HIGHLIGHT);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1009,8 +1009,8 @@ fn promotion_picker(ui: &mut Ui, player_color: Color) -> Option<PromotionPickerA
             popup.set_width(choices_width);
             popup.horizontal(|row| {
                 row.add_space(((row.available_width() - choices_width).max(0.0)) * 0.5);
-                for role in pieces::PROMO_ROLES {
-                    let badge = pieces::promo(player_color, role)
+                for role in design::PROMO_ROLES {
+                    let badge = design::promo(player_color, role)
                         .fit_to_exact_size(Vec2::splat(PROMO_BADGE_PX))
                         .sense(Sense::click())
                         .alt_text(role_name(role));
@@ -1075,7 +1075,7 @@ mod tests {
 
         for role in Role::ALL {
             let image = piece_rect(square, role);
-            let ink_center = image.min.y + pieces::ink_center_y(role) * image.height();
+            let ink_center = image.min.y + design::ink_center_y(role) * image.height();
             let optical_y = match role {
                 Role::King => -0.05,
                 Role::Queen | Role::Rook => 0.02,

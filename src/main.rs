@@ -33,9 +33,11 @@ mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 mod game;
 #[cfg(not(target_arch = "wasm32"))]
-mod pieces;
+mod design;
 #[cfg(not(target_arch = "wasm32"))]
 mod pgn;
+#[cfg(not(target_arch = "wasm32"))]
+mod rodent;
 #[cfg(not(target_arch = "wasm32"))]
 mod polyglot;
 #[cfg(not(target_arch = "wasm32"))]
