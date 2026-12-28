@@ -225,29 +225,37 @@ pub fn personality_tooltip(profile: &PersonalityProfile) -> String {
 /// The personality picker: all supported profiles in a 4×4 grid. Tile
 /// clicks stage a draft; the caller commits or discards it from the popup
 /// result so both app shells share identical state semantics.
-pub fn personality_popup_ui(ui: &mut Ui, selection: &mut PersonalitySelection) -> PopupClick {
-    show_personality_popup(ui.ctx(), selection)
+pub fn personality_popup_ui(
+    ui: &mut Ui,
+    selection: &mut PersonalitySelection,
+    viewport_size: Vec2,
+) -> PopupClick {
+    show_personality_popup(ui.ctx(), selection, viewport_size)
 }
 
-fn show_personality_popup(ctx: &egui::Context, selection: &mut PersonalitySelection) -> PopupClick {
+fn show_personality_popup(
+    ctx: &egui::Context,
+    selection: &mut PersonalitySelection,
+    viewport_size: Vec2,
+) -> PopupClick {
     let mut result = PopupClick::None;
     egui::Modal::new(egui::Id::unique("guzgan-personality"))
         .frame(style::popup_frame())
         .show(ctx, |ui| {
-            result = personality_popup_content_ui(ui, selection);
+            result = personality_popup_content_ui(ui, selection, viewport_size);
         });
     result
 }
 
-fn personality_popup_content_ui(ui: &mut Ui, selection: &mut PersonalitySelection) -> PopupClick {
+fn personality_popup_content_ui(
+    ui: &mut Ui,
+    selection: &mut PersonalitySelection,
+    viewport_size: Vec2,
+) -> PopupClick {
     let mut click = PopupClick::None;
-    let tile_size = personality_tile_size(ui.ctx());
+    let tile_size = personality_tile_size(viewport_size);
     let grid_width = personality_grid_width(tile_size);
-    let viewport_height = ui
-        .ctx()
-        .input(|input| input.viewport().inner_rect.map(|rect| rect.height()))
-        .unwrap_or_else(|| ui.available_height());
-    let grid_max_height = personality_grid_max_height(viewport_height, grid_width);
+    let grid_max_height = personality_grid_max_height(viewport_size.y, grid_width);
     ui.set_width(grid_width);
     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -292,10 +300,7 @@ fn personality_grid_max_height(viewport_height: f32, grid_width: f32) -> f32 {
         .max(0.0)
 }
 
-fn personality_tile_size(ctx: &egui::Context) -> f32 {
-    let viewport_size = ctx
-        .input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
-        .unwrap_or(Vec2::splat(PERSONALITY_TILE_PX));
+fn personality_tile_size(viewport_size: Vec2) -> f32 {
     let popup_width_reserve = 2.0
         * (style::POPUP_MARGIN as f32
             + style::WINDOW_BORDER_PX
@@ -793,7 +798,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                click = show_personality_popup(ui.ctx(), selection);
+                click = show_personality_popup(ui.ctx(), selection, size);
             },
         );
         (output, click)
@@ -970,9 +975,10 @@ mod tests {
         style::apply(&ctx);
         egui_extras::install_image_loaders(&ctx);
         let mut selection = selection(Some("Amanda"));
-        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+        let size = Vec2::new(800.0, 600.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
-        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         let selected_fills = rendered_fills_at(&output, tiles[0].shrink(1.0));
         let unselected_fills = rendered_fills_at(&output, tiles[1].shrink(1.0));
         let redundant_base_frames = tiles
@@ -1002,9 +1008,10 @@ mod tests {
         style::apply(&ctx);
         egui_extras::install_image_loaders(&ctx);
         let mut selection = selection(Some("Amanda"));
-        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(2560.0, 1600.0));
+        let size = Vec2::new(2560.0, 1600.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
-        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         let frame = popup_frame_rect(&output);
         let cancel_center = text_center(&output, "Cancel");
         let ok_center = text_center(&output, "OK");
@@ -1056,9 +1063,10 @@ mod tests {
             vars,
         };
         let mut selection = PersonalitySelection::new(Some(&declaration), None);
-        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+        let size = Vec2::new(800.0, 600.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
-        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         let frame = popup_frame_rect(&output);
         output.textures_delta.clear();
 
@@ -1115,7 +1123,7 @@ mod tests {
 
         let size = Vec2::new(800.0, 600.0);
         let mut output = settled_popup_frame(&ctx, &mut selection, size);
-        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         output.textures_delta.clear();
         assert_eq!(tiles.len(), 16);
         assert_eq!(selection.committed(), Some("Amanda"));
@@ -1146,8 +1154,8 @@ mod tests {
         assert_eq!(selection.draft(), Some("Amanda"));
 
         let mut output = settled_popup_frame(&ctx, &mut selection, size);
-        let balanced_center =
-            rendered_personality_tiles(&output, personality_tile_size(&ctx))[9].center();
+        let balanced_center = rendered_personality_tiles(&output, personality_tile_size(size))[9]
+            .center();
         output.textures_delta.clear();
         let _ = click_popup_position(
             &ctx,
@@ -1174,7 +1182,7 @@ mod tests {
             egui_extras::install_image_loaders(&ctx);
             let mut selection = selection(Some("Dynamic"));
             let mut output = settled_popup_frame(&ctx, &mut selection, size);
-            let tile_size = personality_tile_size(&ctx);
+            let tile_size = personality_tile_size(size);
             let grid_width = personality_grid_width(tile_size);
             let tiles = rendered_personality_tiles(&output, tile_size);
 
@@ -1210,10 +1218,11 @@ mod tests {
         style::apply(&ctx);
         egui_extras::install_image_loaders(&ctx);
         let mut selection = selection(Some("Dynamic"));
-        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(1400.0, 1100.0));
+        let size = Vec2::new(1400.0, 1100.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
         // Act: collect the rendered tile bounds at the configured maximum.
-        let tile_size = personality_tile_size(&ctx);
+        let tile_size = personality_tile_size(size);
         let tiles = rendered_personality_tiles(&output, tile_size);
         output.textures_delta.clear();
 
@@ -1223,6 +1232,22 @@ mod tests {
         assert_eq!(PERSONALITY_TILE_PX, PERSONALITY_TILE_REFERENCE_PX * 0.75);
         assert_eq!(tile_size, 108.0);
         assert_eq!(tiles.len(), 16);
+    }
+
+    #[test]
+    fn picker_uses_root_canvas_size_for_the_actual_browser_viewport() {
+        let viewport_size = Vec2::new(1059.0, 898.0);
+        let tile_size = personality_tile_size(viewport_size);
+        let grid_width = personality_grid_width(tile_size);
+
+        assert_eq!(viewport_size, Vec2::new(1059.0, 898.0));
+        assert_eq!(tile_size, PERSONALITY_TILE_PX);
+        assert!(personality_actions_fit_horizontally(grid_width));
+        assert!(
+            personality_grid_content_height(tile_size)
+                <= personality_grid_max_height(viewport_size.y, grid_width),
+            "the reported laptop viewport should fit the full grid without scrolling"
+        );
     }
 
     #[test]
@@ -1247,7 +1272,7 @@ mod tests {
         let size = Vec2::new(220.0, 600.0);
         let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
-        let tile_size = personality_tile_size(&ctx);
+        let tile_size = personality_tile_size(size);
         let grid_width = personality_grid_width(tile_size);
         let tiles = rendered_personality_tiles(&output, tile_size);
         let frame = popup_frame_rect(&output);
@@ -1302,11 +1327,11 @@ mod tests {
         let mut output = settled_popup_frame(&ctx, &mut selection, size);
 
         assert_eq!(
-            personality_tile_size(&ctx),
+            personality_tile_size(size),
             PERSONALITY_TILE_PX,
             "short viewports preserve desktop tile size and scroll the grid instead"
         );
-        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         let frame = popup_frame_rect(&output);
         let cancel_center = text_center(&output, "Cancel");
         let first_tile_center = tiles[0].center();
@@ -1335,7 +1360,7 @@ mod tests {
         );
         output.textures_delta.clear();
         let mut output = settled_popup_frame(&ctx, &mut selection, size);
-        let scrolled_tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let scrolled_tiles = rendered_personality_tiles(&output, personality_tile_size(size));
         let scrolled_first_tile_top = scrolled_tiles[0].top();
         let scrolled_cancel_center = text_center(&output, "Cancel");
         let scrolled_ok_center = text_center(&output, "OK");
@@ -1376,10 +1401,10 @@ mod tests {
             "grid content exceeds its viewport and must scroll"
         );
         assert!(
-            personality_grid_content_height(personality_tile_size(&ctx))
+            personality_grid_content_height(personality_tile_size(size))
                 > personality_grid_max_height(
                     size.y,
-                    personality_grid_width(personality_tile_size(&ctx)),
+                    personality_grid_width(personality_tile_size(size)),
                 ),
             "short viewports require scrolling the personality grid"
         );

@@ -494,7 +494,7 @@ impl eframe::App for WebApp {
                 if let Some(selection) = self.personality_selection.as_mut()
                     && !selection.supported().is_empty()
                 {
-                    popup = personality_popup_ui(ui, selection);
+                    popup = personality_popup_ui(ui, selection, viewport_size);
                 } else {
                     self.flow.dismiss_personality();
                 }
