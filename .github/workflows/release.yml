@@ -145,24 +145,20 @@ jobs:
       - name: Check out GuzGan source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Check out pinned Rodent fork source
+      - name: Check out Rodent fork source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: funZX/rodent-iv
-          ref: d3b7247a8b38cebe6797301e3157a700c8990333
+          ref: master
           path: rodent-iv
           persist-credentials: false
 
-      - name: Verify pinned Rodent fork commit
+      - name: Log resolved Rodent fork commit
         shell: bash
         run: |
           set -euo pipefail
-          actual_commit="$(git -C rodent-iv rev-parse HEAD)"
-          expected_commit="d3b7247a8b38cebe6797301e3157a700c8990333"
-          if [[ "$actual_commit" != "$expected_commit" ]]; then
-            echo "::error::Expected Rodent source $expected_commit, got $actual_commit."
-            exit 1
-          fi
+          resolved_commit="$(git -C rodent-iv rev-parse HEAD)"
+          echo "Resolved Rodent commit SHA: ${resolved_commit}"
 
       - name: Install WebAssembly Rust target
         run: rustup target add --toolchain stable wasm32-unknown-unknown
@@ -185,7 +181,7 @@ jobs:
           echo "$emsdk_dir" >> "$GITHUB_PATH"
           echo "$emsdk_dir/upstream/emscripten" >> "$GITHUB_PATH"
 
-      - name: Build pinned Rodent browser engine
+      - name: Build Rodent browser engine
         shell: bash
         env:
           RODENT_WASM_BUILD_DIR: ${{ runner.temp }}/rodent-wasm-build

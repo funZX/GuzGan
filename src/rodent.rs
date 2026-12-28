@@ -253,12 +253,87 @@ mod tests {
 
     #[test]
     fn supported_profiles_intersect_declared_personality_combo_vars() {
-        let declaration = personality_decl(&["Swapper", "Unknown", "Balanced", "Amanda"], Some("Balanced"));
+        // Arrange: pin the engine's current UCI `Personality` inventory from
+        // its combo declaration (the names advertised by Rodent's wasm UCI).
+        const ENGINE_PERSONALITIES: &[&str] = &[
+            "Amanda",
+            "Ampere",
+            "Balanced",
+            "Cloe",
+            "Deborah",
+            "Defender",
+            "Dynamic",
+            "Grumpy",
+            "Partisan",
+            "Pawnsacker",
+            "Pedrita",
+            "Preston",
+            "Simple",
+            "Spitfire",
+            "Strangler",
+            "Swapper",
+        ];
+        let declaration = personality_decl(ENGINE_PERSONALITIES, Some("Balanced"));
+
+        // Act: build the list selectable by the picker.
         let supported = supported_profiles(Some(&declaration));
 
+        // Assert: every declared engine alias maps to exactly one registered
+        // profile, in the UI's authored sheet order.
         assert_eq!(
-            supported.iter().map(|profile| profile.name).collect::<Vec<_>>(),
-            ["Amanda", "Balanced", "Swapper"]
+            supported
+                .iter()
+                .map(|profile| profile.name)
+                .collect::<Vec<_>>(),
+            [
+                "Amanda",
+                "Ampere",
+                "Cloe",
+                "Deborah",
+                "Defender",
+                "Dynamic",
+                "Grumpy",
+                "Partisan",
+                "Pawnsacker",
+                "Balanced",
+                "Pedrita",
+                "Preston",
+                "Simple",
+                "Spitfire",
+                "Strangler",
+                "Swapper",
+            ]
+        );
+
+        // Negative case: unknown engine values are ignored and an omitted
+        // supported alias cannot accidentally remain selectable.
+        let incomplete = personality_decl(
+            &[
+                "Unknown",
+                "Balanced",
+                "Amanda",
+                "Ampere",
+                "Cloe",
+                "Deborah",
+                "Defender",
+                "Dynamic",
+                "Grumpy",
+                "Partisan",
+                "Pawnsacker",
+                "Pedrita",
+                "Preston",
+                "Simple",
+                "Spitfire",
+                "Strangler",
+            ],
+            Some("Balanced"),
+        );
+        let incomplete_supported = supported_profiles(Some(&incomplete));
+        assert_eq!(incomplete_supported.len(), 15);
+        assert!(
+            incomplete_supported
+                .iter()
+                .all(|profile| profile.name != "Swapper")
         );
         assert!(supported_profiles(None).is_empty());
 

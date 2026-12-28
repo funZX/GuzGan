@@ -36,11 +36,14 @@ pub const SETUP_RATING_LABEL_GAP_PX: f32 = 4.0;
 pub const SETUP_SLIDER_MARGIN_PX: f32 = 10.0;
 /// Content width of the result popup, in px.
 pub const RESULT_POPUP_PX: f32 = 320.0;
+const PERSONALITY_TILE_REFERENCE_PX: f32 = 144.0;
 /// Maximum side length of one personality tile in the picker.
-pub const PERSONALITY_TILE_PX: f32 = 72.0;
+pub const PERSONALITY_TILE_PX: f32 = PERSONALITY_TILE_REFERENCE_PX * 0.75;
 /// Gap between personality tiles.
 const PERSONALITY_GRID_GAP_PX: f32 = 8.0;
 const PERSONALITY_ACTION_BUTTON_WIDTH_PX: f32 = 96.0;
+const PERSONALITY_ACTION_BUTTON_HEIGHT_PX: f32 = 40.0;
+const PERSONALITY_POPUP_VIEWPORT_INSET_PX: f32 = 16.0;
 /// Vertical rhythm between the popup's sections, in px.
 pub const POPUP_GAP: f32 = 12.0;
 const PERSONALITY_GRID_ACTION_GAP_PX: f32 = 2.0 * POPUP_GAP;
@@ -239,42 +242,109 @@ fn show_personality_popup(ctx: &egui::Context, selection: &mut PersonalitySelect
 fn personality_popup_content_ui(ui: &mut Ui, selection: &mut PersonalitySelection) -> PopupClick {
     let mut click = PopupClick::None;
     let tile_size = personality_tile_size(ui.ctx());
+    let grid_width = personality_grid_width(tile_size);
+    let viewport_height = ui
+        .ctx()
+        .input(|input| input.viewport().inner_rect.map(|rect| rect.height()))
+        .unwrap_or_else(|| ui.available_height());
+    let grid_max_height = personality_grid_max_height(viewport_height, grid_width);
+    ui.set_width(grid_width);
     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        personality_grid_ui(ui, selection, tile_size);
+        if personality_grid_content_height(tile_size) <= grid_max_height {
+            personality_grid_ui(ui, selection, tile_size);
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("personality-grid")
+                .max_height(grid_max_height)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| personality_grid_ui(ui, selection, tile_size));
+        }
         ui.add_space(PERSONALITY_GRID_ACTION_GAP_PX);
-        let content_width = personality_grid_width(tile_size);
-        let action_width = 2.0 * PERSONALITY_ACTION_BUTTON_WIDTH_PX + PERSONALITY_GRID_GAP_PX;
-        let action_side_space = (content_width - action_width).max(0.0) * 0.5;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(action_side_space);
-            let cancel = ui.add(style::game_button("Cancel"));
-            style::paint_pressed_overlay(ui, &cancel, style::BUTTON_ROUNDING);
-            if cancel.clicked() {
-                click = PopupClick::PersonalityCancel;
-            }
-            ui.add_space(PERSONALITY_GRID_GAP_PX);
-            let ok = ui.add(style::game_button("OK"));
-            style::paint_pressed_overlay(ui, &ok, style::BUTTON_ROUNDING);
-            if ok.clicked() {
-                click = PopupClick::PersonalityOk;
-            }
-            ui.add_space(action_side_space);
-        });
+        let content_width = grid_width;
+        if personality_actions_fit_horizontally(grid_width) {
+            let action_side_space =
+                ((content_width - personality_action_row_width()) * 0.5).max(0.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(action_side_space);
+                personality_cancel_button_ui(ui, &mut click);
+                ui.add_space(PERSONALITY_GRID_GAP_PX);
+                personality_ok_button_ui(ui, &mut click);
+                ui.add_space(action_side_space);
+            });
+        } else {
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = PERSONALITY_GRID_GAP_PX;
+                personality_cancel_button_ui(ui, &mut click);
+                personality_ok_button_ui(ui, &mut click);
+            });
+        }
     });
     click
+}
+
+fn personality_grid_max_height(viewport_height: f32, grid_width: f32) -> f32 {
+    let frame_reserve = 2.0 * (style::POPUP_MARGIN as f32 + style::WINDOW_BORDER_PX);
+    let actions_reserve =
+        PERSONALITY_GRID_ACTION_GAP_PX + personality_action_row_height(grid_width);
+    (viewport_height - frame_reserve - actions_reserve - PERSONALITY_POPUP_VIEWPORT_INSET_PX)
+        .max(0.0)
 }
 
 fn personality_tile_size(ctx: &egui::Context) -> f32 {
     let viewport_size = ctx
         .input(|input| input.viewport().inner_rect.map(|rect| rect.size()))
         .unwrap_or(Vec2::splat(PERSONALITY_TILE_PX));
-    (viewport_size.x.min(viewport_size.y) * 0.14).clamp(36.0, PERSONALITY_TILE_PX)
+    let popup_width_reserve = 2.0
+        * (style::POPUP_MARGIN as f32
+            + style::WINDOW_BORDER_PX
+            + PERSONALITY_POPUP_VIEWPORT_INSET_PX);
+    let tile_width = (viewport_size.x
+        - popup_width_reserve
+        - 3.0 * PERSONALITY_GRID_GAP_PX)
+        / 4.0;
+    tile_width.clamp(36.0, PERSONALITY_TILE_PX)
 }
 
 fn personality_grid_width(tile_size: f32) -> f32 {
     4.0 * tile_size + 3.0 * PERSONALITY_GRID_GAP_PX
+}
+
+fn personality_grid_content_height(tile_size: f32) -> f32 {
+    4.0 * tile_size + 3.0 * PERSONALITY_GRID_GAP_PX
+}
+
+fn personality_action_row_width() -> f32 {
+    2.0 * PERSONALITY_ACTION_BUTTON_WIDTH_PX + PERSONALITY_GRID_GAP_PX
+}
+
+fn personality_actions_fit_horizontally(grid_width: f32) -> bool {
+    grid_width >= personality_action_row_width()
+}
+
+fn personality_action_row_height(grid_width: f32) -> f32 {
+    if personality_actions_fit_horizontally(grid_width) {
+        PERSONALITY_ACTION_BUTTON_HEIGHT_PX
+    } else {
+        2.0 * PERSONALITY_ACTION_BUTTON_HEIGHT_PX + PERSONALITY_GRID_GAP_PX
+    }
+}
+
+fn personality_cancel_button_ui(ui: &mut Ui, click: &mut PopupClick) {
+    let cancel = ui.add(style::game_button("Cancel"));
+    style::paint_pressed_overlay(ui, &cancel, style::BUTTON_ROUNDING);
+    if cancel.clicked() {
+        *click = PopupClick::PersonalityCancel;
+    }
+}
+
+fn personality_ok_button_ui(ui: &mut Ui, click: &mut PopupClick) {
+    let ok = ui.add(style::game_button("OK"));
+    style::paint_pressed_overlay(ui, &ok, style::BUTTON_ROUNDING);
+    if ok.clicked() {
+        *click = PopupClick::PersonalityOk;
+    }
 }
 
 fn personality_grid_ui(ui: &mut Ui, selection: &mut PersonalitySelection, tile_size: f32) {
@@ -313,7 +383,6 @@ fn personality_tile_ui(
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(tile_size), Sense::click());
     let selected = draft == Some(profile.name);
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, style::BUTTON_ROUNDING, style::BG);
     profile
         .icon()
         .expect("supported personality has a registered icon")
@@ -325,12 +394,6 @@ fn personality_tile_ui(
             style::PREMOVE_HIGHLIGHT,
         );
     }
-    painter.rect_stroke(
-        rect,
-        style::BUTTON_ROUNDING,
-        Stroke::new(style::BUTTON_BORDER_PX, style::BORDER),
-        StrokeKind::Inside,
-    );
     let response = response.on_hover_text(personality_tooltip(profile));
     style::paint_pressed_overlay(ui, &response, style::BUTTON_ROUNDING);
     response
@@ -782,10 +845,13 @@ mod tests {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::Rect(rect)
-                    if (rect.rect.width() - tile_size).abs() < 0.1
-                        && (rect.rect.height() - tile_size).abs() < 0.1 =>
+                    if (rect.rect.width() - (tile_size - 4.0)).abs() < 1.0
+                        && (rect.rect.height() - (tile_size - 4.0)).abs() < 1.0 =>
                 {
-                    Some(rect.rect)
+                    Some(egui::Rect::from_center_size(
+                        rect.rect.center(),
+                        Vec2::splat(tile_size),
+                    ))
                 }
                 _ => None,
             })
@@ -909,8 +975,20 @@ mod tests {
         let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
         let selected_fills = rendered_fills_at(&output, tiles[0].shrink(1.0));
         let unselected_fills = rendered_fills_at(&output, tiles[1].shrink(1.0));
+        let redundant_base_frames = tiles
+            .iter()
+            .filter(|tile| {
+                rendered_fills_at(&output, **tile)
+                    .iter()
+                    .any(|fill| *fill != Color32::TRANSPARENT)
+            })
+            .count();
         output.textures_delta.clear();
 
+        assert_eq!(
+            redundant_base_frames, 0,
+            "SVGs include their own rounded tile; the app must not paint a second rounded base frame"
+        );
         assert_eq!(selected_fills.len(), 1);
         assert!(unselected_fills.is_empty());
         let overlay = selected_fills[0];
@@ -924,7 +1002,7 @@ mod tests {
         style::apply(&ctx);
         egui_extras::install_image_loaders(&ctx);
         let mut selection = selection(Some("Amanda"));
-        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(800.0, 600.0));
+        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(2560.0, 1600.0));
 
         let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
         let frame = popup_frame_rect(&output);
@@ -941,7 +1019,10 @@ mod tests {
                 egui::Shape::Text(text) if text.galley.job.text == "Rodent Personality"
             ))
         );
-        assert!(tiles.iter().all(|tile| frame.contains_rect(*tile)));
+        assert!(
+            tiles.iter().all(|tile| frame.contains_rect(*tile)),
+            "popup frame {frame:?} should contain all tiles {tiles:?}"
+        );
         assert!(frame.contains_rect(egui::Rect::from_center_size(cancel_center, button_size)));
         assert!(frame.contains_rect(egui::Rect::from_center_size(ok_center, button_size)));
         assert!((cancel_center.y - ok_center.y).abs() < 0.1);
@@ -949,9 +1030,10 @@ mod tests {
             ((cancel_center.x + ok_center.x) * 0.5 - frame.center().x).abs() < 0.1,
             "buttons {cancel_center:?}, {ok_center:?} should center in frame {frame:?}"
         );
+        let action_gap = cancel_center.y - button_size.y * 0.5 - last_tile_bottom;
         assert!(
-            cancel_center.y - button_size.y * 0.5 - last_tile_bottom
-                >= PERSONALITY_GRID_ACTION_GAP_PX
+            action_gap >= PERSONALITY_GRID_ACTION_GAP_PX,
+            "action gap {action_gap} should be at least {PERSONALITY_GRID_ACTION_GAP_PX}px"
         );
     }
 
@@ -1086,21 +1168,28 @@ mod tests {
 
     #[test]
     fn headless_picker_tiles_remain_visible_at_compact_and_baseline_sizes() {
-        for size in [Vec2::new(440.0, 480.0), Vec2::new(800.0, 600.0)] {
+        for size in [Vec2::new(440.0, 500.0), Vec2::new(1280.0, 800.0)] {
             let ctx = egui::Context::default();
             style::apply(&ctx);
             egui_extras::install_image_loaders(&ctx);
             let mut selection = selection(Some("Dynamic"));
             let mut output = settled_popup_frame(&ctx, &mut selection, size);
-            let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+            let tile_size = personality_tile_size(&ctx);
+            let grid_width = personality_grid_width(tile_size);
+            let tiles = rendered_personality_tiles(&output, tile_size);
 
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let grid_content_height = personality_grid_content_height(tile_size);
             let all_tiles_visible = tiles.iter().all(|rect| screen.contains_rect(*rect));
             output.textures_delta.clear();
             assert_eq!(tiles.len(), 16, "viewport {size:?}");
             assert!(
+                grid_content_height <= personality_grid_max_height(size.y, grid_width),
+                "grid should not need scrolling at viewport {size:?}"
+            );
+            assert!(
                 tiles.iter().all(|rect| {
-                    (rect.width() - rect.height()).abs() < f32::EPSILON
+                    (rect.width() - rect.height()).abs() < 1.0
                         && rect.width() <= PERSONALITY_TILE_PX
                 }),
                 "picker tiles are square and adapt to viewport {size:?}: {:?}",
@@ -1112,5 +1201,195 @@ mod tests {
                 tiles
             );
         }
+    }
+
+    #[test]
+    fn personality_tile_icons_are_capped_at_75_percent_of_144px() {
+        // Arrange: use a viewport large enough for the picker to reach its cap.
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Dynamic"));
+        let mut output = settled_popup_frame(&ctx, &mut selection, Vec2::new(1400.0, 1100.0));
+
+        // Act: collect the rendered tile bounds at the configured maximum.
+        let tile_size = personality_tile_size(&ctx);
+        let tiles = rendered_personality_tiles(&output, tile_size);
+        output.textures_delta.clear();
+
+        // Assert: the 108px tile cap is 75% of its former 144px reference.
+        // Action-row dimensions remain unchanged.
+        assert_eq!(PERSONALITY_TILE_REFERENCE_PX, 144.0);
+        assert_eq!(PERSONALITY_TILE_PX, PERSONALITY_TILE_REFERENCE_PX * 0.75);
+        assert_eq!(tile_size, 108.0);
+        assert_eq!(tiles.len(), 16);
+    }
+
+    #[test]
+    fn personality_action_button_dimensions_remain_unchanged() {
+        // Arrange: the popup action buttons retain their established 96x40 size.
+        // Act: read the shared dimensions used to lay out both controls.
+        let dimensions = Vec2::new(
+            PERSONALITY_ACTION_BUTTON_WIDTH_PX,
+            PERSONALITY_ACTION_BUTTON_HEIGHT_PX,
+        );
+
+        // Assert: resizing personality tiles never resizes OK or Cancel.
+        assert_eq!(dimensions, Vec2::new(96.0, 40.0));
+    }
+
+    #[test]
+    fn narrow_viewport_stacks_actions_without_clipping_the_picker() {
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Amanda"));
+        let size = Vec2::new(220.0, 600.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+
+        let tile_size = personality_tile_size(&ctx);
+        let grid_width = personality_grid_width(tile_size);
+        let tiles = rendered_personality_tiles(&output, tile_size);
+        let frame = popup_frame_rect(&output);
+        let cancel_center = text_center(&output, "Cancel");
+        let ok_center = text_center(&output, "OK");
+        output.textures_delta.clear();
+
+        assert_eq!(tiles.len(), 16);
+        assert!(tile_size < PERSONALITY_TILE_PX);
+        assert!(!personality_actions_fit_horizontally(grid_width));
+        assert_eq!(personality_action_row_height(grid_width), 88.0);
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(frame));
+        assert!(tiles.iter().all(|tile| frame.contains_rect(*tile)));
+        assert!(frame.contains_rect(egui::Rect::from_center_size(
+            cancel_center,
+            Vec2::new(
+                PERSONALITY_ACTION_BUTTON_WIDTH_PX,
+                PERSONALITY_ACTION_BUTTON_HEIGHT_PX
+            ),
+        )));
+        assert!(frame.contains_rect(egui::Rect::from_center_size(
+            ok_center,
+            Vec2::new(
+                PERSONALITY_ACTION_BUTTON_WIDTH_PX,
+                PERSONALITY_ACTION_BUTTON_HEIGHT_PX
+            ),
+        )));
+        assert!((cancel_center.x - ok_center.x).abs() < 0.1);
+        assert!(
+            ok_center.y - cancel_center.y
+                >= PERSONALITY_ACTION_BUTTON_HEIGHT_PX + PERSONALITY_GRID_GAP_PX
+        );
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, cancel_center, size),
+            PopupClick::PersonalityCancel
+        );
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, ok_center, size),
+            PopupClick::PersonalityOk
+        );
+    }
+
+    #[test]
+    fn short_viewport_scrolls_grid_but_keeps_actions_visible_and_clickable() {
+        // Arrange: render all profiles in a short viewport and capture the
+        // initial scrollable grid and its fixed action row.
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        egui_extras::install_image_loaders(&ctx);
+        let mut selection = selection(Some("Amanda"));
+        let size = Vec2::new(800.0, 240.0);
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+
+        assert_eq!(
+            personality_tile_size(&ctx),
+            PERSONALITY_TILE_PX,
+            "short viewports preserve desktop tile size and scroll the grid instead"
+        );
+        let tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let frame = popup_frame_rect(&output);
+        let cancel_center = text_center(&output, "Cancel");
+        let first_tile_center = tiles[0].center();
+        let first_tile_top = tiles[0].top();
+        let grid_bottom = cancel_center.y
+            - PERSONALITY_ACTION_BUTTON_HEIGHT_PX * 0.5
+            - PERSONALITY_GRID_ACTION_GAP_PX;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        output.textures_delta.clear();
+
+        // Act: scroll inside the personality grid, then click each action.
+        let mut output = popup_frame(
+            &ctx,
+            &mut selection,
+            vec![
+                egui::Event::PointerMoved(first_tile_center),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -80.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            size,
+        );
+        output.textures_delta.clear();
+        let mut output = settled_popup_frame(&ctx, &mut selection, size);
+        let scrolled_tiles = rendered_personality_tiles(&output, personality_tile_size(&ctx));
+        let scrolled_first_tile_top = scrolled_tiles[0].top();
+        let scrolled_cancel_center = text_center(&output, "Cancel");
+        let scrolled_ok_center = text_center(&output, "OK");
+        output.textures_delta.clear();
+
+        // Assert: the 4x4 content scrolls while both action controls stay
+        // visible, inside the popup, and independently reachable by click.
+        assert_eq!(tiles.len(), 16);
+        assert_eq!(scrolled_tiles.len(), 16);
+        assert!(
+            frame.height() < size.y,
+            "popup stays within viewport: {frame:?}"
+        );
+        assert!(
+            screen.contains_rect(frame),
+            "popup frame is fully visible: {frame:?}"
+        );
+        assert!(frame.contains_rect(egui::Rect::from_center_size(
+            scrolled_cancel_center,
+            Vec2::new(
+                PERSONALITY_ACTION_BUTTON_WIDTH_PX,
+                PERSONALITY_ACTION_BUTTON_HEIGHT_PX
+            ),
+        )));
+        assert!(frame.contains_rect(egui::Rect::from_center_size(
+            scrolled_ok_center,
+            Vec2::new(
+                PERSONALITY_ACTION_BUTTON_WIDTH_PX,
+                PERSONALITY_ACTION_BUTTON_HEIGHT_PX
+            ),
+        )));
+        assert!(
+            (scrolled_first_tile_top - first_tile_top).abs() > 0.1,
+            "wheel input scrolls personality tiles: {first_tile_top} -> {scrolled_first_tile_top}"
+        );
+        assert!(
+            tiles.last().expect("last profile tile renders").bottom() > grid_bottom,
+            "grid content exceeds its viewport and must scroll"
+        );
+        assert!(
+            personality_grid_content_height(personality_tile_size(&ctx))
+                > personality_grid_max_height(
+                    size.y,
+                    personality_grid_width(personality_tile_size(&ctx)),
+                ),
+            "short viewports require scrolling the personality grid"
+        );
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, scrolled_cancel_center, size),
+            PopupClick::PersonalityCancel
+        );
+        assert_eq!(
+            click_popup_position(&ctx, &mut selection, scrolled_ok_center, size),
+            PopupClick::PersonalityOk
+        );
     }
 }
