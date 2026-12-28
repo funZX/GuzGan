@@ -13,7 +13,7 @@
     </linearGradient>
 
     <!-- Individual Piece Card Frame (256x256 cell with padding) -->
-    <rect id="piece-card" x="14" y="14" width="228" height="228" rx="28" fill="#d8d2c5" stroke="#26201d" stroke-width="8"/>
+    <rect id="piece-card" x="14" y="14" width="228" height="228" rx="28" fill="#d8d2c5" stroke="#26201d" stroke-width="6"/>
 
     <!-- Base Plinths -->
     <rect id="plinth-std" x="68" y="182" width="120" height="22" rx="9" stroke-width="10"/>
