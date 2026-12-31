@@ -20,7 +20,7 @@ Choose **New Game** for a standard chess starting position or **Chess960** for a
 
 - **Time control**: Blitz 3+2 or 5+3, or Rapid 10+5 or 15+10. The first number is the starting minutes per side and the second is the Fischer increment in seconds per move.
 - **Color**: White or Black.
-- **Maximum Elo**: the target rating for the engine; it is selected here, not in the config file.
+- **Maximum Elo**: the target Lichess Glicko-2 human Elo strength for the engine; it is selected here, not in the config file. At game start it is converted to FIDE Elo and sent as the engine's `UCI_Elo` within the engine's declared bounds.
 
 When playing Black, the engine makes the opening move.
 

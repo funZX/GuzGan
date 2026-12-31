@@ -95,8 +95,9 @@ pub use crate::ui_flow::{
 };
 #[cfg(test)]
 pub use crate::ui_flow::{
-    ResultKind, ResultPresentation, action_available, clock_display, clock_order, outcome_headline,
-    result_presentation, result_symbol_kind, toolbar_offers,
+    ResultKind, ResultPresentation, action_available, clock_display, clock_order, fide_to_glicko,
+    glicko_slider_bounds, glicko_to_fide, outcome_headline, result_presentation,
+    result_symbol_kind, toolbar_offers,
 };
 pub use crate::ui_widgets::{
     PopupClick, flow_board_ui, personality_popup_ui, result_popup_ui, setup_popup_ui,
@@ -523,6 +524,9 @@ pub struct GameSession {
     /// Effective max engine rating actually sent via `UCI_Elo` (clamped
     /// into the declared bounds at start).
     pub max_elo: i64,
+    /// Slider-selected Lichess Glicko-2 human Elo strength used as the
+    /// engine opponent's rating in post-game Glicko-2 updates.
+    pub opponent_glicko: i64,
     /// Bounds declared by the engine's `UCI_Elo` option.
     pub elo_bounds: (i64, i64),
     /// Whether this game's engine requests use the adaptive movetime cap.
@@ -948,7 +952,11 @@ pub struct Report {
 pub struct GameStartOptions {
     pub tc: TimeControl,
     pub player_color: Color,
+    /// FIDE Elo to send as `UCI_Elo` (clamped into the engine's declared
+    /// bounds at start).
     pub max_elo: i64,
+    /// Slider-selected Glicko-2 strength for the post-game rating update.
+    pub opponent_glicko: i64,
     pub player_name: String,
     pub adaptive_engine_time_cap: bool,
 }
@@ -1015,6 +1023,7 @@ pub fn start_session_with_game_and_cap(
             tc,
             player_color,
             max_elo,
+            opponent_glicko: max_elo,
             player_name: player_name.to_owned(),
             adaptive_engine_time_cap,
         },
@@ -1078,6 +1087,7 @@ fn start_session_with_game_and_cap_and_book_and_personality(
         clock: Clock::new(options.tc),
         player_color: options.player_color,
         max_elo: effective_elo,
+        opponent_glicko: options.opponent_glicko,
         elo_bounds,
         adaptive_engine_time_cap: options.adaptive_engine_time_cap,
         opening_book,
@@ -1171,6 +1181,7 @@ pub fn begin_start_with_game(
             tc,
             player_color,
             max_elo,
+            opponent_glicko: max_elo,
             player_name,
             adaptive_engine_time_cap: false,
         },
@@ -1281,15 +1292,13 @@ pub fn finish_game(session: GameSession, ratings: &mut RatingSet, paths: &BootPa
 
     let mut notes = Vec::new();
     let rating_after = match outcome_score(outcome, session.player_color) {
-        // Completed games are rated against the engine's selected max
-        // rating (established deviation 45, lichess convention) and the
+        // Completed games are rated against the slider's Glicko-2
+        // strength (established deviation 45, lichess convention) and the
         // rating file is persisted right away.
         Some(score) => {
-            // `as f64`: the Elo was clamped into [1320, 3190] at start,
-            // so the cast is exact for every legal value.
             let after = ratings.apply_category_result(
                 category,
-                &Glicko2::engine_opponent(session.max_elo as f64),
+                &Glicko2::engine_opponent(session.opponent_glicko as f64),
                 score,
             );
             if let Err(error) = ratings.save_to(&paths.rating_file) {
@@ -1562,12 +1571,15 @@ impl GuiApp {
             .personality_selection
             .as_ref()
             .and_then(PersonalitySelection::committed);
+        let selected_glicko = self.flow.setup.selected_glicko;
+        let selected_fide_elo = self.flow.setup.selected_fide_elo();
         self.start = Some(begin_start_with_game_and_cap_and_book_and_personality(
             Arc::clone(&self.engine),
             GameStartOptions {
                 tc: self.flow.setup.tc,
                 player_color: self.flow.setup.player_color,
-                max_elo: self.flow.setup.max_elo,
+                max_elo: selected_fide_elo,
+                opponent_glicko: selected_glicko,
                 player_name: self.config.player_name.clone(),
                 adaptive_engine_time_cap: self.config.adaptive_engine_time_cap,
             },
@@ -3779,6 +3791,75 @@ mod tests {
         assert_eq!(clamp_elo(2000, (3190, 1320)), 3190);
     }
 
+    // ---- Glicko-2 <-> FIDE conversion ----
+
+    #[test]
+    fn glicko_and_fide_anchors_round_trip() {
+        // Arrange — the calibration endpoints and interior anchors.
+        let anchors = [
+            (800, 1120),
+            (1000, 1340),
+            (1200, 1556),
+            (1400, 1770),
+            (1600, 1982),
+            (1800, 2190),
+            (2000, 2396),
+            (2200, 2598),
+            (2400, 2798),
+            (2600, 2996),
+            (2800, 3190),
+        ];
+
+        // Act + Assert — both directions pass through every anchor.
+        for (fide, glicko) in anchors {
+            assert_eq!(fide_to_glicko(fide), glicko, "FIDE {fide}");
+            assert_eq!(glicko_to_fide(glicko), fide, "Glicko {glicko}");
+        }
+    }
+
+    #[test]
+    fn conversion_is_monotonic_and_extrapolates_beyond_anchors() {
+        // Act + Assert — strictly increasing across the rating space.
+        for value in 401..=4000 {
+            assert!(glicko_to_fide(value) >= glicko_to_fide(value - 1));
+            assert!(fide_to_glicko(value) >= fide_to_glicko(value - 1));
+        }
+        assert!(glicko_to_fide(400) < 800);
+        assert!(glicko_to_fide(4000) > 2800);
+        assert!(fide_to_glicko(400) < 1120);
+        assert!(fide_to_glicko(4000) > 3190);
+    }
+
+    #[test]
+    fn glicko_slider_bounds_derive_from_engine_declared_fide_bounds() {
+        // Act + Assert — Rodent's declared 800..=2800 becomes 1120..=3190.
+        assert_eq!(glicko_slider_bounds((800, 2800)), (1120, 3190));
+        // Any other declaration maps through the same inverse curve.
+        let (min, max) = glicko_slider_bounds((1100, 2700));
+        assert!(min < max);
+        assert!((glicko_to_fide(min) - 1100).abs() <= 1);
+        assert!((glicko_to_fide(max) - 2700).abs() <= 1);
+    }
+
+    #[test]
+    fn setup_converts_selected_glicko_to_clamped_fide() {
+        // Arrange — default slider value is Glicko-2 2000.
+        let mut flow = Flow::new((800, 2800));
+        assert_eq!(flow.setup.selected_glicko, 2000);
+        assert_eq!(flow.setup.selected_fide_elo(), glicko_to_fide(2000));
+
+        // Act + Assert — slider endpoints map to the engine endpoints;
+        // out-of-range Glicko values clamp to the engine's declared max/min.
+        flow.setup.selected_glicko = 3190;
+        assert_eq!(flow.setup.selected_fide_elo(), 2800);
+        flow.setup.selected_glicko = 1120;
+        assert_eq!(flow.setup.selected_fide_elo(), 800);
+        flow.setup.selected_glicko = 9999;
+        assert_eq!(flow.setup.selected_fide_elo(), 2800);
+        flow.setup.selected_glicko = 1;
+        assert_eq!(flow.setup.selected_fide_elo(), 800);
+    }
+
     // ---- display helpers ----
 
     #[test]
@@ -4189,7 +4270,8 @@ mod tests {
         assert!(matches!(flow.overlay, Overlay::None));
         assert_eq!(flow.setup.tc, TimeControl::Blitz3Plus2);
         assert_eq!(flow.setup.player_color, Color::White);
-        assert_eq!(flow.setup.max_elo, 2000);
+        assert_eq!(flow.setup.selected_glicko, 2000);
+        assert_eq!(flow.setup.selected_fide_elo(), glicko_to_fide(2000));
         assert!(flow.setup.error.is_none());
         // Both new-game variants are offered by default; the Chess960
         // action is omitted entirely when disabled in config.
@@ -4468,7 +4550,7 @@ mod tests {
         let ctx = egui::Context::default();
         style::apply(&ctx);
         let mut flow = Flow::new((1320, 3190));
-        flow.setup.max_elo = 2345;
+        flow.setup.selected_glicko = 2345;
         let mut popup_left = 0.0;
         let screen_rect =
             egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));

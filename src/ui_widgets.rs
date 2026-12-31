@@ -12,8 +12,8 @@ use crate::rodent::{PersonalityProfile, PersonalitySelection};
 use crate::style;
 use crate::ui_flow::{
     PlayableSession, ResultPopup, Screen, SetupState, StandingScore, ToolbarAction,
-    action_available, clock_display, clock_order, color_name, personality_picker_visible,
-    result_presentation, result_symbol, toolbar_offers,
+    action_available, clock_display, clock_order, color_name, glicko_slider_bounds,
+    personality_picker_visible, result_presentation, result_symbol, toolbar_offers,
 };
 
 /// Side length of the result popup's symbol, in px.
@@ -518,16 +518,16 @@ pub fn setup_rating_rows(ratings: &RatingSet, mode: CastlingMode) -> [(&'static 
     ]
 }
 
-/// The selected max-Elo value with a slider spanning the popup's inner width.
+/// The selected Glicko-2 strength with a slider spanning the popup's inner width.
 pub fn setup_elo_slider_ui(ui: &mut Ui, setup: &mut SetupState) {
-    let (min, max) = setup.elo_bounds;
+    let (min, max) = glicko_slider_bounds(setup.elo_bounds);
     ui.vertical(|column| {
         column.set_width(SETUP_POPUP_PX);
         let slider_width = SETUP_POPUP_PX - 2.0 * SETUP_SLIDER_MARGIN_PX;
         column.add_sized(
             Vec2::new(SETUP_POPUP_PX, 26.0),
             egui::Label::new(
-                RichText::new(setup.max_elo.to_string())
+                RichText::new(setup.selected_glicko.to_string())
                     .font(style::bold_font_id(SETUP_RATING_LABEL_TEXT_PX))
                     .color(style::TEXT_STRONG),
             )
@@ -544,7 +544,8 @@ pub fn setup_elo_slider_ui(ui: &mut Ui, setup: &mut SetupState) {
                     style_rating_slider_track(slider_ui);
                     slider_ui.add_sized(
                         Vec2::new(slider_width, 24.0),
-                        egui::Slider::new(&mut setup.max_elo, min..=max).show_value(false),
+                        egui::Slider::new(&mut setup.selected_glicko, min..=max)
+                            .show_value(false),
                     );
                 });
                 row.add_space(SETUP_SLIDER_MARGIN_PX);

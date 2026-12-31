@@ -220,6 +220,7 @@ mod opening_book_integration_tests {
                     tc: TimeControl::Blitz3Plus2,
                     player_color,
                     max_elo: 1320,
+                    opponent_glicko: 1320,
                     player_name: "Book Test".to_owned(),
                     adaptive_engine_time_cap: false,
                 },

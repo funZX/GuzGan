@@ -21,6 +21,9 @@ pub struct WebGameResult<'a> {
     pub player_color: Color,
     pub time_control: TimeControl,
     pub selected_elo: i64,
+    /// Slider-selected Glicko-2 strength used as the engine opponent
+    /// rating in the post-game rating update.
+    pub selected_glicko: i64,
     pub elo_bounds: (i64, i64),
     pub adaptive_cap_enabled: bool,
     /// `None` means the game was abandoned before reaching a result.
@@ -45,7 +48,7 @@ impl WebSessionResults {
         let rating_after = match outcome_score(outcome, game.player_color) {
             Some(score) => self.ratings.apply_category_result(
                 category,
-                &Glicko2::engine_opponent(game.selected_elo as f64),
+                &Glicko2::engine_opponent(game.selected_glicko as f64),
                 score,
             ),
             None => rating_before,
@@ -154,6 +157,7 @@ mod tests {
             player_color: Color::White,
             time_control,
             selected_elo,
+            selected_glicko: selected_elo,
             elo_bounds: (1320, 3190),
             adaptive_cap_enabled: true,
             outcome,
@@ -192,6 +196,39 @@ mod tests {
         assert!(pgn.contains("[BlackElo \"1800\"]"));
         assert!(pgn.contains("[TimeControl \"600+5\"]"));
         assert!(pgn.contains("[Result \"1-0\"]"));
+    }
+
+    #[test]
+    fn rating_update_uses_selected_glicko_while_pgn_keeps_uci_elo() {
+        // Arrange — same UCI_Elo on the wire, different slider strengths.
+        let game = GameState::new();
+        let mut high_glicko = game_result(
+            &game,
+            TimeControl::Rapid10Plus5,
+            Some(GameOutcome::resignation(Color::Black)),
+            1800,
+        );
+        high_glicko.selected_glicko = 2200;
+        let mut low_glicko = game_result(
+            &game,
+            TimeControl::Rapid10Plus5,
+            Some(GameOutcome::resignation(Color::Black)),
+            1800,
+        );
+        low_glicko.selected_glicko = 1500;
+
+        // Act.
+        let mut high_results = WebSessionResults::default();
+        let mut low_results = WebSessionResults::default();
+        let after_high = high_results.record_game(high_glicko);
+        let after_low = low_results.record_game(low_glicko);
+
+        // Assert — opponent Glicko-2 rating drives the update; PGN keeps
+        // the converted/clamped FIDE UCI_Elo.
+        assert_ne!(after_high, after_low);
+        assert!(high_results.records()[0]
+            .to_pgn()
+            .contains("[BlackElo \"1800\"]"));
     }
 
     #[test]

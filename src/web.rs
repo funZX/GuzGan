@@ -18,7 +18,8 @@ use crate::sound::SoundPlayer;
 use crate::style;
 use crate::ui_flow::{
     Flow as GenericFlow, Overlay, ResultPopup, ReviewState, Screen as GenericScreen,
-    ToolbarAction, clamp_elo, effective_elo_bounds, engine_display_name, review_key_action,
+    ToolbarAction, clamp_elo, effective_elo_bounds, engine_display_name, glicko_slider_bounds,
+    glicko_to_fide, review_key_action,
 };
 use crate::ui_widgets::{
     PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
@@ -179,7 +180,10 @@ impl WebApp {
             .map(|engine| effective_elo_bounds(engine.elo_bounds()))
             .unwrap_or(FALLBACK_ELO_BOUNDS);
         self.flow.setup.elo_bounds = bounds;
-        self.flow.setup.max_elo = clamp_elo(self.flow.setup.max_elo, bounds);
+        self.flow.setup.selected_glicko = clamp_elo(
+            self.flow.setup.selected_glicko,
+            glicko_slider_bounds(bounds),
+        );
         let configured_personality = self
             .config
             .as_ref()
@@ -273,7 +277,8 @@ impl WebApp {
             return;
         };
         let bounds = effective_elo_bounds(engine.elo_bounds());
-        let requested_elo = clamp_elo(self.flow.setup.max_elo, bounds);
+        let selected_glicko = self.flow.setup.selected_glicko;
+        let requested_elo = clamp_elo(glicko_to_fide(selected_glicko), bounds);
         let engine_name = engine_display_name(engine.engine_name());
         match engine.start_game(requested_elo, chess960, personality) {
             Ok(max_elo) => {
@@ -282,13 +287,14 @@ impl WebApp {
                     tc,
                     player_color,
                     max_elo,
+                    selected_glicko,
                     elo_bounds: bounds,
                     adaptive_engine_time_cap,
                     player_name,
                     engine_name,
                 }));
                 self.flow.setup.elo_bounds = bounds;
-                self.flow.setup.max_elo = requested_elo;
+                self.flow.setup.selected_glicko = selected_glicko;
                 self.flow.setup.error = None;
                 self.flow.setup.starting = true;
             }

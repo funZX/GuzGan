@@ -28,6 +28,8 @@ pub struct WebSessionSetup {
     pub tc: TimeControl,
     pub player_color: Color,
     pub max_elo: i64,
+    /// Slider-selected Glicko-2 strength for the post-game rating update.
+    pub selected_glicko: i64,
     pub elo_bounds: (i64, i64),
     pub adaptive_engine_time_cap: bool,
     pub player_name: String,
@@ -51,6 +53,9 @@ pub struct WebGameSession {
     pub player_color: Color,
     pub orientation: crate::board::Orientation,
     pub max_elo: i64,
+    /// Slider-selected Glicko-2 strength used as the engine opponent
+    /// rating in post-game Glicko-2 updates.
+    pub selected_glicko: i64,
     pub elo_bounds: (i64, i64),
     pub adaptive_engine_time_cap: bool,
     pub player_name: String,
@@ -74,6 +79,7 @@ impl WebGameSession {
             player_color: setup.player_color,
             orientation: crate::board::Orientation::for_player(setup.player_color),
             max_elo: setup.max_elo,
+            selected_glicko: setup.selected_glicko,
             elo_bounds: setup.elo_bounds,
             adaptive_engine_time_cap: setup.adaptive_engine_time_cap,
             player_name: setup.player_name,
@@ -358,6 +364,7 @@ impl WebGameSession {
             player_color: self.player_color,
             time_control: self.clock.time_control(),
             selected_elo: self.max_elo,
+            selected_glicko: self.selected_glicko,
             elo_bounds: self.elo_bounds,
             adaptive_cap_enabled: self.adaptive_engine_time_cap,
             outcome: Some(outcome),

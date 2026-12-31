@@ -18,8 +18,18 @@ use crate::rodent::PersonalitySelection;
 /// Rating range offered when the engine declares no usable `UCI_Elo`
 /// (the documented default UCI Elo range).
 pub const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
-/// Max rating selected on a fresh install, clamped into the bounds.
+/// Default slider value on a fresh install: Lichess Glicko-2 human Elo
+/// strength, clamped into the engine-derived slider bounds.
 pub const DEFAULT_SELECTED_ELO: i64 = 2000;
+/// Calibration anchors pairing FIDE Elo with Lichess Glicko-2 human Elo.
+/// Endpoints map FIDE 800..=2800 to Glicko-2 1120..=3190; interior gaps
+/// widen smoothly to ~400 around FIDE 2000 and narrow back at the ends.
+const FIDE_ELO_ANCHORS: [i64; 11] = [
+    800, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2400, 2600, 2800,
+];
+const GLICKO2_ANCHORS: [i64; 11] = [
+    1120, 1340, 1556, 1770, 1982, 2190, 2396, 2598, 2798, 2996, 3190,
+];
 /// Shown when an engine completed the handshake without `id name`.
 pub const UNKNOWN_ENGINE: &str = "unknown engine";
 /// Draw offers are accepted iff the engine's standing evaluation is
@@ -174,6 +184,47 @@ pub fn clamp_elo(rating: i64, (min, max): (i64, i64)) -> i64 {
     } else {
         rating
     }
+}
+
+/// Interpolate `value` through paired anchor arrays, linearly
+/// extrapolating beyond the outer segments so every engine range maps.
+fn interpolate_anchors(value: i64, from: &[i64], to: &[i64]) -> i64 {
+    let last = from.len() - 1;
+    let segment = if value <= from[0] {
+        0
+    } else if value >= from[last] {
+        last - 1
+    } else {
+        (0..last)
+            .find(|&index| value <= from[index + 1])
+            .unwrap_or(last - 1)
+    };
+    let span = (from[segment + 1] - from[segment]) as f64;
+    let offset = (value - from[segment]) as f64;
+    let rise = (to[segment + 1] - to[segment]) as f64;
+    (to[segment] as f64 + (offset / span) * rise).round() as i64
+}
+
+/// Convert a FIDE Elo from the engine's `UCI_Elo` scale into the slider's
+/// Lichess Glicko-2 human-strength scale.
+#[must_use]
+pub fn fide_to_glicko(fide_elo: i64) -> i64 {
+    interpolate_anchors(fide_elo, &FIDE_ELO_ANCHORS, &GLICKO2_ANCHORS)
+}
+
+/// Convert the slider's Lichess Glicko-2 value into FIDE Elo for the
+/// engine's `UCI_Elo` option. Callers clamp the result into the engine's
+/// declared bounds.
+#[must_use]
+pub fn glicko_to_fide(glicko_elo: i64) -> i64 {
+    interpolate_anchors(glicko_elo, &GLICKO2_ANCHORS, &FIDE_ELO_ANCHORS)
+}
+
+/// The slider's Glicko-2 bounds derived from the engine's FIDE `UCI_Elo`
+/// bounds, so the slider always spans the engine's full declared range.
+#[must_use]
+pub fn glicko_slider_bounds((min, max): (i64, i64)) -> (i64, i64) {
+    (fide_to_glicko(min), fide_to_glicko(max))
 }
 
 /// Engine `id name` with a fallback for engines that never sent one.
@@ -461,7 +512,10 @@ pub fn result_presentation(popup: &ResultPopup) -> ResultPresentation {
 pub struct SetupState {
     pub tc: TimeControl,
     pub player_color: Color,
-    pub max_elo: i64,
+    /// Slider value: Lichess Glicko-2 human Elo strength, within
+    /// [`glicko_slider_bounds`] of `elo_bounds`.
+    pub selected_glicko: i64,
+    /// Engine-declared FIDE `UCI_Elo` bounds.
     pub elo_bounds: (i64, i64),
     pub error: Option<String>,
     pub starting: bool,
@@ -469,14 +523,22 @@ pub struct SetupState {
 
 impl SetupState {
     fn new(bounds: (i64, i64)) -> Self {
+        let glicko_bounds = glicko_slider_bounds(bounds);
         Self {
             tc: TimeControl::Blitz3Plus2,
             player_color: Color::White,
-            max_elo: clamp_elo(DEFAULT_SELECTED_ELO, bounds),
+            selected_glicko: clamp_elo(DEFAULT_SELECTED_ELO, glicko_bounds),
             elo_bounds: bounds,
             error: None,
             starting: false,
         }
+    }
+
+    /// The selected Glicko-2 strength converted to FIDE Elo and clamped
+    /// into the engine's declared `UCI_Elo` bounds.
+    #[must_use]
+    pub fn selected_fide_elo(&self) -> i64 {
+        clamp_elo(glicko_to_fide(self.selected_glicko), self.elo_bounds)
     }
 }
 
