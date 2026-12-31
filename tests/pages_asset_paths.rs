@@ -27,6 +27,46 @@ fn browser_url(base: &str, relative_path: &str) -> String {
     format!("{base}{relative_path}")
 }
 
+fn css_declaration_block(selector: &str) -> &'static str {
+    let start = INDEX_HTML
+        .find(selector)
+        .unwrap_or_else(|| panic!("missing CSS selector {selector}"));
+    let rest = &INDEX_HTML[start..];
+    let open = rest.find('{').expect("selector has a declaration block");
+    let close = rest[open..]
+        .find('}')
+        .expect("declaration block must be closed");
+    &rest[open..=open + close]
+}
+
+#[test]
+fn page_suppresses_browser_touch_gestures_on_the_canvas() {
+    let page_root = css_declaration_block("html,\n      body");
+    assert!(
+        page_root.contains("overscroll-behavior: none;"),
+        "the page root must not chain swipe/overscroll gestures at the display edge"
+    );
+    assert!(
+        page_root.contains("touch-action: none;"),
+        "the page root must not interpret drags as browser pan/zoom gestures"
+    );
+
+    let canvas = css_declaration_block("#guzgan-canvas");
+    assert!(
+        canvas.contains("touch-action: none;"),
+        "the canvas must handle touch drags exclusively so edge drags never leave the app"
+    );
+
+    for block in [page_root, canvas] {
+        assert!(
+            block.contains("user-select: none;")
+                && block.contains("-webkit-user-select: none;")
+                && block.contains("-webkit-touch-callout: none;"),
+            "touch drags near the display edge must not trigger text selection or the touch callout"
+        );
+    }
+}
+
 #[test]
 fn page_background_is_black_to_match_the_canvas() {
     assert!(
