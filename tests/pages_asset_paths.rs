@@ -41,7 +41,8 @@ fn css_declaration_block(selector: &str) -> &'static str {
 
 #[test]
 fn page_suppresses_browser_touch_gestures_on_the_canvas() {
-    let page_root = css_declaration_block("html,\n      body");
+    // Match the selector without line breaks so CRLF checkouts behave the same.
+    let page_root = css_declaration_block("html,");
     assert!(
         page_root.contains("overscroll-behavior: none;"),
         "the page root must not chain swipe/overscroll gestures at the display edge"
