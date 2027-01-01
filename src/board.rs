@@ -60,8 +60,6 @@ use crate::{design, style};
 /// Upper bound for one board square in px. The target range is ~72-96 px;
 /// the board shrinks below that only when the window is smaller than the
 /// app minimum — it always fits the available space instead of clipping.
-/// Public so the app layer can size the window to fit the capped board
-/// exactly (see [`board_side`]).
 pub const MAX_SQUARE_PX: f32 = 96.0;
 /// Board pieces paint larger than their square by this factor: the
 /// traced SVGs carry generous transparent margins, and a real chess set
@@ -360,20 +358,6 @@ fn square_at(pos: Pos2, board: Rect, orientation: Orientation) -> Option<Square>
 /// Square edge in px for the shorter side of the available board area.
 fn square_edge(shortest_side: f32, max_square_px: f32) -> f32 {
     (shortest_side / 8.0).min(max_square_px.max(0.0))
-}
-
-/// The board side length in points for the given available area — what
-/// both render paths allocate. Public so the app layer can measure the
-/// frame's chrome and auto-fit the window to the board.
-pub fn board_side(available: Vec2) -> f32 {
-    board_side_with_max_square(available, MAX_SQUARE_PX)
-}
-
-/// Responsive variant of [`board_side`] using a per-square maximum in px.
-/// The returned length is the edge of a square board, capped by both the
-/// available area and `max_square_px`.
-pub fn board_side_with_max_square(available: Vec2, max_square_px: f32) -> f32 {
-    square_edge(available.min_elem(), max_square_px) * 8.0
 }
 
 /// Click-click interaction state of the board widget.
@@ -1410,25 +1394,6 @@ mod tests {
         assert_eq!(square_edge(640.0, MAX_SQUARE_PX), 80.0);
         assert_eq!(square_edge(300.0, MAX_SQUARE_PX), 37.5);
         assert_eq!(square_edge(0.0, MAX_SQUARE_PX), 0.0);
-    }
-
-    #[test]
-    fn responsive_board_limit_preserves_square_geometry_and_scale_one_compatibility() {
-        // Arrange — a large square and a tall, narrow available area.
-        let large = vec2(1200.0, 1200.0);
-        let narrow = vec2(400.0, 1000.0);
-
-        // Act + Assert — legacy APIs retain their 96px cap, while the
-        // responsive APIs honor a smaller per-square limit and available
-        // space without introducing a non-square board.
-        assert_eq!(board_side(large), MAX_SQUARE_PX * 8.0);
-        assert_eq!(
-            board_side_with_max_square(large, MAX_SQUARE_PX),
-            board_side(large),
-        );
-        assert_eq!(board_side_with_max_square(large, 72.0), 72.0 * 8.0);
-        assert_eq!(board_side_with_max_square(narrow, 72.0), 400.0);
-        assert_eq!(square_edge(800.0, 72.0), 72.0);
         assert_eq!(square_edge(800.0, -1.0), 0.0);
     }
 

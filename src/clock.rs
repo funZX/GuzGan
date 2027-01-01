@@ -29,8 +29,7 @@ pub enum SpeedGroup {
 /// The four supported time controls — the closed set GuzGan offers.
 ///
 /// Base minutes plus a Fischer increment in seconds. No other controls
-/// may exist; values coming from persisted files are validated through
-/// [`TimeControl::from_key`], which rejects unknown keys.
+/// may exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TimeControl {
     /// Blitz: 3 minutes + 2 seconds Fischer increment.
@@ -97,9 +96,8 @@ impl TimeControl {
         Duration::from_secs(self.inc_secs())
     }
 
-    /// Stable persistence key (`"180+2"` / `"300+3"` / `"600+5"` / `"900+10"`):
-    /// seconds plus increment, never reformatted — per-time-control
-    /// ratings are stored under this key.
+    /// Stable seconds-plus-increment key (`"180+2"` / `"300+3"` / `"600+5"` /
+    /// `"900+10"`): the PGN `TimeControl` header value, never reformatted.
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
@@ -128,23 +126,6 @@ impl TimeControl {
     #[must_use]
     pub const fn pgn_time_control(self) -> &'static str {
         self.key()
-    }
-
-    /// Parses a persistence key produced by [`TimeControl::key`].
-    ///
-    /// Returns `None` for anything but the four supported controls, so a
-    /// corrupted or future rating/config file surfaces as a `None` the
-    /// caller can reject — never a panic.
-    #[must_use]
-    #[cfg(test)]
-    pub fn from_key(key: &str) -> Option<TimeControl> {
-        match key {
-            "180+2" => Some(TimeControl::Blitz3Plus2),
-            "300+3" => Some(TimeControl::Blitz5Plus3),
-            "600+5" => Some(TimeControl::Rapid10Plus5),
-            "900+10" => Some(TimeControl::Rapid15Plus10),
-            _ => None,
-        }
     }
 }
 
@@ -416,7 +397,7 @@ mod tests {
 
     #[test]
     fn key_is_the_stable_seconds_plus_increment_string() {
-        // Act / Assert — persistence keys never change format.
+        // Act / Assert — PGN TimeControl header values never change format.
         assert_eq!(TimeControl::Blitz3Plus2.key(), "180+2");
         assert_eq!(TimeControl::Blitz5Plus3.key(), "300+3");
         assert_eq!(TimeControl::Rapid10Plus5.key(), "600+5");
@@ -439,25 +420,6 @@ mod tests {
         assert_eq!(TimeControl::Blitz5Plus3.pgn_time_control(), "300+3");
         assert_eq!(TimeControl::Rapid10Plus5.pgn_time_control(), "600+5");
         assert_eq!(TimeControl::Rapid15Plus10.pgn_time_control(), "900+10");
-    }
-
-    #[test]
-    fn from_key_round_trips_every_control() {
-        for tc in TimeControl::ALL {
-            // Act / Assert — key() output parses back to the same control.
-            assert_eq!(TimeControl::from_key(tc.key()), Some(tc));
-        }
-    }
-
-    #[test]
-    fn from_key_rejects_unknown_keys() {
-        // Arrange — controls GuzGan does not offer, plus garbage.
-        let unknown = ["1+0", "20+10", "180+1", "3+2", ""];
-
-        // Act / Assert — the closed set stays closed at the boundary.
-        for key in unknown {
-            assert_eq!(TimeControl::from_key(key), None);
-        }
     }
 
     // --- Clock: initial state ---

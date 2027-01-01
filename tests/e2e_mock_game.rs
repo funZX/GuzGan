@@ -94,8 +94,8 @@ use std::time::{Duration, Instant};
 use shakmaty::{CastlingMode, Color, Square};
 
 use app::{
-    boot_load, finish_game, start_session, start_session_with_game,
-    start_session_with_game_and_cap, BootData, BootPaths, Flow, GameSession, Overlay,
+    boot_load, finish_game, start_session, start_session_with_game_and_cap, BootData, BootPaths,
+    Flow, GameSession, Overlay,
     ReviewState, Screen, ToolbarAction,
 };
 use board::Orientation;
@@ -411,11 +411,6 @@ fn a_rated_game_flows_from_config_to_pgn_end_to_end() {
     // the raw deviation inches past the ceiling and the lichess-style
     // clamp pins it back at exactly 500.
     assert_eq!(played.deviation, 500.0);
-    assert_eq!(
-        persisted.get_or_default(TimeControl::Blitz5Plus3),
-        played,
-        "both Blitz controls share the standard_blitz category"
-    );
     for category in [
         RatingCategory::StandardRapid,
         RatingCategory::Chess960Blitz,
@@ -769,13 +764,14 @@ fn selected_chess960_castling_start_survives_takeback_replay_and_pgn_save() {
     )
     .expect("selected Chess960 start parses");
     let initial_fen = selected_start.initial_fen();
-    let mut session = start_session_with_game(
+    let mut session = start_session_with_game_and_cap(
         &engine,
         TimeControl::Rapid15Plus10,
         Color::White,
         1500,
         "Adrian",
         selected_start,
+        false,
     )
     .expect("mock supports Chess960 and strength limiting");
     assert_eq!(session.game.castling_mode(), CastlingMode::Chess960);
@@ -849,8 +845,16 @@ fn completed_results_are_isolated_across_all_four_variant_speed_categories() {
         } else {
             GameState::new()
         };
-        let session = start_session_with_game(&engine, tc, Color::White, 1500, "Adrian", game)
-            .expect("mock supports the selected mode");
+        let session = start_session_with_game_and_cap(
+            &engine,
+            tc,
+            Color::White,
+            1500,
+            "Adrian",
+            game,
+            false,
+        )
+        .expect("mock supports the selected mode");
         let before = ratings.clone();
         let mut completed = session;
         completed.resign();

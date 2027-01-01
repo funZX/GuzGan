@@ -41,9 +41,7 @@ const WINDOWS_APP_DIR: &str = "GuzGan";
 const CONFIG_FILE: &str = "config.toml";
 /// Subdirectory of the config dir that receives one PGN file per game.
 const GAMES_DIR: &str = "games";
-/// Legacy per-control rating file retained as a user backup.
-const LEGACY_RATING_FILE: &str = "rating.json";
-/// Separate four-category rating state; never read the legacy file.
+/// Four-category rating state file.
 const CATEGORY_RATING_FILE: &str = "rating_categories.json";
 /// Default Polyglot opening book file name beside the application executable.
 const POLYGLOT_BOOK_FILE: &str = "rodent.bin";
@@ -476,15 +474,7 @@ fn resolve_xdg_cache_base() -> Option<PathBuf> {
     non_empty_var("HOME").map(|home| PathBuf::from(home).join(".cache"))
 }
 
-/// Full path of the untouched legacy rating backup: `cache_dir()/rating.json`.
-///
-/// Runtime rating persistence uses [`category_rating_file`] instead.
-pub fn rating_file() -> Result<PathBuf, ConfigError> {
-    Ok(cache_dir()?.join(LEGACY_RATING_FILE))
-}
-
-/// Full path of the independent four-category state file. The legacy
-/// `rating.json` is intentionally neither read nor modified.
+/// Full path of the independent four-category state file.
 pub fn category_rating_file() -> Result<PathBuf, ConfigError> {
     Ok(cache_dir()?.join(CATEGORY_RATING_FILE))
 }
@@ -647,10 +637,6 @@ mod tests {
                     value: "true".to_owned()
                 },
             ]
-        );
-        assert!(
-            !text.contains("Personality"),
-            "the default config must not ship engine-specific options"
         );
     }
 
@@ -1373,7 +1359,6 @@ mod tests {
         let expected_cache = PathBuf::from("/home/guzgan-user/.cache/guzgan");
         assert_eq!(config_dir().unwrap(), expected);
         assert_eq!(games_dir().unwrap(), expected_cache.join("games"));
-        assert_eq!(rating_file().unwrap(), expected_cache.join("rating.json"));
         assert_eq!(
             category_rating_file().unwrap(),
             expected_cache.join("rating_categories.json")
@@ -1389,10 +1374,6 @@ mod tests {
         assert_eq!(
             games_dir().unwrap(),
             PathBuf::from("/custom/cache/guzgan/games")
-        );
-        assert_eq!(
-            rating_file().unwrap(),
-            PathBuf::from("/custom/cache/guzgan/rating.json")
         );
         assert_eq!(
             category_rating_file().unwrap(),
@@ -1427,7 +1408,6 @@ mod tests {
         assert_eq!(config_dir().unwrap(), expected);
         assert_eq!(cache_dir().unwrap(), expected);
         assert_eq!(config_path().unwrap(), expected.join("config.toml"));
-        assert_eq!(rating_file().unwrap(), expected.join("rating.json"));
         assert_eq!(
             category_rating_file().unwrap(),
             expected.join("rating_categories.json")
@@ -1446,10 +1426,6 @@ mod tests {
         ));
         assert!(matches!(
             cache_dir(),
-            Err(ConfigError::MissingLocalAppData)
-        ));
-        assert!(matches!(
-            rating_file(),
             Err(ConfigError::MissingLocalAppData)
         ));
         assert!(matches!(

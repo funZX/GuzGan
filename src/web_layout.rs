@@ -7,8 +7,6 @@ use crate::style;
 
 /// Opaque black clear color for the browser canvas around the game surface.
 pub const CANVAS_CLEAR_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// CSS color matching the black browser page background.
-pub const CANVAS_BG_CSS: &str = "#000";
 
 /// The web main surface contains only the scaled board and toolbar.
 pub fn web_layout_metrics() -> LayoutMetrics {
@@ -92,8 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn black_canvas_constants_are_opaque() {
+    fn black_canvas_clear_color_is_opaque() {
         assert_eq!(CANVAS_CLEAR_COLOR, [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(CANVAS_BG_CSS, "#000");
     }
 }

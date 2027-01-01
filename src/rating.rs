@@ -1,4 +1,5 @@
-//! Glicko-2 player ratings with lichess constants, one rating per time control.
+//! Glicko-2 player ratings with lichess constants, four independent
+//! variant/speed categories.
 //!
 //! The math implements the per-game update from the lichess Glicko-2
 //! reference (verified against lila's `Glicko.scala`): steps 1-10 of
@@ -11,8 +12,8 @@
 //! Documented simplification (session design decision): each rated game is
 //! its own rating period and inactivity RD inflation is NOT implemented —
 //! only played games move the rating. Abandoned games (app closed
-//! mid-game) simply never reach [`RatingSet::apply_result`], so they cannot
-//! change a rating.
+//! mid-game) simply never reach [`RatingSet::apply_category_result`], so they
+//! cannot change a rating.
 //!
 //! Design: the update math is entirely pure ([`update_rating`] and its
 //! helpers — same inputs, same outputs, no I/O), while persistence is JSON
@@ -20,15 +21,13 @@
 //! [`RatingSet::load_from`]); the app layer wires the real
 //! `~/.cache/guzgan/rating_categories.json` via the `config` module's XDG helpers.
 //! Values coming off disk are clamped back into the legal ranges, and
-//! unknown time-control keys are skipped, so a future or hand-edited file
+//! unknown category keys are skipped, so a future or hand-edited file
 //! degrades gracefully instead of failing startup.
 
-// dead_code note: `RatingSet::set` is the test-facing seeding accessor —
-// the unit tests (and the app-layer boot test) store crafted triples
-// through it, while production rates exclusively via `apply_result`,
-// which composes `get_or_default` + the pure update. Binary crate: `pub`
-// alone does not make it reachable from outside, so the lint is silenced
-// here, scoped to this module only.
+// dead_code note: unit tests seed crafted triples through `set_category` and
+// inspect `Glicko2::is_provisional`; production rates exclusively via
+// `apply_category_result`. Binary crate: `pub` alone does not make these
+// reachable from outside, so the lint is silenced here, scoped to this module.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -40,8 +39,6 @@ use std::path::Path;
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
-
-use crate::clock::{SpeedGroup, TimeControl};
 
 // --- lichess constants (see the Glicko-2 reference) ---
 
@@ -344,14 +341,6 @@ impl RatingCategory {
         }
     }
 
-    /// The standard-chess category for a selected clock speed.
-    #[must_use]
-    pub const fn standard_for(tc: TimeControl) -> RatingCategory {
-        match tc.speed_group() {
-            SpeedGroup::Blitz => RatingCategory::StandardBlitz,
-            SpeedGroup::Rapid => RatingCategory::StandardRapid,
-        }
-    }
 }
 
 /// One Glicko-2 triple for each of the four independent categories. The
@@ -373,36 +362,15 @@ impl Default for RatingSet {
 }
 
 impl RatingSet {
-    /// The rating for `tc`'s standard-chess speed group.
-    #[must_use]
-    pub fn get_or_default(&self, tc: TimeControl) -> Glicko2 {
-        self.get_category_or_default(RatingCategory::standard_for(tc))
-    }
-
     /// The rating for a category, defaulting defensively if a category is absent.
     #[must_use]
     pub fn get_category_or_default(&self, category: RatingCategory) -> Glicko2 {
         self.ratings.get(&category).copied().unwrap_or_default()
     }
 
-    /// Stores `rating` in `tc`'s standard-chess speed category.
-    pub fn set(&mut self, tc: TimeControl, rating: Glicko2) {
-        self.set_category(RatingCategory::standard_for(tc), rating);
-    }
-
     /// Stores a value in exactly one category.
     pub fn set_category(&mut self, category: RatingCategory, rating: Glicko2) {
         self.ratings.insert(category, rating);
-    }
-
-    /// Rates a standard-chess game in its clock's speed category.
-    pub fn apply_result(
-        &mut self,
-        tc: TimeControl,
-        opponent: &Glicko2,
-        score: Score,
-    ) -> Glicko2 {
-        self.apply_category_result(RatingCategory::standard_for(tc), opponent, score)
     }
 
     /// Rates one result in exactly one independent category.
@@ -805,26 +773,15 @@ mod tests {
     // ---- RatingSet semantics ----
 
     #[test]
-    fn get_or_default_returns_the_default_for_unplayed_controls() {
-        // Arrange — nothing played yet.
-        let set = RatingSet::default();
-
-        // Act + Assert — every supported control starts at (1500, 500, 0.09).
-        for tc in TimeControl::ALL {
-            assert_close(set.get_or_default(tc), Glicko2::default());
-        }
-    }
-
-    #[test]
     fn set_category_changes_only_the_selected_category() {
         // Arrange
         let mut set = RatingSet::default();
         let crafted = Glicko2 { rating: 1700.0, deviation: 300.0, volatility: 0.08 };
 
-        // Act — one control gets a stored value.
+        // Act — one category gets a stored value.
         set.set_category(RatingCategory::Chess960Blitz, crafted);
 
-        // Assert — it comes back unchanged; the other controls stay fresh.
+        // Assert — it comes back unchanged; the other categories stay fresh.
         assert_close(
             set.get_category_or_default(RatingCategory::Chess960Blitz),
             crafted,
@@ -887,8 +844,7 @@ mod tests {
             );
         }
 
-        // Act + Assert — exact on-disk keys are stable; an obsolete clock key
-        // is not a fifth category.
+        // Act + Assert — exact on-disk keys are stable.
         let json = serde_json::to_value(&set).expect("ratings serialize");
         let mut serialized_keys: Vec<_> = json
             .as_object()
@@ -900,7 +856,6 @@ mod tests {
         let mut expected_keys = expected_keys.to_vec();
         expected_keys.sort_unstable();
         assert_eq!(serialized_keys, expected_keys);
-        assert_eq!(RatingCategory::from_key("180+2"), None);
 
         // Act + Assert — every exact category can receive a result without
         // changing any of the other three pools.
@@ -964,7 +919,10 @@ mod tests {
         let dir = TempDir::new("nested-parents");
         let path = dir.0.join("deep").join("nested").join("rating_categories.json");
         let mut set = RatingSet::default();
-        set.apply_result(TimeControl::Blitz3Plus2, &Glicko2::engine_opponent(1500.0), Score::Draw);
+        set.set_category(
+            RatingCategory::StandardBlitz,
+            Glicko2 { rating: 1600.0, deviation: 200.0, volatility: 0.09 },
+        );
 
         // Act
         set.save_to(&path).expect("missing parents are created");

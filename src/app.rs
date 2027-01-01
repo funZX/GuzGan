@@ -981,33 +981,21 @@ pub fn start_session(
     max_elo: i64,
     player_name: &str,
 ) -> Result<GameSession, EngineError> {
-    start_session_with_game(
+    start_session_with_game_and_cap(
         engine,
         tc,
         player_color,
         max_elo,
         player_name,
         GameState::new(),
+        false,
     )
 }
 
-/// Start a session from the chosen initial game state. This is the
-/// headless/API seam for mode-specific starts; the GUI may provide the
-/// selected Chess960 preview without coupling variant selection to UI code.
-#[allow(dead_code)] // Compatibility helper: legacy callers keep uncapped behavior.
-pub fn start_session_with_game(
-    engine: &Arc<Mutex<UciEngine>>,
-    tc: TimeControl,
-    player_color: Color,
-    max_elo: i64,
-    player_name: &str,
-    game: GameState,
-) -> Result<GameSession, EngineError> {
-    start_session_with_game_and_cap(engine, tc, player_color, max_elo, player_name, game, false)
-}
-
-/// Start a session with an explicitly selected adaptive-cap setting. The
-/// legacy headless/API constructor above remains uncapped for compatibility.
+/// Start a session from the chosen initial game state with an explicitly
+/// selected adaptive-cap setting. This is the test-facing headless seam for
+/// mode-specific starts; the GUI uses the full options constructor below.
+#[cfg(test)]
 pub fn start_session_with_game_and_cap(
     engine: &Arc<Mutex<UciEngine>>,
     tc: TimeControl,
@@ -1032,6 +1020,7 @@ pub fn start_session_with_game_and_cap(
     )
 }
 
+#[cfg(test)]
 fn start_session_with_game_and_cap_and_book(
     engine: &Arc<Mutex<UciEngine>>,
     options: GameStartOptions,
@@ -1136,62 +1125,14 @@ pub fn start_session_with_game_and_cap_and_book_for_test(
     )
 }
 
-/// Fire-and-forget [`start_session`]: the blocking engine sequence runs
-/// on a worker thread so the UI never freezes on the engine's per-game
-/// `isready` barrier (a slow engine resetting its tables after
-/// `ucinewgame` would stall the click). The result lands in the returned channel,
-/// and the cloned [`egui::Context`] gets a repaint request alongside so
-/// an idle event loop picks it up immediately.
-#[cfg(test)]
-pub fn begin_start(
-    engine: Arc<Mutex<UciEngine>>,
-    tc: TimeControl,
-    player_color: Color,
-    max_elo: i64,
-    player_name: String,
-    ctx: egui::Context,
-) -> Receiver<Result<GameSession, EngineError>> {
-    begin_start_with_game(
-        engine,
-        tc,
-        player_color,
-        max_elo,
-        player_name,
-        GameState::new(),
-        ctx,
-    )
-}
-
-/// Fire-and-forget [`start_session_with_game`] for a selected initial
-/// position. Kept separate from toolbar handling so mode selection is
-/// supplied as state rather than GUI-specific engine logic.
-#[allow(dead_code)] // Compatibility helper used by legacy/test start flows.
-pub fn begin_start_with_game(
-    engine: Arc<Mutex<UciEngine>>,
-    tc: TimeControl,
-    player_color: Color,
-    max_elo: i64,
-    player_name: String,
-    game: GameState,
-    ctx: egui::Context,
-) -> Receiver<Result<GameSession, EngineError>> {
-    begin_start_with_game_and_cap(
-        engine,
-        GameStartOptions {
-            tc,
-            player_color,
-            max_elo,
-            opponent_glicko: max_elo,
-            player_name,
-            adaptive_engine_time_cap: false,
-        },
-        game,
-        ctx,
-    )
-}
-
 /// Asynchronous selected-position start with the game's cap policy carried
-/// into the resulting session.
+/// into the resulting session. The blocking engine sequence runs on a worker
+/// thread so the UI never freezes on the engine's per-game `isready` barrier
+/// (a slow engine resetting its tables after `ucinewgame` would stall the
+/// click). The result lands in the returned channel, and the cloned
+/// [`egui::Context`] gets a repaint request alongside so an idle event loop
+/// picks it up immediately.
+#[cfg(test)]
 pub fn begin_start_with_game_and_cap(
     engine: Arc<Mutex<UciEngine>>,
     options: GameStartOptions,
@@ -1201,6 +1142,7 @@ pub fn begin_start_with_game_and_cap(
     begin_start_with_game_and_cap_and_book(engine, options, game, None, ctx)
 }
 
+#[cfg(test)]
 fn begin_start_with_game_and_cap_and_book(
     engine: Arc<Mutex<UciEngine>>,
     options: GameStartOptions,
@@ -1562,9 +1504,10 @@ impl GuiApp {
     }
 
     /// The setup popup's Play: hand the blocking start flow to a worker
-    /// thread ([`begin_start`]) so the engine's `isready` barriers never
-    /// freeze the UI; the result arrives through the start channel and
-    /// is applied in `logic`. Until then the popup's buttons stay disabled.
+    /// thread ([`begin_start_with_game_and_cap_and_book_and_personality`])
+    /// so the engine's `isready` barriers never freeze the UI; the result
+    /// arrives through the start channel and is applied in `logic`. Until
+    /// then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
         let personality = self
@@ -3703,9 +3646,16 @@ mod tests {
             }
             let before = ratings.clone();
             let engine = mock_engine("");
-            let mut session =
-                start_session_with_game(&engine, tc, Color::White, 1500, "Adrian", game)
-                    .expect("mock supports both game variants");
+            let mut session = start_session_with_game_and_cap(
+                &engine,
+                tc,
+                Color::White,
+                1500,
+                "Adrian",
+                game,
+                false,
+            )
+            .expect("mock supports both game variants");
             session.resign();
 
             let report = finish_game(session, &mut ratings, &dir.paths());
@@ -4623,13 +4573,14 @@ mod tests {
 
         for (game, tc, mode) in starts {
             let engine = mock_engine("");
-            let session = start_session_with_game(
+            let session = start_session_with_game_and_cap(
                 &engine,
                 tc,
                 Color::White,
                 1500,
                 "Adrian",
                 game,
+                false,
             )
             .expect("the mock starts both variants");
 
@@ -4757,7 +4708,12 @@ mod tests {
         let persisted =
             RatingSet::load_from(&dir.paths().rating_file).expect("the rating file is written");
         assert_eq!(persisted, ratings);
-        assert!(persisted.get_or_default(TimeControl::Blitz3Plus2).rating < 1500.0);
+        assert!(
+            persisted
+                .get_category_or_default(RatingCategory::StandardBlitz)
+                .rating
+                < 1500.0
+        );
 
         // The popup carries the outcome from the player's perspective.
         assert!(matches!(flow.overlay, Overlay::Result(_)));
@@ -4819,13 +4775,14 @@ mod tests {
         )
         .expect("the selected Chess960 start is valid");
         let initial_fen = initial.initial_fen();
-        let mut session = start_session_with_game(
+        let mut session = start_session_with_game_and_cap(
             &engine,
             TimeControl::Blitz3Plus2,
             Color::White,
             1500,
             "Adrian",
             initial,
+            false,
         )
         .expect("mock supports Chess960");
         player_plays(&mut session, Square::B1, Square::G1);
@@ -5180,12 +5137,17 @@ mod tests {
         // Arrange — the default mock declares UCI_Elo 1320..=3190.
         let engine = mock_engine("");
         // Act — the call returns immediately with the result channel.
-        let receiver = begin_start(
+        let receiver = begin_start_with_game_and_cap(
             engine,
-            TimeControl::Blitz3Plus2,
-            Color::White,
-            2000,
-            "Adrian".to_owned(),
+            GameStartOptions {
+                tc: TimeControl::Blitz3Plus2,
+                player_color: Color::White,
+                max_elo: 2000,
+                opponent_glicko: 2000,
+                player_name: "Adrian".to_owned(),
+                adaptive_engine_time_cap: false,
+            },
+            GameState::new(),
             egui::Context::default(),
         );
         // Assert — the worker delivers the session, bounded by the same
@@ -5203,12 +5165,17 @@ mod tests {
         // Arrange — a mock without the strength-limiting options.
         let engine = mock_engine("--no-limit-strength");
         // Act.
-        let receiver = begin_start(
+        let receiver = begin_start_with_game_and_cap(
             engine,
-            TimeControl::Blitz3Plus2,
-            Color::Black,
-            1500,
-            "Adrian".to_owned(),
+            GameStartOptions {
+                tc: TimeControl::Blitz3Plus2,
+                player_color: Color::Black,
+                max_elo: 1500,
+                opponent_glicko: 1500,
+                player_name: "Adrian".to_owned(),
+                adaptive_engine_time_cap: false,
+            },
+            GameState::new(),
             egui::Context::default(),
         );
         // Assert — the refusal reaches the channel just like the
@@ -5641,7 +5608,12 @@ mod tests {
         let persisted =
             RatingSet::load_from(&dir.paths().rating_file).expect("the rating file is written");
         assert_eq!(persisted, ratings);
-        assert!(persisted.get_or_default(TimeControl::Blitz3Plus2).rating < 1500.0);
+        assert!(
+            persisted
+                .get_category_or_default(RatingCategory::StandardBlitz)
+                .rating
+                < 1500.0
+        );
         let pgn = sole_pgn(&dir);
         assert!(pgn.contains("[Result \"0-1\"]\n"));
         assert!(pgn.contains("[Termination \"normal\"]\n"));
@@ -6183,16 +6155,10 @@ mod tests {
         assert!(paths.config_file.is_file());
         // No rated games yet: each independent category sits at the
         // provisional default.
-        for tc in TimeControl::ALL {
-            let rating = data.ratings.get_or_default(tc);
+        for category in crate::rating::RatingCategory::ALL {
+            let rating = data.ratings.get_category_or_default(category);
             assert_eq!(rating, Glicko2::default());
             assert!(rating.is_provisional());
-        }
-        for category in crate::rating::RatingCategory::ALL {
-            assert_eq!(
-                data.ratings.get_category_or_default(category),
-                Glicko2::default()
-            );
         }
         // A second run loads the very same state from disk.
         let again = boot_load(&paths).expect("second run loads");
@@ -6208,8 +6174,8 @@ mod tests {
         let paths = dir.paths();
         let first = boot_load(&paths).expect("first run");
         let mut ratings = first.ratings;
-        ratings.set(
-            TimeControl::Blitz3Plus2,
+        ratings.set_category(
+            RatingCategory::StandardBlitz,
             Glicko2 { rating: 1600.0, deviation: 200.0, volatility: 0.09 },
         );
         ratings.save_to(&paths.rating_file).expect("rating file is written");
@@ -6217,7 +6183,12 @@ mod tests {
         let data = boot_load(&paths).expect("second run loads");
         // Assert — the played rating survives the boot round trip.
         assert_eq!(data.ratings, ratings);
-        assert_eq!(data.ratings.get_or_default(TimeControl::Blitz3Plus2).rating, 1600.0);
+        assert_eq!(
+            data.ratings
+                .get_category_or_default(RatingCategory::StandardBlitz)
+                .rating,
+            1600.0
+        );
     }
 
     #[test]

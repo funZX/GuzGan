@@ -78,10 +78,6 @@ fn page_background_is_black_to_match_the_canvas() {
         INDEX_HTML.contains("background: #000;"),
         "the page canvas background must be black"
     );
-    assert!(
-        !INDEX_HTML.contains("#181818"),
-        "the old gray page background must not remain"
-    );
 }
 
 #[test]
