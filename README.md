@@ -95,7 +95,7 @@ openings_book_enabled = true
 openings_book_path = "/path/to/openings.bin"
 ```
 
-The generated `openings_book_path` defaults to the running executable's absolute parent directory joined with `rodent.bin`. Set `openings_book_path` to override that location; an absolute override is not rebased, while a relative override resolves from the directory where you launched GuzGan. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
+The generated `openings_book_path` defaults to the running executable's absolute parent directory joined with `books/rodent.bin`. Set `openings_book_path` to override that location; an absolute override is not rebased, while a relative override resolves from the directory where you launched GuzGan. A missing, unreadable, invalid, or non-matching book does not prevent play: GuzGan falls back to asking the UCI engine to move. With a matching standard-chess position, it randomly selects among legal book moves weighted by their Polyglot weights. Chess960 lookup is unsupported, so those engine turns go to UCI instead.
 
 When using Rodent IV's `Personality` option, it is recommended to set `openings_book_enabled = false` so GuzGan's external book does not override Rodent's personality-specific opening choices.
 
@@ -155,7 +155,7 @@ Stockfish does not need its own opening-book support: GuzGan handles Polyglot bo
 
 ```toml
 openings_book_enabled = true
-openings_book_path = "/absolute/path/to/rodent.bin"
+openings_book_path = "/absolute/path/to/books/rodent.bin"
 ```
 
 To save Stockfish's UCI/debug output, append this engine option to `config.toml`:

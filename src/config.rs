@@ -43,7 +43,9 @@ const CONFIG_FILE: &str = "config.toml";
 const GAMES_DIR: &str = "games";
 /// Four-category rating state file.
 const CATEGORY_RATING_FILE: &str = "rating_categories.json";
-/// Default Polyglot opening book file name beside the application executable.
+/// Default Polyglot opening book directory beside the application executable.
+const POLYGLOT_BOOK_DIR: &str = "books";
+/// Default Polyglot opening book file inside [`POLYGLOT_BOOK_DIR`].
 const POLYGLOT_BOOK_FILE: &str = "rodent.bin";
 /// Persisted scale must match the responsive layout's supported range.
 const MIN_WINDOW_SCALE: f32 = 0.5;
@@ -87,6 +89,7 @@ fn default_openings_book_path_from_exe(exe_path: &Path) -> PathBuf {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+        .join(POLYGLOT_BOOK_DIR)
         .join(POLYGLOT_BOOK_FILE)
 }
 
@@ -100,9 +103,13 @@ fn default_openings_book_path() -> PathBuf {
         .or_else(|| {
             env::current_dir()
                 .ok()
-                .map(|directory| directory.join(POLYGLOT_BOOK_FILE))
+                .map(|directory| directory.join(POLYGLOT_BOOK_DIR).join(POLYGLOT_BOOK_FILE))
         })
-        .unwrap_or_else(|| PathBuf::from(std::path::MAIN_SEPARATOR.to_string()).join(POLYGLOT_BOOK_FILE))
+        .unwrap_or_else(|| {
+            PathBuf::from(std::path::MAIN_SEPARATOR.to_string())
+                .join(POLYGLOT_BOOK_DIR)
+                .join(POLYGLOT_BOOK_FILE)
+        })
 }
 
 /// Resolve a configured path against the directory from which GuzGan was
@@ -147,7 +154,7 @@ sound = true                   # play a wooden click when the engine moves
 chess960 = true                # show the Chess960 new-game toolbar option
 adaptive_engine_time_cap = true # cap engine move time according to the game clock
 openings_book_enabled = false  # use the optional Polyglot opening book for engine moves
-openings_book_path = "{openings_book_path}" # rodent.bin beside the GuzGan executable
+openings_book_path = "{openings_book_path}" # books/rodent.bin beside the GuzGan executable
 
 # Engine parameters sent once after the UCI handshake at startup (NOT editable from the UI)
 [[engine_option]]
@@ -207,8 +214,9 @@ pub struct Config {
     /// book. Optional; defaults to disabled.
     #[serde(default)]
     pub openings_book_enabled: bool,
-    /// Polyglot `.bin` book path. Optional; defaults to `rodent.bin` beside the
-    /// running executable. Config loading does not require the file to exist.
+    /// Polyglot `.bin` book path. Optional; defaults to `books/rodent.bin`
+    /// beside the running executable. Config loading does not require the file
+    /// to exist.
     #[cfg_attr(
         not(target_arch = "wasm32"),
         serde(default = "default_openings_book_path")
@@ -1078,14 +1086,20 @@ mod tests {
         let book_path = default_openings_book_path_from_exe(&exe);
 
         assert!(book_path.is_absolute(), "{book_path:?}");
-        assert_eq!(book_path.parent(), exe.parent());
+        assert_eq!(
+            book_path.parent().and_then(Path::file_name).and_then(|name| name.to_str()),
+            Some("books")
+        );
         assert_eq!(
             book_path.file_name().and_then(|name| name.to_str()),
             Some("rodent.bin")
         );
         assert_eq!(
             book_path,
-            exe.parent().expect("executable parent").join("rodent.bin")
+            exe.parent()
+                .expect("executable parent")
+                .join("books")
+                .join("rodent.bin")
         );
     }
 

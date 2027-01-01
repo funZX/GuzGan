@@ -407,7 +407,11 @@ mod opening_book_integration_tests {
             // deterministic read failure without relying on host permissions.
             let dir = TempDir::new("unavailable-paths");
             let cases = [
-                ("default-missing", dir.0.join("exe").join("rodent.bin"), false),
+                (
+                    "default-missing",
+                    dir.0.join("exe").join("books").join("rodent.bin"),
+                    false,
+                ),
                 ("override-missing", dir.0.join("custom.bin"), false),
                 ("default-unreadable", dir.0.join("blocked-default.bin"), true),
                 ("override-unreadable", dir.0.join("blocked-override.bin"), true),
