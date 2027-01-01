@@ -18,7 +18,7 @@ use shakmaty::{CastlingMode, Color, Move};
 use crate::clock::{self, Clock, TimeControl};
 use crate::engine::{EngineClockTimes, EngineEvent};
 use crate::game::{DrawReason, GameOutcome, GameState, PremoveIntent, TakebackError};
-use crate::ui_flow::{PlayableSession, StandingScore, flag_outcome};
+use crate::ui_flow::{PlayableSession, StandingScore, flag_outcome, glicko_slider_bounds};
 use crate::web_lifecycle::GameReadyTransition;
 use crate::web_results::{WebGameResult, WebSessionResults};
 
@@ -28,7 +28,8 @@ pub struct WebSessionSetup {
     pub tc: TimeControl,
     pub player_color: Color,
     pub max_elo: i64,
-    /// Slider-selected Glicko-2 strength for the post-game rating update.
+    /// Slider-selected Glicko-2 strength for the post-game rating update
+    /// and opening-book depth.
     pub selected_glicko: i64,
     pub elo_bounds: (i64, i64),
     pub adaptive_engine_time_cap: bool,
@@ -54,7 +55,7 @@ pub struct WebGameSession {
     pub orientation: crate::board::Orientation,
     pub max_elo: i64,
     /// Slider-selected Glicko-2 strength used as the engine opponent
-    /// rating in post-game Glicko-2 updates.
+    /// rating in post-game Glicko-2 updates and to derive the book cap.
     pub selected_glicko: i64,
     pub elo_bounds: (i64, i64),
     pub adaptive_engine_time_cap: bool,
@@ -275,10 +276,11 @@ impl WebGameSession {
                 bounded_i32(self.elo_bounds.1),
             )
         });
+        let (min_glicko, max_glicko) = glicko_slider_bounds(self.elo_bounds);
         let allow_own_book = clock::opening_book_depth(
-            self.max_elo,
-            self.elo_bounds.0,
-            self.elo_bounds.1,
+            self.selected_glicko,
+            min_glicko,
+            max_glicko,
         )
         .allows_move_at_ply(self.game.uci_history().len());
         Some(EngineSearchRequest {

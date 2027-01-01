@@ -91,13 +91,12 @@ use crate::style;
 pub use crate::ui_flow::{
     BOARD_TARGET_PX, Overlay, PlayableSession, ResultPopup, ReviewState, StandingScore,
     ToolbarAction, clamp_elo, color_name, effective_elo_bounds, engine_display_name, flag_outcome,
-    outcome_score, rating_category_for, review_key_action,
+    glicko_slider_bounds, outcome_score, rating_category_for, review_key_action,
 };
 #[cfg(test)]
 pub use crate::ui_flow::{
     ResultKind, ResultPresentation, action_available, clock_display, clock_order, fide_to_glicko,
-    glicko_slider_bounds, glicko_to_fide, outcome_headline, result_presentation,
-    result_symbol_kind, toolbar_offers,
+    glicko_to_fide, outcome_headline, result_presentation, result_symbol_kind, toolbar_offers,
 };
 pub use crate::ui_widgets::{
     PopupClick, flow_board_ui, personality_popup_ui, result_popup_ui, setup_popup_ui,
@@ -533,7 +532,7 @@ pub struct GameSession {
     pub adaptive_engine_time_cap: bool,
     /// Loaded book shared by engine-turn scheduling workers.
     opening_book: Option<Arc<PolyglotBook>>,
-    /// Elo-derived book cap measured from the game's initial position.
+    /// Glicko-2-derived book cap measured from the game's initial position.
     opening_book_depth: BookDepth,
     /// Engine `id name` for the PGN headers.
     pub engine_name: String,
@@ -955,7 +954,8 @@ pub struct GameStartOptions {
     /// FIDE Elo to send as `UCI_Elo` (clamped into the engine's declared
     /// bounds at start).
     pub max_elo: i64,
-    /// Slider-selected Glicko-2 strength for the post-game rating update.
+    /// Slider-selected Glicko-2 strength for the post-game rating update
+    /// and opening-book depth.
     pub opponent_glicko: i64,
     pub player_name: String,
     pub adaptive_engine_time_cap: bool,
@@ -1071,6 +1071,9 @@ fn start_session_with_game_and_cap_and_book_and_personality(
     };
     let (request_result_sender, request_results) = mpsc::channel();
     let (book_move_sender, book_moves) = mpsc::channel();
+    let (min_glicko, max_glicko) = glicko_slider_bounds(elo_bounds);
+    let opening_book_depth =
+        clock::opening_book_depth(options.opponent_glicko, min_glicko, max_glicko);
     let mut session = GameSession {
         game,
         clock: Clock::new(options.tc),
@@ -1080,11 +1083,7 @@ fn start_session_with_game_and_cap_and_book_and_personality(
         elo_bounds,
         adaptive_engine_time_cap: options.adaptive_engine_time_cap,
         opening_book,
-        opening_book_depth: clock::opening_book_depth(
-            effective_elo,
-            elo_bounds.0,
-            elo_bounds.1,
-        ),
+        opening_book_depth,
         engine_name,
         player_name: options.player_name,
         engine: Arc::clone(engine),
@@ -5158,6 +5157,34 @@ mod tests {
             .expect("the mock supports strength limiting");
         assert_eq!(session.player_color, Color::White);
         assert_eq!(session.max_elo, 2000);
+    }
+
+    #[test]
+    fn begin_start_derives_opening_book_depth_from_glicko_slider_bounds() {
+        // Arrange — the mock declares FIDE 1320..=3190, mapping to
+        // Glicko-2 1684..=3568. Glicko 1960 is early in the second band.
+        let engine = mock_engine("");
+        let receiver = begin_start_with_game_and_cap(
+            engine,
+            GameStartOptions {
+                tc: TimeControl::Blitz3Plus2,
+                player_color: Color::White,
+                max_elo: glicko_to_fide(1_960),
+                opponent_glicko: 1_960,
+                player_name: "Adrian".to_owned(),
+                adaptive_engine_time_cap: false,
+            },
+            GameState::new(),
+            egui::Context::default(),
+        );
+        // Act
+        let session = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker always sends one result")
+            .expect("the mock supports strength limiting");
+        // Assert — the cap follows the slider's Glicko-2 value and bounds
+        // (second band -> 6 plies), not the converted FIDE UCI_Elo.
+        assert_eq!(session.opening_book_depth, BookDepth::Plies(6));
     }
 
     #[test]

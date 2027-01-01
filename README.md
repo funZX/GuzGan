@@ -99,9 +99,9 @@ The generated `openings_book_path` defaults to the running executable's absolute
 
 When using Rodent IV's `Personality` option, it is recommended to set `openings_book_enabled = false` so GuzGan's external book does not override Rodent's personality-specific opening choices.
 
-The selected engine Elo sets a book-depth cap. GuzGan splits the engine's declared `UCI_Elo` range into seven equal-width bands; the highest Elo is unlimited:
+The selected Glicko-2 strength sets a book-depth cap. GuzGan splits the slider's Glicko-2 range (derived from the engine's declared FIDE `UCI_Elo` bounds) into seven equal-width bands; the highest Glicko-2 value is unlimited:
 
-| Elo band, low to high | Maximum book depth |
+| Glicko-2 band, low to high | Maximum book depth |
 | --- | ---: |
 | 1 | 4 plies |
 | 2 | 6 plies |
@@ -109,7 +109,7 @@ The selected engine Elo sets a book-depth cap. GuzGan splits the engine's declar
 | 4 | 14 plies |
 | 5 | 18 plies |
 | 6 | 24 plies |
-| 7 (including the maximum Elo) | Unlimited |
+| 7 (including the maximum Glicko-2 value) | Unlimited |
 
 Depth counts individual plies from the game's starting position, including moves by both sides; a cap of 4 allows book moves only from positions before the fifth ply.
 

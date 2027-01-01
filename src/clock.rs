@@ -137,7 +137,7 @@ pub const ADAPTIVE_CAP_RESPONSE_MARGIN: Duration = Duration::from_millis(100);
 /// Minimum response headroom for positive caps that are too small for 10%.
 const ADAPTIVE_CAP_MIN_RESPONSE_MARGIN: Duration = Duration::from_millis(1);
 
-/// Maximum opening-book depth derived from the selected engine Elo.
+/// Maximum opening-book depth derived from the selected Glicko-2 strength.
 ///
 /// Finite values are plies counted from the game's starting position,
 /// including both players' moves. [`BookDepth::allows_move_at_ply`] takes
@@ -161,34 +161,34 @@ impl BookDepth {
     }
 }
 
-/// Map selected engine Elo to an opening-book depth using the declared
-/// `UCI_Elo` range.
+/// Map selected Glicko-2 strength to an opening-book depth using the
+/// slider's Glicko-2 range.
 ///
 /// The selected value is clamped before band selection. The valid range is
 /// split into seven equal-width bands, from 4 plies through unlimited;
-/// the exact maximum Elo is always unlimited. Degenerate bounds therefore
-/// map to unlimited, while reversed (invalid) bounds conservatively use the
-/// shallowest cap because no meaningful Elo span exists.
+/// the exact maximum Glicko-2 value is always unlimited. Degenerate bounds
+/// therefore map to unlimited, while reversed (invalid) bounds
+/// conservatively use the shallowest cap because no meaningful span exists.
 #[must_use]
-pub fn opening_book_depth(selected_elo: i64, min_elo: i64, max_elo: i64) -> BookDepth {
-    if min_elo > max_elo {
+pub fn opening_book_depth(selected_glicko: i64, min_glicko: i64, max_glicko: i64) -> BookDepth {
+    if min_glicko > max_glicko {
         return BookDepth::Plies(4);
     }
 
-    let selected_elo = if selected_elo < min_elo {
-        min_elo
-    } else if selected_elo > max_elo {
-        max_elo
+    let selected_glicko = if selected_glicko < min_glicko {
+        min_glicko
+    } else if selected_glicko > max_glicko {
+        max_glicko
     } else {
-        selected_elo
+        selected_glicko
     };
 
-    if selected_elo == max_elo {
+    if selected_glicko == max_glicko {
         return BookDepth::Unlimited;
     }
 
-    let span = (i128::from(max_elo) - i128::from(min_elo)) as u128;
-    let offset = (i128::from(selected_elo) - i128::from(min_elo)) as u128;
+    let span = (i128::from(max_glicko) - i128::from(min_glicko)) as u128;
+    let offset = (i128::from(selected_glicko) - i128::from(min_glicko)) as u128;
     let band = (offset * 7 / span) as usize;
     match band {
         0 => BookDepth::Plies(4),
@@ -629,44 +629,54 @@ mod tests {
     }
 
     #[test]
-    fn opening_book_elo_bands_change_at_each_equal_width_boundary() {
+    fn opening_book_glicko_bands_change_at_each_equal_width_boundary() {
         let expected = [
-            (1_000, BookDepth::Plies(4)),
-            (1_099, BookDepth::Plies(4)),
-            (1_100, BookDepth::Plies(6)),
-            (1_199, BookDepth::Plies(6)),
-            (1_200, BookDepth::Plies(10)),
-            (1_299, BookDepth::Plies(10)),
-            (1_300, BookDepth::Plies(14)),
-            (1_399, BookDepth::Plies(14)),
-            (1_400, BookDepth::Plies(18)),
-            (1_499, BookDepth::Plies(18)),
-            (1_500, BookDepth::Plies(24)),
-            (1_599, BookDepth::Plies(24)),
-            (1_600, BookDepth::Unlimited),
-            (1_700, BookDepth::Unlimited),
+            (1_120, BookDepth::Plies(4)),
+            (1_415, BookDepth::Plies(4)),
+            (1_416, BookDepth::Plies(6)),
+            (1_711, BookDepth::Plies(6)),
+            (1_712, BookDepth::Plies(10)),
+            (2_007, BookDepth::Plies(10)),
+            (2_008, BookDepth::Plies(14)),
+            (2_302, BookDepth::Plies(14)),
+            (2_303, BookDepth::Plies(18)),
+            (2_598, BookDepth::Plies(18)),
+            (2_599, BookDepth::Plies(24)),
+            (2_894, BookDepth::Plies(24)),
+            (2_895, BookDepth::Unlimited),
+            (3_190, BookDepth::Unlimited),
         ];
 
-        for (elo, expected_depth) in expected {
-            assert_eq!(opening_book_depth(elo, 1_000, 1_700), expected_depth, "{elo}");
+        for (glicko, expected_depth) in expected {
+            assert_eq!(
+                opening_book_depth(glicko, 1_120, 3_190),
+                expected_depth,
+                "{glicko}"
+            );
         }
     }
 
     #[test]
-    fn opening_book_depth_clamps_elo_and_handles_degenerate_or_reversed_bounds() {
+    fn opening_book_depth_clamps_glicko_and_handles_degenerate_or_reversed_bounds() {
         assert_eq!(
-            opening_book_depth(500, 1_000, 1_700),
+            opening_book_depth(500, 1_120, 3_190),
             BookDepth::Plies(4)
         );
-        assert_eq!(opening_book_depth(2_000, 1_000, 1_700), BookDepth::Unlimited);
+        assert_eq!(
+            opening_book_depth(4_000, 1_120, 3_190),
+            BookDepth::Unlimited
+        );
 
-        // With no Elo span, the selected value clamps to the exact maximum.
-        assert_eq!(opening_book_depth(1_000, 1_500, 1_500), BookDepth::Unlimited);
+        // With no Glicko span, the selected value clamps to the exact maximum.
+        assert_eq!(
+            opening_book_depth(2_000, 1_500, 1_500),
+            BookDepth::Unlimited
+        );
 
         // A reversed declaration has no usable bands; fail conservatively.
-        for selected in [500, 1_500, 2_500] {
+        for selected in [500, 2_000, 4_000] {
             assert_eq!(
-                opening_book_depth(selected, 2_000, 1_000),
+                opening_book_depth(selected, 3_190, 1_120),
                 BookDepth::Plies(4)
             );
         }

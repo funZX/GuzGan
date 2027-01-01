@@ -386,10 +386,25 @@ fn search_requests_carry_history_clock_and_optional_cap() {
 }
 
 #[test]
-fn internal_book_permission_uses_selected_elo_and_absolute_ply_boundary() {
-    let history = ["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "g8f6"];
+fn internal_book_permission_uses_glicko_slider_and_absolute_ply_boundary() {
+    let history = [
+        "e2e4",
+        "e7e5",
+        "g1f3",
+        "b8c6",
+        "f1c4",
+        "g8f6",
+        "d2d3",
+        "d7d6",
+        "b1c3",
+        "c8e6",
+    ];
+    // Slider bounds for FIDE 800..=2800 are Glicko 1120..=3190;
+    // Glicko 1712 starts the third band (10 plies).
+    let selected_glicko = 1_712;
+    let max_elo = ui_flow::glicko_to_fide(selected_glicko);
 
-    for (plies, expected) in [(3, true), (4, false), (6, false)] {
+    for (plies, expected) in [(3, true), (6, true), (9, true), (10, false)] {
         let mut game = GameState::new();
         for uci in history.iter().take(plies) {
             game.apply_uci(uci)
@@ -400,8 +415,8 @@ fn internal_book_permission_uses_selected_elo_and_absolute_ply_boundary() {
             game,
             tc: TimeControl::Blitz3Plus2,
             player_color,
-            max_elo: 800,
-            selected_glicko: 800,
+            max_elo,
+            selected_glicko,
             elo_bounds: (800, 2800),
             adaptive_engine_time_cap: false,
             player_name: "Player".to_owned(),
