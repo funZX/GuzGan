@@ -91,12 +91,13 @@ use crate::style;
 pub use crate::ui_flow::{
     BOARD_TARGET_PX, Overlay, PlayableSession, ResultPopup, ReviewState, StandingScore,
     ToolbarAction, clamp_elo, color_name, effective_elo_bounds, engine_display_name, flag_outcome,
-    glicko_slider_bounds, outcome_score, rating_category_for, review_key_action,
+    outcome_score, rating_category_for, review_key_action,
 };
 #[cfg(test)]
 pub use crate::ui_flow::{
     ResultKind, ResultPresentation, action_available, clock_display, clock_order, fide_to_glicko,
-    glicko_to_fide, outcome_headline, result_presentation, result_symbol_kind, toolbar_offers,
+    glicko_slider_bounds, glicko_to_fide, outcome_headline, result_presentation,
+    result_symbol_kind, toolbar_offers,
 };
 pub use crate::ui_widgets::{
     PopupClick, flow_board_ui, personality_popup_ui, result_popup_ui, setup_popup_ui,
@@ -1071,9 +1072,7 @@ fn start_session_with_game_and_cap_and_book_and_personality(
     };
     let (request_result_sender, request_results) = mpsc::channel();
     let (book_move_sender, book_moves) = mpsc::channel();
-    let (min_glicko, max_glicko) = glicko_slider_bounds(elo_bounds);
-    let opening_book_depth =
-        clock::opening_book_depth(options.opponent_glicko, min_glicko, max_glicko);
+    let opening_book_depth = clock::opening_book_depth(options.opponent_glicko);
     let mut session = GameSession {
         game,
         clock: Clock::new(options.tc),
@@ -5160,9 +5159,10 @@ mod tests {
     }
 
     #[test]
-    fn begin_start_derives_opening_book_depth_from_glicko_slider_bounds() {
-        // Arrange — the mock declares FIDE 1320..=3190, mapping to
-        // Glicko-2 1684..=3568. Glicko 1960 is early in the second band.
+    fn begin_start_derives_opening_book_depth_from_fixed_glicko_thresholds() {
+        // Arrange — the mock declares FIDE 1320..=3190, which would put
+        // Glicko 1960 in the second relative band, but fixed thresholds
+        // place it in the 10-ply band (1712..=2007).
         let engine = mock_engine("");
         let receiver = begin_start_with_game_and_cap(
             engine,
@@ -5182,9 +5182,9 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the worker always sends one result")
             .expect("the mock supports strength limiting");
-        // Assert — the cap follows the slider's Glicko-2 value and bounds
-        // (second band -> 6 plies), not the converted FIDE UCI_Elo.
-        assert_eq!(session.opening_book_depth, BookDepth::Plies(6));
+        // Assert — the cap follows fixed Glicko thresholds, not the engine's
+        // declared bounds or the converted FIDE UCI_Elo.
+        assert_eq!(session.opening_book_depth, BookDepth::Plies(10));
     }
 
     #[test]

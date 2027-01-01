@@ -18,7 +18,7 @@ use shakmaty::{CastlingMode, Color, Move};
 use crate::clock::{self, Clock, TimeControl};
 use crate::engine::{EngineClockTimes, EngineEvent};
 use crate::game::{DrawReason, GameOutcome, GameState, PremoveIntent, TakebackError};
-use crate::ui_flow::{PlayableSession, StandingScore, flag_outcome, glicko_slider_bounds};
+use crate::ui_flow::{PlayableSession, StandingScore, flag_outcome};
 use crate::web_lifecycle::GameReadyTransition;
 use crate::web_results::{WebGameResult, WebSessionResults};
 
@@ -276,13 +276,8 @@ impl WebGameSession {
                 bounded_i32(self.elo_bounds.1),
             )
         });
-        let (min_glicko, max_glicko) = glicko_slider_bounds(self.elo_bounds);
-        let allow_own_book = clock::opening_book_depth(
-            self.selected_glicko,
-            min_glicko,
-            max_glicko,
-        )
-        .allows_move_at_ply(self.game.uci_history().len());
+        let allow_own_book = clock::opening_book_depth(self.selected_glicko)
+            .allows_move_at_ply(self.game.uci_history().len());
         Some(EngineSearchRequest {
             initial_fen,
             moves: self.game.uci_history().to_vec(),

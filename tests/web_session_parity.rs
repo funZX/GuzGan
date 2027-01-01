@@ -386,7 +386,7 @@ fn search_requests_carry_history_clock_and_optional_cap() {
 }
 
 #[test]
-fn internal_book_permission_uses_glicko_slider_and_absolute_ply_boundary() {
+fn internal_book_permission_uses_fixed_glicko_threshold_and_absolute_ply_boundary() {
     let history = [
         "e2e4",
         "e7e5",
@@ -399,8 +399,8 @@ fn internal_book_permission_uses_glicko_slider_and_absolute_ply_boundary() {
         "b1c3",
         "c8e6",
     ];
-    // Slider bounds for FIDE 800..=2800 are Glicko 1120..=3190;
-    // Glicko 1712 starts the third band (10 plies).
+    // Fixed Glicko threshold 1712 starts the 10-ply band regardless of
+    // the engine's FIDE bounds (here 1320..=3190).
     let selected_glicko = 1_712;
     let max_elo = ui_flow::glicko_to_fide(selected_glicko);
 
@@ -417,7 +417,7 @@ fn internal_book_permission_uses_glicko_slider_and_absolute_ply_boundary() {
             player_color,
             max_elo,
             selected_glicko,
-            elo_bounds: (800, 2800),
+            elo_bounds: (1320, 3190),
             adaptive_engine_time_cap: false,
             player_name: "Player".to_owned(),
             engine_name: "Rodent IV".to_owned(),
