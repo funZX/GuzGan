@@ -1,4 +1,4 @@
-# GuzGan
+# GuzGan - Calibrated UCI Engine Training
 
 GuzGan is a focused chess-training app for rated games against a UCI engine. Choose a time control, your color, and the engine’s maximum Elo, then play. Ratings are kept independently for each chess variant and speed group, and games are saved as PGN files.
 
