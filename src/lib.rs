@@ -24,6 +24,10 @@ mod ui_flow;
 mod ui_widgets;
 
 #[cfg(target_arch = "wasm32")]
+#[path = "app_flow.rs"]
+mod app_flow;
+
+#[cfg(target_arch = "wasm32")]
 #[path = "web_layout.rs"]
 mod web_layout;
 
@@ -47,9 +51,9 @@ mod rodent;
 #[path = "style.rs"]
 mod style;
 
-#[cfg(any(target_arch = "wasm32", test))]
-#[path = "web_lifecycle.rs"]
-mod web_lifecycle;
+#[cfg(target_arch = "wasm32")]
+#[path = "session_core.rs"]
+mod session_core;
 
 #[cfg(any(target_arch = "wasm32", test))]
 #[path = "pgn.rs"]
@@ -60,8 +64,8 @@ mod pgn;
 mod rating;
 
 #[cfg(any(target_arch = "wasm32", test))]
-#[path = "web_results.rs"]
-mod web_results;
+#[path = "session_results.rs"]
+mod session_results;
 
 #[cfg(target_arch = "wasm32")]
 #[path = "web_session.rs"]

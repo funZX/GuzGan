@@ -43,11 +43,11 @@ mod ui_flow;
 #[path = "../src/ui_widgets.rs"]
 mod ui_widgets;
 
-#[path = "../src/web_lifecycle.rs"]
-mod web_lifecycle;
+#[path = "../src/session_core.rs"]
+mod session_core;
 
-#[path = "../src/web_results.rs"]
-mod web_results;
+#[path = "../src/session_results.rs"]
+mod session_results;
 
 #[path = "../src/web_session.rs"]
 mod web_session;
@@ -61,8 +61,7 @@ use clock::TimeControl;
 use engine::EngineEvent;
 use game::{GameOutcome, GameState, PremoveIntent, WinReason, chess960_from_scharnagl};
 use ui_flow::{PlayableSession, StandingScore};
-use web_lifecycle::game_ready_transition;
-use web_results::WebSessionResults;
+use session_results::SessionResults;
 use web_session::{WebGameSession, WebSessionSetup};
 
 fn session_with(player_color: Color, tc: TimeControl) -> WebGameSession {
@@ -77,8 +76,7 @@ fn session_with(player_color: Color, tc: TimeControl) -> WebGameSession {
         player_name: "Player".to_owned(),
         engine_name: "Rodent IV".to_owned(),
     });
-    let transition = game_ready_transition(session.game.turn(), player_color);
-    session.on_game_ready(transition);
+    session.on_game_ready();
     session
 }
 
@@ -422,7 +420,7 @@ fn internal_book_permission_uses_fixed_glicko_threshold_and_absolute_ply_boundar
             player_name: "Player".to_owned(),
             engine_name: "Rodent IV".to_owned(),
         });
-        session.on_game_ready(game_ready_transition(session.game.turn(), player_color));
+        session.on_game_ready();
 
         let request = session
             .take_engine_search_request()
@@ -447,8 +445,7 @@ fn chess960_search_requests_include_the_initial_fen() {
         player_name: "Player".to_owned(),
         engine_name: "Rodent IV".to_owned(),
     });
-    let transition = game_ready_transition(session.game.turn(), Color::White);
-    session.on_game_ready(transition);
+    session.on_game_ready();
     let movement = session
         .game
         .legal_moves()
@@ -469,7 +466,7 @@ fn chess960_search_requests_include_the_initial_fen() {
 fn finished_games_are_recorded_in_session_results_once() {
     let mut session = white_session();
     session.resign();
-    let mut results = WebSessionResults::default();
+    let mut results = SessionResults::default();
     session.record_finished(&mut results);
     session.record_finished(&mut results);
     assert_eq!(results.records().len(), 1);

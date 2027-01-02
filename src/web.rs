@@ -8,6 +8,10 @@ use eframe::egui;
 use shakmaty::CastlingMode;
 use wasm_bindgen::prelude::*;
 
+use crate::app_flow::{
+    GameStartOptions, apply_review_key, committed_personality, dispatch_engine_event,
+    dispatch_popup_click, engine_personality_selection, take_finished_game,
+};
 use crate::board::{self, BoardAction};
 use crate::config::{self, Config};
 use crate::engine::web_client::{WebClientEvent, WebUciClient};
@@ -17,22 +21,19 @@ use crate::rodent::PersonalitySelection;
 use crate::sound::SoundPlayer;
 use crate::style;
 use crate::ui_flow::{
-    Flow as GenericFlow, Overlay, ResultPopup, ReviewState, Screen as GenericScreen,
-    ToolbarAction, clamp_elo, effective_elo_bounds, engine_display_name, glicko_slider_bounds,
-    glicko_to_fide, review_key_action,
+    FALLBACK_ELO_BOUNDS, Flow as GenericFlow, Overlay, ResultPopup, Screen as GenericScreen,
+    ToolbarAction, effective_elo_bounds, engine_display_name,
 };
 use crate::ui_widgets::{
     PopupClick, flow_board_ui, result_popup_ui, setup_popup_ui, setup_rating_rows,
     personality_popup_ui, toolbar_panel_ui,
 };
 use crate::web_layout;
-use crate::web_lifecycle::game_ready_transition;
-use crate::web_results::WebSessionResults;
+use crate::session_results::SessionResults;
 use crate::web_session::{WebGameSession, WebSessionSetup};
 
 const WEB_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const LIVE_REPAINT: Duration = Duration::from_millis(100);
-const FALLBACK_ELO_BOUNDS: (i64, i64) = (1320, 3190);
 
 type Screen = GenericScreen<WebGameSession>;
 type Flow = GenericFlow<WebGameSession>;
@@ -123,7 +124,7 @@ struct WebApp {
     /// Session-only profile selection supplied by the engine handshake.
     personality_selection: Option<PersonalitySelection>,
     sound: SoundPlayer,
-    session_results: WebSessionResults,
+    session_results: SessionResults,
     chess960_enabled: bool,
     previous_frame_time: Option<f64>,
 }
@@ -151,7 +152,7 @@ impl WebApp {
             flow: Flow::new(FALLBACK_ELO_BOUNDS),
             personality_selection: None,
             sound,
-            session_results: WebSessionResults::default(),
+            session_results: SessionResults::default(),
             previous_frame_time: None,
         })
     }
@@ -167,7 +168,7 @@ impl WebApp {
             flow,
             personality_selection: None,
             sound: SoundPlayer::new(false),
-            session_results: WebSessionResults::default(),
+            session_results: SessionResults::default(),
             chess960_enabled: false,
             previous_frame_time: None,
         }
@@ -179,28 +180,14 @@ impl WebApp {
             .as_ref()
             .map(|engine| effective_elo_bounds(engine.elo_bounds()))
             .unwrap_or(FALLBACK_ELO_BOUNDS);
-        self.flow.setup.elo_bounds = bounds;
-        self.flow.setup.selected_glicko = clamp_elo(
-            self.flow.setup.selected_glicko,
-            glicko_slider_bounds(bounds),
-        );
-        let configured_personality = self
-            .config
-            .as_ref()
-            .and_then(|config| {
-                config
-                    .engine_options
-                    .iter()
-                    .find(|option| option.name.eq_ignore_ascii_case("Personality"))
-            })
-            .map(|option| option.value.as_str());
+        self.flow.setup.apply_engine_bounds(bounds);
         let declaration = self
             .engine
             .as_ref()
             .and_then(|engine| engine.option_declaration("Personality"));
-        self.personality_selection = Some(PersonalitySelection::new(
+        self.personality_selection = Some(engine_personality_selection(
             declaration,
-            configured_personality,
+            self.config.as_ref(),
         ));
     }
 
@@ -219,24 +206,13 @@ impl WebApp {
         let Some(mut session) = self.pending_game.take() else {
             return;
         };
-        let transition = game_ready_transition(session.game.turn(), session.player_color);
-        session.on_game_ready(transition);
+        session.on_game_ready();
         self.flow.setup.starting = false;
         self.flow.apply_start_result(Ok(session));
     }
 
     fn handle_game_event(&mut self, event: EngineEvent) {
-        let engine_moved = match self.flow.playing_session_mut() {
-            Some(session) => {
-                let is_game_event = matches!(
-                    &event,
-                    EngineEvent::BestMove { .. } | EngineEvent::Score { .. }
-                );
-                is_game_event && session.on_engine_event(event)
-            }
-            None => false,
-        };
-        if engine_moved {
+        if dispatch_engine_event(&mut self.flow, event) {
             self.sound.piece_moved();
         }
     }
@@ -255,42 +231,35 @@ impl WebApp {
         if self.flow.setup.starting {
             return;
         }
-        let tc = self.flow.setup.tc;
-        let player_color = self.flow.setup.player_color;
         let game = self.flow.selected_start.clone();
-        let player_name = self
-            .config
-            .as_ref()
-            .map_or_else(|| "Player".to_owned(), |config| config.player_name.clone());
-        let adaptive_engine_time_cap = self
-            .config
-            .as_ref()
-            .is_some_and(|config| config.adaptive_engine_time_cap);
         let chess960 = game.castling_mode() == CastlingMode::Chess960;
-        let personality = self
-            .personality_selection
+        let personality = committed_personality(self.personality_selection.as_ref());
+        let Some(options) = self
+            .config
             .as_ref()
-            .and_then(PersonalitySelection::committed);
-
+            .map(|config| GameStartOptions::from_setup(&self.flow.setup, config))
+        else {
+            self.flow.setup.error = Some("the browser engine is unavailable".to_owned());
+            return;
+        };
         let Some(engine) = self.engine.as_mut() else {
             self.flow.setup.error = Some("the browser engine is unavailable".to_owned());
             return;
         };
         let bounds = effective_elo_bounds(engine.elo_bounds());
-        let selected_glicko = self.flow.setup.selected_glicko;
-        let requested_elo = clamp_elo(glicko_to_fide(selected_glicko), bounds);
         let engine_name = engine_display_name(engine.engine_name());
-        match engine.start_game(requested_elo, chess960, personality) {
+        match engine.start_game(options.max_elo, chess960, personality) {
             Ok(max_elo) => {
+                let selected_glicko = options.selected_glicko;
                 self.pending_game = Some(WebGameSession::new(WebSessionSetup {
                     game,
-                    tc,
-                    player_color,
+                    tc: options.tc,
+                    player_color: options.player_color,
                     max_elo,
                     selected_glicko,
                     elo_bounds: bounds,
-                    adaptive_engine_time_cap,
-                    player_name,
+                    adaptive_engine_time_cap: options.adaptive_engine_time_cap,
+                    player_name: options.player_name,
                     engine_name,
                 }));
                 self.flow.setup.elo_bounds = bounds;
@@ -329,24 +298,10 @@ impl WebApp {
     }
 
     fn close_ended_game(&mut self) {
-        let ended = matches!(
-            &self.flow.screen,
-            Screen::Playing(session) if session.outcome.is_some()
-        );
-        if !ended {
+        let Some((mut session, review)) = take_finished_game(&mut self.flow) else {
             return;
-        }
-        let screen = std::mem::replace(&mut self.flow.screen, Screen::Start);
-        let session = match screen {
-            Screen::Playing(session) if session.outcome.is_some() => *session,
-            other => {
-                self.flow.screen = other;
-                return;
-            }
         };
-        let mut session = session;
         session.record_finished(&mut self.session_results);
-        let review = ReviewState::from_session(&session);
         let outcome = session
             .outcome
             .expect("finished sessions carry an outcome");
@@ -423,16 +378,13 @@ impl eframe::App for WebApp {
         let scale = layout.fit.scale;
 
         // Review keyboard shortcuts, matching the native shell.
-        if matches!(self.flow.overlay, Overlay::None)
-            && matches!(self.flow.screen, Screen::Review(_))
-            && let Some(action) = ui.input(|input| {
-                review_key_action(
-                    input.key_pressed(egui::Key::ArrowLeft),
-                    input.key_pressed(egui::Key::ArrowRight),
-                )
-            })
-        {
-            self.flow.apply_toolbar(action);
+        let (left, right) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if apply_review_key(&mut self.flow, left, right) {
             ui.ctx().request_repaint();
         }
 
@@ -512,23 +464,8 @@ impl eframe::App for WebApp {
             }
             Overlay::None => {}
         }
-        match popup {
-            PopupClick::None => {}
-            PopupClick::Cancel => self.flow.cancel_setup(),
-            PopupClick::Play => self.start_web_game(),
-            PopupClick::Ok => self.flow.dismiss_result(),
-            PopupClick::PersonalityCancel => {
-                if let Some(selection) = self.personality_selection.as_mut() {
-                    selection.cancel();
-                }
-                self.flow.dismiss_personality();
-            }
-            PopupClick::PersonalityOk => {
-                if let Some(selection) = self.personality_selection.as_mut() {
-                    selection.commit();
-                }
-                self.flow.dismiss_personality();
-            }
+        if dispatch_popup_click(popup, &mut self.flow, self.personality_selection.as_mut()) {
+            self.start_web_game();
         }
     }
 }

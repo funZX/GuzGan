@@ -17,6 +17,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod app_flow;
 // Keep the baseline board helpers as supported module APIs; the app uses
 // their responsive variants for its current layout.
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,6 +46,10 @@ mod polyglot;
 mod rating;
 #[cfg(not(target_arch = "wasm32"))]
 mod root_pointer;
+#[cfg(not(target_arch = "wasm32"))]
+mod session_core;
+#[cfg(not(target_arch = "wasm32"))]
+mod session_results;
 #[cfg(not(target_arch = "wasm32"))]
 mod sound;
 #[cfg(not(target_arch = "wasm32"))]

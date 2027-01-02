@@ -70,6 +70,12 @@ mod pgn;
 #[path = "../src/rating.rs"]
 mod rating;
 
+#[path = "../src/session_core.rs"]
+mod session_core;
+
+#[path = "../src/session_results.rs"]
+mod session_results;
+
 #[path = "../src/root_pointer.rs"]
 mod root_pointer;
 
@@ -80,6 +86,9 @@ mod sound;
 #[path = "../src/style.rs"]
 #[allow(dead_code)]
 mod style;
+
+#[path = "../src/app_flow.rs"]
+mod app_flow;
 
 #[path = "../src/app.rs"]
 #[allow(dead_code)]

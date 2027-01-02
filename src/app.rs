@@ -68,6 +68,7 @@
 
 use std::fmt;
 use std::io::ErrorKind;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -77,28 +78,37 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Color32, Frame, RichText, Sense, Stroke, Ui, Vec2};
 use shakmaty::{CastlingMode, Color, Move};
 
+use crate::app_flow::{
+    apply_review_key, committed_personality, dispatch_engine_event, dispatch_popup_click,
+    engine_personality_selection, take_finished_game,
+};
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{self, BookDepth, Clock, TimeControl};
+use crate::clock::{Clock, TimeControl};
 use crate::config::{self, Config, ConfigError};
-use crate::engine::{EngineClockTimes, EngineError, EngineEvent, UciEngine};
-use crate::game::{DrawReason, GameError, GameOutcome, GameState, PremoveIntent, TakebackError};
-use crate::pgn::{self, PgnGame, PgnVariant};
+use crate::engine::{EngineError, EngineEvent, UciEngine};
+use crate::game::{GameError, GameOutcome, GameState, PremoveIntent};
+use crate::pgn;
 use crate::polyglot::PolyglotBook;
 use crate::rating::{Glicko2, RatingCategory, RatingError, RatingSet};
+use crate::session_results::{GameResultInput, record_result};
 use crate::rodent::PersonalitySelection;
+use crate::session_core::{GameFlowCore, SessionSetup};
 use crate::sound::SoundPlayer;
 use crate::style;
 pub use crate::ui_flow::{
-    BOARD_TARGET_PX, Overlay, PlayableSession, ResultPopup, ReviewState, StandingScore,
-    ToolbarAction, clamp_elo, color_name, effective_elo_bounds, engine_display_name, flag_outcome,
-    outcome_score, rating_category_for, review_key_action,
+    BOARD_TARGET_PX, Overlay, PlayableSession, ResultPopup, ToolbarAction, clamp_elo,
+    effective_elo_bounds, engine_display_name,
 };
+pub use crate::session_results::outcome_score;
+pub use crate::app_flow::GameStartOptions;
 #[cfg(test)]
 pub use crate::ui_flow::{
-    ResultKind, ResultPresentation, action_available, clock_display, clock_order, fide_to_glicko,
-    glicko_slider_bounds, glicko_to_fide, outcome_headline, result_presentation,
-    result_symbol_kind, toolbar_offers,
+    ResultKind, ResultPresentation, ReviewState, StandingScore, action_available, clock_display,
+    clock_order, fide_to_glicko, flag_outcome, glicko_slider_bounds, glicko_to_fide,
+    outcome_headline, result_presentation, result_symbol_kind, review_key_action, toolbar_offers,
 };
+#[cfg(test)]
+pub use crate::session_results::rating_category_for;
 pub use crate::ui_widgets::{
     PopupClick, flow_board_ui, personality_popup_ui, result_popup_ui, setup_popup_ui,
     setup_rating_rows, toolbar_panel_ui,
@@ -514,52 +524,17 @@ pub fn boot_load(paths: &BootPaths) -> Result<BootData, BootError> {
 /// One running rated game: everything the Playing flow owns, with no
 /// egui types anywhere, so the headless tests drive the exact object
 /// the window renders. Built by [`start_session`].
+///
+/// The platform-independent flow state and rules live in
+/// [`GameFlowCore`]; this adapter adds the native engine bridge, the
+/// background request channels, and the optional Polyglot opening book.
 pub struct GameSession {
-    /// Game from the standard starting position.
-    pub game: GameState,
-    /// FIDE/Fischer clock under the chosen control.
-    pub clock: Clock,
-    /// The side the human plays.
-    pub player_color: Color,
-    /// Effective max engine rating actually sent via `UCI_Elo` (clamped
-    /// into the declared bounds at start).
-    pub max_elo: i64,
-    /// Slider-selected Lichess Glicko-2 human Elo strength used as the
-    /// engine opponent's rating in post-game Glicko-2 updates.
-    pub opponent_glicko: i64,
-    /// Bounds declared by the engine's `UCI_Elo` option.
-    pub elo_bounds: (i64, i64),
-    /// Whether this game's engine requests use the adaptive movetime cap.
-    pub adaptive_engine_time_cap: bool,
-    /// Loaded book shared by engine-turn scheduling workers.
-    opening_book: Option<Arc<PolyglotBook>>,
-    /// Glicko-2-derived book cap measured from the game's initial position.
-    opening_book_depth: BookDepth,
-    /// Engine `id name` for the PGN headers.
-    pub engine_name: String,
-    /// Player name from the config, for the PGN headers.
-    pub player_name: String,
+    /// Shared game-flow state and rules.
+    pub core: GameFlowCore,
     /// Engine bridge shared with the forwarder thread.
     pub engine: Arc<Mutex<UciEngine>>,
-    /// Current board view; defaults to the player's color at the bottom.
-    pub orientation: Orientation,
-    /// The engine's standing evaluation — its latest `Score` event
-    /// (last-known-wins); the draw-offer judgment input.
-    pub standing_score: Option<StandingScore>,
-    /// One queued player move intent while the engine is thinking.
-    pub pending_premove: Option<PremoveIntent>,
-    /// One-line message for the status surface (takeback refusals, a
-    /// declined draw offer, an ignored engine move…).
-    pub status: Option<String>,
-    /// UTC moment the game began — stamps the PGN.
-    pub started_utc: SystemTime,
-    /// Set the moment the game ends; `None` while live.
-    pub outcome: Option<GameOutcome>,
-    /// Wall time the frame ticking has charged to the engine's clock
-    /// since its `go` went out (see [`GameSession::settle_engine_clock`]).
-    ticked_since_request: Duration,
-    /// The first legal move has been applied; the initial position is untimed.
-    clock_started: bool,
+    /// Loaded book shared by engine-turn scheduling workers.
+    opening_book: Option<Arc<PolyglotBook>>,
     /// Completion results for per-move UCI command writes. Keeping the
     /// receiver in the session lets `on_tick` surface failures without
     /// waiting on the engine mutex in the UI thread.
@@ -569,97 +544,66 @@ pub struct GameSession {
     book_move_sender: Sender<String>,
 }
 
+impl Deref for GameSession {
+    type Target = GameFlowCore;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for GameSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
 impl GameSession {
-    /// The engine's color.
-    fn engine_color(&self) -> Color {
-        self.player_color.other()
-    }
-
-    /// Whether the game is still live.
-    fn live(&self) -> bool {
-        self.outcome.is_none()
-    }
-
-    /// Record a game end (idempotent: the first end wins).
-    fn end_game(&mut self, outcome: GameOutcome) {
-        if self.outcome.is_none() {
-            self.outcome = Some(outcome);
-        }
-    }
-
-    /// Send the game's mode-aware position command + `go ...` for the
-    /// engine's reply on a worker thread and return immediately; the reply arrives
-    /// later as a [`EngineEvent::BestMove`]. This keeps transport writes and
-    /// mutex contention off the UI thread. The engine's own remaining
-    /// time goes in its color's field, exactly as UCI requires.
+    /// Send the game's next search request on a worker thread and return
+    /// immediately; the reply arrives later as an [`EngineEvent::BestMove`].
+    /// This keeps transport writes and mutex contention off the UI thread.
     fn request_engine_move(&mut self) {
-        if !self.live() || self.game.turn() != self.engine_color() {
-            return; // defensive: requests belong to the engine's turn
-        }
-        self.ticked_since_request = Duration::ZERO;
-        let moves = self.game.uci_history().to_vec();
-        let position = self.game.position().clone();
-        let castling_mode = self.game.castling_mode();
-        let ply = moves.len();
+        let Some(request) = self.core.take_engine_search_request() else {
+            return;
+        };
+        let position = self.core.game.position().clone();
+        let castling_mode = self.core.game.castling_mode();
         let opening_book = self.opening_book.clone();
-        let book_depth = self.opening_book_depth;
-        let allow_book = book_depth.allows_move_at_ply(ply);
         let book_moves = self.book_move_sender.clone();
-        let initial_fen = (self.game.castling_mode() == CastlingMode::Chess960)
-            .then(|| self.game.initial_fen());
-        let increment_ms = self.clock.time_control().increment().as_millis() as u64;
-        let wtime_ms = self.clock.remaining(Color::White).as_millis() as u64;
-        let btime_ms = self.clock.remaining(Color::Black).as_millis() as u64;
-        let movetime = self.adaptive_engine_time_cap.then(|| {
-            clock::adaptive_time_cap(
-                self.clock.time_control(),
-                self.clock.remaining(self.engine_color()),
-                elo_as_i32(self.max_elo),
-                elo_as_i32(self.elo_bounds.0),
-                elo_as_i32(self.elo_bounds.1),
-            )
-        });
         let request_queued_at = Instant::now();
         log::debug!(
-            "engine request queued at {:?}: side={:?}, control={}, remaining={:?}, cap={movetime:?}",
+            "engine request queued at {:?}: side={:?}, control={}, remaining={:?}, cap={:?}",
             SystemTime::now(),
-            self.engine_color(),
-            self.clock.time_control().label(),
-            self.clock.remaining(self.engine_color())
+            self.core.engine_color(),
+            self.core.clock.time_control().label(),
+            self.core.clock.remaining(self.core.engine_color()),
+            request.movetime
         );
         let engine = Arc::clone(&self.engine);
         let results = self.request_result_sender.clone();
         thread::spawn(move || {
             let worker_delay = request_queued_at.elapsed();
-            if allow_book
+            if request.allow_own_book
                 && let Some(book) = opening_book
-                && let Ok(Some(book_move)) = book.choose_move_with_rng(
-                    &position,
-                    castling_mode,
-                    rand::random_range,
-                )
+                && let Ok(Some(book_move)) =
+                    book.choose_move_with_rng(&position, castling_mode, rand::random_range)
             {
                 let uci = book_move.to_uci(castling_mode).to_string();
                 let _ = book_moves.send(uci);
                 return;
             }
             let lock_started_at = Instant::now();
-            let move_refs: Vec<&str> = moves.iter().map(String::as_str).collect();
+            let move_refs: Vec<&str> = request.moves.iter().map(String::as_str).collect();
             let result = {
                 let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let mutex_wait = lock_started_at.elapsed();
                 let write_started_at = Instant::now();
                 let result = engine.request_move_from_fen_with_cap_and_own_book(
-                    initial_fen.as_deref(),
+                    request.initial_fen.as_deref(),
                     &move_refs,
-                    EngineClockTimes {
-                        white_ms: wtime_ms,
-                        black_ms: btime_ms,
-                        white_increment_ms: increment_ms,
-                        black_increment_ms: increment_ms,
-                    },
-                    movetime,
-                    allow_book,
+                    request.times,
+                    request.movetime,
+                    request.allow_own_book,
                 );
                 log::debug!(
                     "engine request write finished at {:?}: queued-to-worker={worker_delay:?}, mutex-wait={mutex_wait:?}, write-duration={:?}",
@@ -677,48 +621,9 @@ impl GameSession {
     /// boundary), add the Fischer increment, and hand the turn to the
     /// engine. A move that ends the game never requests a reply.
     pub fn on_player_move(&mut self, m: Move) -> Result<(), GameError> {
-        if !self.live() {
-            return Ok(());
-        }
-        self.game.apply_move(m)?;
-        self.complete_player_move();
-        Ok(())
-    }
-
-    /// Store or replace the one pending player move intent while the
-    /// engine owns the turn. No move legality is checked until its reply.
-    pub fn queue_premove(&mut self, intent: PremoveIntent) {
-        if self.live() && self.game.turn() != self.player_color {
-            self.pending_premove = Some(intent);
-        }
-    }
-
-    /// Discard any queued premove (used by an off-board release).
-    pub fn clear_premove(&mut self) {
-        self.pending_premove = None;
-    }
-
-    /// Take and resolve the queued intent against the current position.
-    /// The intent is consumed even when it is no longer legal.
-    pub fn resolve_pending_premove(&mut self) -> Option<Move> {
-        if !self.live() || self.game.turn() != self.player_color {
-            return None;
-        }
-        let intent = self.pending_premove.take()?;
-        self.game.resolve_premove(intent)
-    }
-
-    /// Finish a move by the player after its game state was applied.
-    fn complete_player_move(&mut self) {
-        self.clock_started = true;
-        self.clock.on_move_completed(self.player_color);
-        self.clear_premove();
-        self.status = None;
-        if let Some(outcome) = self.game.outcome() {
-            self.end_game(outcome);
-            return;
-        }
+        self.core.on_player_move(m)?;
         self.request_engine_move();
+        Ok(())
     }
 
     /// Feed one forwarded engine event into the game. Events after the
@@ -726,197 +631,34 @@ impl GameSession {
     /// `true` exactly when the event was the engine's move and it was
     /// applied to the game (the caller plays the move click).
     pub fn on_engine_event(&mut self, event: EngineEvent) -> bool {
-        if !self.live() {
-            return false;
+        let applied = self.core.on_engine_event(event);
+        if applied {
+            self.request_engine_move();
         }
-        match event {
-            EngineEvent::BestMove { uci, elapsed } => self.on_best_move(uci, elapsed),
-            EngineEvent::Score { cp, mate } => {
-                // Last-known-wins: each score supersedes the previous.
-                self.standing_score = Some(StandingScore { cp, mate });
-                false
-            }
-            // Handshake chatter never matters to a live game.
-            EngineEvent::IdName(_) | EngineEvent::Option(_) | EngineEvent::UciOk
-            | EngineEvent::ReadyOk
-            | EngineEvent::WorkerDataReady
-            | EngineEvent::WorkerStage(_)
-            | EngineEvent::WorkerFinished
-            | EngineEvent::TransportError(_) => false,
-        }
-    }
-
-    /// One engine reply: settle its clock, validate the move against
-    /// the game, apply it, and check whether it ended the game. Returns
-    /// whether a move was applied.
-    fn on_best_move(&mut self, uci: String, elapsed: Duration) -> bool {
-        let engine_color = self.engine_color();
-        if self.game.turn() != engine_color {
-            // A reply outside the engine's turn (a duplicate, or one for
-            // a game already ended) is unexpected and ignored.
-            return false;
-        }
-        log::debug!(
-            "app applying bestmove at {:?}: move={uci}, engine-elapsed={elapsed:?}, frame-ticked={:?}, engine-clock-before={:?}",
-            SystemTime::now(),
-            self.ticked_since_request,
-            self.clock.remaining(engine_color)
-        );
-        self.settle_engine_clock(elapsed, engine_color);
-        log::debug!(
-            "app engine clock after settlement: {:?}",
-            self.clock.remaining(engine_color)
-        );
-        if self.clock.flag(engine_color) {
-            // The reply arrived after the engine's flag: loss on time,
-            // or a draw if the player cannot mate.
-            self.clear_premove();
-            self.end_game(flag_outcome(self.game.position(), engine_color));
-            return false;
-        }
-        if let Err(error) = self.game.apply_uci(&uci) {
-            // Illegal or malformed bestmove: ignored defensively. The
-            // turn stays the engine's and its clock keeps running, so a
-            // persistently broken engine eventually loses on time.
-            self.status =
-                Some(format!("the engine replied `{uci}`, not legal here ({error}); ignored"));
-            return false;
-        }
-        self.clock.on_move_completed(engine_color);
-        self.clock_started = true;
-        if let Some(outcome) = self.game.outcome() {
-            self.clear_premove();
-            self.end_game(outcome);
-            return true;
-        }
-        if self.game.turn() == self.player_color
-            && let Some(premove) = self.resolve_pending_premove()
-            && self.game.apply_move(premove).is_ok()
-        {
-            // The player clock just became active when the engine move
-            // completed. Applying this intent consumes no thinking time;
-            // completing it earns exactly one Fischer increment.
-            self.complete_player_move();
-        }
-        true
-    }
-
-    /// Charge the engine's measured thinking time to its clock. The
-    /// frame ticking has been deducting the same interval live, so only
-    /// the unmeasured remainder is charged here — the engine's clock
-    /// after its move is exactly `remaining-at-go - elapsed +
-    /// increment`, never charged twice.
-    fn settle_engine_clock(&mut self, elapsed: Duration, engine_color: Color) {
-        if !self.clock_started || self.clock.active() != engine_color {
-            return; // defensive: never charge the player's clock
-        }
-        let unmeasured = elapsed.saturating_sub(self.ticked_since_request);
-        self.clock.tick(unmeasured);
+        applied
     }
 
     /// Advance the running clock by one frame's worth of wall time
     /// (egui's input-time deltas in the GUI, test-chosen deltas in the
     /// headless tests). The active side pays; a fallen flag ends the
     /// game — a loss on time, or a draw when the opponent cannot mate.
+    /// Returns whether a queued book move was applied.
     pub fn on_tick(&mut self, elapsed: Duration) -> bool {
-        if !self.live() {
+        if !self.core.live() {
             return false;
         }
         while let Ok(result) = self.request_results.try_recv() {
             if let Err(error) = result {
-                self.status = Some(format!("could not ask the engine to move: {error}"));
+                self.core.status = Some(format!("could not ask the engine to move: {error}"));
             }
         }
         let mut book_move_applied = false;
         while let Ok(uci) = self.book_moves.try_recv() {
-            book_move_applied |= self.on_best_move(uci, Duration::ZERO);
+            book_move_applied |= self.core.on_best_move(uci, Duration::ZERO);
+            self.request_engine_move();
         }
-        if !self.clock_started {
-            return book_move_applied;
-        }
-        self.clock.tick(elapsed);
-        self.ticked_since_request = self.ticked_since_request.saturating_add(elapsed);
-        let active = self.clock.active();
-        if self.clock.flag(active) {
-            self.end_game(flag_outcome(self.game.position(), active));
-        }
+        self.core.on_tick(elapsed);
         book_move_applied
-    }
-
-    /// Flip Board: pure view state — the board renders from the other
-    /// side; nothing about the game, the clocks or the ratings changes.
-    pub fn flip(&mut self) {
-        self.orientation = self.orientation.flipped();
-    }
-
-    /// Takeback (user decision 7: unlimited, player's turn only).
-    /// Undoes the player's move plus the engine's reply; the clocks
-    /// keep running untouched, and the shortened history reaches the
-    /// engine with the next `position` line. Refusals become status
-    /// messages and never mutate the game.
-    pub fn take_back(&mut self) {
-        if !self.live() {
-            return;
-        }
-        match self.game.take_back(self.player_color) {
-            Ok(()) => {
-                // The standing evaluation describes the pre-takeback
-                // position; drop it so a draw offer waits for a fresh
-                // engine score of the position now on the board.
-                self.standing_score = None;
-                self.status = Some("took back your move and the engine's reply".to_owned());
-            }
-            Err(TakebackError::NotPlayerTurn { turn }) => {
-                self.status =
-                    Some(format!("cannot take back while it is {}'s turn", color_name(turn)));
-            }
-            Err(TakebackError::NothingToUndo) => {
-                self.status = Some("nothing to take back yet".to_owned());
-            }
-        }
-    }
-
-    /// Whether the takeback button is offered: only on the player's
-    /// turn, while the game is live.
-    pub fn takeback_available(&self) -> bool {
-        self.live() && self.game.turn() == self.player_color
-    }
-
-    /// Resign: the player loses; the rating and PGN follow.
-    pub fn resign(&mut self) {
-        self.end_game(GameOutcome::resignation(self.player_color));
-    }
-
-    /// Offer Draw (user decision 8): the engine judges by its standing
-    /// evaluation — it accepts iff no mate is forced and its evaluation
-    /// is within 30cp; otherwise it declines with a status message and
-    /// the game continues. Player's turn only: a mid-search score is
-    /// provisional while the engine still owns the turn.
-    pub fn offer_draw(&mut self) {
-        if !self.live() || self.game.turn() != self.player_color {
-            return;
-        }
-        let Some(score) = self.standing_score else {
-            // Unreachable via the UI (the button waits for a score);
-            // kept as the defensive boundary message.
-            self.status = Some("the engine has not evaluated the position yet".to_owned());
-            return;
-        };
-        if score.accepts_draw_offer() {
-            self.end_game(GameOutcome::Draw {
-                reason: DrawReason::Agreed,
-            });
-        } else {
-            self.status = Some("the engine declines the draw offer — play on".to_owned());
-        }
-    }
-
-    /// Whether the Offer Draw button is offered: on the player's turn,
-    /// after the engine's evaluation for that position arrived.
-    pub fn draw_offer_available(&self) -> bool {
-        self.live()
-            && self.game.turn() == self.player_color
-            && self.standing_score.is_some()
     }
 }
 
@@ -947,20 +689,6 @@ pub struct Report {
 // ---------------------------------------------------------------------------
 // Start flow + end of game (GUI-free so headless tests drive the mock)
 // ---------------------------------------------------------------------------
-
-/// User-selected values that determine the new game's setup and policy.
-pub struct GameStartOptions {
-    pub tc: TimeControl,
-    pub player_color: Color,
-    /// FIDE Elo to send as `UCI_Elo` (clamped into the engine's declared
-    /// bounds at start).
-    pub max_elo: i64,
-    /// Slider-selected Glicko-2 strength for the post-game rating update
-    /// and opening-book depth.
-    pub opponent_glicko: i64,
-    pub player_name: String,
-    pub adaptive_engine_time_cap: bool,
-}
 
 /// The Start Game flow: apply strength limiting to the engine, then build
 /// the fresh [`GameSession`]. Config-file options were applied once during
@@ -1012,7 +740,7 @@ pub fn start_session_with_game_and_cap(
             tc,
             player_color,
             max_elo,
-            opponent_glicko: max_elo,
+            selected_glicko: max_elo,
             player_name: player_name.to_owned(),
             adaptive_engine_time_cap,
         },
@@ -1072,36 +800,27 @@ fn start_session_with_game_and_cap_and_book_and_personality(
     };
     let (request_result_sender, request_results) = mpsc::channel();
     let (book_move_sender, book_moves) = mpsc::channel();
-    let opening_book_depth = clock::opening_book_depth(options.opponent_glicko);
     let mut session = GameSession {
-        game,
-        clock: Clock::new(options.tc),
-        player_color: options.player_color,
-        max_elo: effective_elo,
-        opponent_glicko: options.opponent_glicko,
-        elo_bounds,
-        adaptive_engine_time_cap: options.adaptive_engine_time_cap,
-        opening_book,
-        opening_book_depth,
-        engine_name,
-        player_name: options.player_name,
+        core: GameFlowCore::new(SessionSetup {
+            game,
+            tc: options.tc,
+            player_color: options.player_color,
+            max_elo: effective_elo,
+            selected_glicko: options.selected_glicko,
+            elo_bounds,
+            adaptive_engine_time_cap: options.adaptive_engine_time_cap,
+            player_name: options.player_name,
+            engine_name,
+        }),
         engine: Arc::clone(engine),
-        orientation: Orientation::for_player(options.player_color),
-        standing_score: None,
-        pending_premove: None,
-        status: None,
-        started_utc: SystemTime::now(),
-        outcome: None,
-        ticked_since_request: Duration::ZERO,
-        clock_started: false,
+        opening_book,
         request_results,
         request_result_sender,
         book_moves,
         book_move_sender,
     };
-    if session.game.turn() == session.engine_color() {
-        session.request_engine_move();
-    }
+    session.core.on_game_ready();
+    session.request_engine_move();
     Ok(session)
 }
 
@@ -1193,12 +912,6 @@ fn begin_start_with_game_and_cap_and_book_and_personality(
     receiver
 }
 
-/// Keep the clock policy's compact integer interface safe for engines
-/// declaring unusually wide `UCI_Elo` bounds.
-fn elo_as_i32(elo: i64) -> i32 {
-    elo.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-}
-
 /// A [`GameState`] holding exactly the given UCI history, replayed from
 /// the standard starting position. Infallible by construction for a
 /// history the game itself recorded (every stored move was legality-
@@ -1227,89 +940,43 @@ pub fn finish_game(session: GameSession, ratings: &mut RatingSet, paths: &BootPa
     // A still-live session only reaches here through the exit path.
     let outcome = session.outcome.unwrap_or(GameOutcome::Abandoned);
     let tc = session.clock.time_control();
-    let category = rating_category_for(&session.game, tc);
-    let rating_before = ratings.get_category_or_default(category);
+    let recorded = record_result(
+        ratings,
+        GameResultInput {
+            game: &session.game,
+            started_utc: session.started_utc,
+            player_name: &session.player_name,
+            engine_name: &session.engine_name,
+            player_color: session.player_color,
+            time_control: tc,
+            selected_elo: session.max_elo,
+            selected_glicko: session.selected_glicko,
+            elo_bounds: session.elo_bounds,
+            adaptive_cap_enabled: session.adaptive_engine_time_cap,
+            outcome: Some(outcome),
+        },
+    );
 
     let mut notes = Vec::new();
-    let rating_after = match outcome_score(outcome, session.player_color) {
-        // Completed games are rated against the slider's Glicko-2
-        // strength (established deviation 45, lichess convention) and the
-        // rating file is persisted right away.
-        Some(score) => {
-            let after = ratings.apply_category_result(
-                category,
-                &Glicko2::engine_opponent(session.opponent_glicko as f64),
-                score,
-            );
-            if let Err(error) = ratings.save_to(&paths.rating_file) {
-                notes.push(format!("the rating could not be saved: {error}"));
-            }
-            after
-        }
-        // Abandoned games never touch the rating file.
-        None => rating_before,
-    };
-
-    let pgn = build_pgn(&session, outcome, tc, rating_before);
-    if let Err(error) = pgn::write_game(&paths.games_dir, &pgn) {
+    // Only completed games touch the rating file; abandonment leaves it
+    // untouched even though a PGN is still written.
+    if outcome_score(outcome, session.player_color).is_some()
+        && let Err(error) = ratings.save_to(&paths.rating_file)
+    {
+        notes.push(format!("the rating could not be saved: {error}"));
+    }
+    if let Err(error) = pgn::write_game(&paths.games_dir, &recorded.pgn) {
         notes.push(format!("the game could not be saved as PGN: {error}"));
     }
 
     Report {
         tc,
-        rating_category: category,
+        rating_category: recorded.category,
         outcome,
         player_color: session.player_color,
-        rating_before,
-        rating_after,
+        rating_before: recorded.rating_before,
+        rating_after: recorded.rating_after,
         persistence_note: (!notes.is_empty()).then(|| notes.join("; ")),
-    }
-}
-
-/// The PGN record of one finished game: names and Elo values follow the
-/// sides (the player carries their pre-game rating for the control, the
-/// engine the selected max rating), the outcome drives Result and
-/// Termination, and the SAN history is exactly what the game recorded.
-fn build_pgn(
-    session: &GameSession,
-    outcome: GameOutcome,
-    tc: TimeControl,
-    player_rating: Glicko2,
-) -> PgnGame {
-    let (white, black, white_elo, black_elo) = if session.player_color == Color::White {
-        (
-            session.player_name.clone(),
-            session.engine_name.clone(),
-            player_rating.rating,
-            // `as f64` is exact: the Elo is clamped into [1320, 3190].
-            session.max_elo as f64,
-        )
-    } else {
-        (
-            session.engine_name.clone(),
-            session.player_name.clone(),
-            session.max_elo as f64,
-            player_rating.rating,
-        )
-    };
-    PgnGame {
-        started_utc: session.started_utc,
-        white,
-        black,
-        white_elo,
-        black_elo,
-        time_control: tc,
-        adaptive_cap_enabled: session.adaptive_engine_time_cap,
-        selected_elo: session.max_elo,
-        elo_bounds: session.elo_bounds,
-        variant: match session.game.castling_mode() {
-            CastlingMode::Standard => PgnVariant::Standard,
-            CastlingMode::Chess960 => PgnVariant::Chess960 {
-                initial_fen: session.game.initial_fen(),
-            },
-        },
-        outcome,
-        san_moves: session.game.san_history().to_vec(),
     }
 }
 
@@ -1358,43 +1025,47 @@ impl PlayableSession for GameSession {
     }
 
     fn takeback_available(&self) -> bool {
-        GameSession::takeback_available(self)
+        self.core.takeback_available()
     }
 
     fn draw_offer_available(&self) -> bool {
-        GameSession::draw_offer_available(self)
+        self.core.draw_offer_available()
     }
 
     fn flip(&mut self) {
-        GameSession::flip(self);
+        self.core.flip();
     }
 
     fn take_back(&mut self) {
-        GameSession::take_back(self);
+        self.core.take_back();
     }
 
     fn resign(&mut self) {
-        GameSession::resign(self);
+        self.core.resign();
     }
 
     fn offer_draw(&mut self) {
-        GameSession::offer_draw(self);
+        self.core.offer_draw();
     }
 
     fn queue_premove(&mut self, intent: PremoveIntent) {
-        GameSession::queue_premove(self, intent);
+        self.core.queue_premove(intent);
     }
 
     fn clear_premove(&mut self) {
-        GameSession::clear_premove(self);
+        self.core.clear_premove();
     }
 
     fn on_player_move(&mut self, movement: Move) -> Result<(), String> {
         GameSession::on_player_move(self, movement).map_err(|error| error.to_string())
     }
 
+    fn on_engine_event(&mut self, event: EngineEvent) -> bool {
+        GameSession::on_engine_event(self, event)
+    }
+
     fn set_status(&mut self, status: Option<String>) {
-        self.status = status;
+        self.core.status = status;
     }
 }
 
@@ -1465,15 +1136,8 @@ impl GuiApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let ReadyBoot { config, ratings, engine, opening_book, paths } = ready;
         let bounds = effective_elo_bounds(engine.elo_bounds());
-        let configured_personality = config
-            .engine_options
-            .iter()
-            .find(|option| option.name.eq_ignore_ascii_case("Personality"))
-            .map(|option| option.value.as_str());
-        let personality_selection = PersonalitySelection::new(
-            engine.find_option("Personality"),
-            configured_personality,
-        );
+        let personality_selection =
+            engine_personality_selection(engine.find_option("Personality"), Some(&config));
         let engine = Arc::new(Mutex::new(engine));
         let (forward_tx, events) = mpsc::channel();
         spawn_forwarder(Arc::clone(&engine), cc.egui_ctx.clone(), forward_tx);
@@ -1508,32 +1172,16 @@ impl GuiApp {
     /// then the popup's buttons stay disabled.
     fn start_game(&mut self, ctx: egui::Context) {
         self.flow.setup.starting = true;
-        let personality = self
-            .personality_selection
-            .as_ref()
-            .and_then(PersonalitySelection::committed);
-        let selected_glicko = self.flow.setup.selected_glicko;
-        let selected_fide_elo = self.flow.setup.selected_fide_elo();
+        let personality = committed_personality(self.personality_selection.as_ref());
+        let options = GameStartOptions::from_setup(&self.flow.setup, &self.config);
         self.start = Some(begin_start_with_game_and_cap_and_book_and_personality(
             Arc::clone(&self.engine),
-            GameStartOptions {
-                tc: self.flow.setup.tc,
-                player_color: self.flow.setup.player_color,
-                max_elo: selected_fide_elo,
-                opponent_glicko: selected_glicko,
-                player_name: self.config.player_name.clone(),
-                adaptive_engine_time_cap: self.config.adaptive_engine_time_cap,
-            },
+            options,
             self.flow.selected_start.clone(),
             self.opening_book.clone(),
             personality,
             ctx,
         ));
-    }
-
-    /// The live session, if the screen shows one.
-    fn playing_session_mut(&mut self) -> Option<&mut GameSession> {
-        self.flow.playing_session_mut()
     }
 
     /// Apply one toolbar click to the state below.
@@ -1555,15 +1203,7 @@ impl GuiApp {
     /// engine move triggers the click (the sound player itself stays
     /// silent when disabled or when audio output is unavailable).
     fn handle_engine_event(&mut self, event: EngineEvent) {
-        let Some(session) = self.playing_session_mut() else {
-            return;
-        };
-        let is_game_event = matches!(
-            &event,
-            EngineEvent::BestMove { .. } | EngineEvent::Score { .. }
-        );
-        let engine_moved = is_game_event && session.on_engine_event(event);
-        if engine_moved {
+        if dispatch_engine_event(&mut self.flow, event) {
             self.sound.piece_moved();
         }
     }
@@ -1574,26 +1214,11 @@ impl GuiApp {
     /// every end: board moves, engine replies and flags all funnel
     /// through here.
     fn close_ended_game(&mut self) {
-        let Some(session) = self.playing_session_mut() else {
-            return;
-        };
-        if session.outcome.is_none() {
-            return;
-        }
-        // The screen is `Playing` with a finished game; the temporary
-        // `Start` never becomes visible (nothing paints between the
-        // replace and the Review assignment below).
-        let screen = std::mem::replace(&mut self.flow.screen, Screen::Start);
-        let session = match screen {
-            Screen::Playing(session) if session.outcome.is_some() => *session,
-            other => {
-                self.flow.screen = other;
-                return;
-            }
-        };
         // Snapshot the review data before the finalizer consumes the
         // session — the finished game stays on the board, browsable.
-        let review = ReviewState::from_session(&session);
+        let Some((session, review)) = take_finished_game(&mut self.flow) else {
+            return;
+        };
         let report = finish_game(session, &mut self.ratings, &self.paths);
         self.flow.game_ended(review, ResultPopup::from_report(&report));
     }
@@ -1689,16 +1314,13 @@ impl eframe::App for GuiApp {
         });
         // Review keyboard shortcuts: Left/Right step through the finished
         // game, unless a modal popup is covering the review screen.
-        if matches!(self.flow.overlay, Overlay::None)
-            && matches!(self.flow.screen, Screen::Review(_))
-            && let Some(action) = ui.input(|input| {
-                review_key_action(
-                    input.key_pressed(egui::Key::ArrowLeft),
-                    input.key_pressed(egui::Key::ArrowRight),
-                )
-            })
-        {
-            self.apply_toolbar(action);
+        let (left, right) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if apply_review_key(&mut self.flow, left, right) {
             ui.ctx().request_repaint();
         }
         let root_pointer = self
@@ -1825,23 +1447,12 @@ impl eframe::App for GuiApp {
             }
             Overlay::None => {}
         }
-        match popup {
-            PopupClick::None => {}
-            PopupClick::Cancel => self.flow.cancel_setup(),
-            PopupClick::Play => self.start_game(ui.ctx().clone()),
-            PopupClick::Ok => self.flow.dismiss_result(),
-            PopupClick::PersonalityCancel => {
-                if let Some(selection) = self.personality_selection.as_mut() {
-                    selection.cancel();
-                }
-                self.flow.dismiss_personality();
-            }
-            PopupClick::PersonalityOk => {
-                if let Some(selection) = self.personality_selection.as_mut() {
-                    selection.commit();
-                }
-                self.flow.dismiss_personality();
-            }
+        if dispatch_popup_click(
+            popup,
+            &mut self.flow,
+            self.personality_selection.as_mut(),
+        ) {
+            self.start_game(ui.ctx().clone());
         }
     }
 
@@ -2376,7 +1987,8 @@ mod tests {
 
     use shakmaty::{Chess, Position, Role, Square};
 
-    use crate::game::{chess_from_fen, chess960_from_scharnagl, WinReason};
+    use crate::clock::BookDepth;
+    use crate::game::{DrawReason, WinReason, chess_from_fen, chess960_from_scharnagl};
     use crate::rating::Score;
 
     /// Generous wait for one engine event (the mock replies instantly,
@@ -5141,7 +4753,7 @@ mod tests {
                 tc: TimeControl::Blitz3Plus2,
                 player_color: Color::White,
                 max_elo: 2000,
-                opponent_glicko: 2000,
+                selected_glicko: 2000,
                 player_name: "Adrian".to_owned(),
                 adaptive_engine_time_cap: false,
             },
@@ -5170,7 +4782,7 @@ mod tests {
                 tc: TimeControl::Blitz3Plus2,
                 player_color: Color::White,
                 max_elo: glicko_to_fide(1_960),
-                opponent_glicko: 1_960,
+                selected_glicko: 1_960,
                 player_name: "Adrian".to_owned(),
                 adaptive_engine_time_cap: false,
             },
@@ -5198,7 +4810,7 @@ mod tests {
                 tc: TimeControl::Blitz3Plus2,
                 player_color: Color::Black,
                 max_elo: 1500,
-                opponent_glicko: 1500,
+                selected_glicko: 1500,
                 player_name: "Adrian".to_owned(),
                 adaptive_engine_time_cap: false,
             },

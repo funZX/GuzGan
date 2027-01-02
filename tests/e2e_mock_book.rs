@@ -31,6 +31,12 @@ mod pgn;
 mod polyglot;
 #[path = "../src/rating.rs"]
 mod rating;
+
+#[path = "../src/session_core.rs"]
+mod session_core;
+
+#[path = "../src/session_results.rs"]
+mod session_results;
 #[path = "../src/root_pointer.rs"]
 mod root_pointer;
 #[path = "../src/sound.rs"]
@@ -39,6 +45,9 @@ mod sound;
 #[path = "../src/style.rs"]
 #[allow(dead_code)]
 mod style;
+
+#[path = "../src/app_flow.rs"]
+mod app_flow;
 
 #[path = "../src/app.rs"]
 #[allow(dead_code)]
@@ -220,7 +229,7 @@ mod opening_book_integration_tests {
                     tc: TimeControl::Blitz3Plus2,
                     player_color,
                     max_elo: 1320,
-                    opponent_glicko: 1320,
+                    selected_glicko: 1320,
                     player_name: "Book Test".to_owned(),
                     adaptive_engine_time_cap: false,
                 },

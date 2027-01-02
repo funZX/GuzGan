@@ -7,12 +7,12 @@ use eframe::egui::Image;
 use shakmaty::{CastlingMode, Chess, Color, Move};
 
 use crate::board::{self, BoardAction, Orientation};
-use crate::clock::{Clock, SpeedGroup, TimeControl};
+use crate::clock::{Clock, TimeControl};
 use crate::game::{
     DrawReason, GameOutcome, GameState, PremoveIntent, WinReason, chess960_from_scharnagl,
 };
 use crate::design;
-use crate::rating::{RatingCategory, Score};
+use crate::engine::EngineEvent;
 use crate::rodent::PersonalitySelection;
 
 /// Rating range offered when the engine declares no usable `UCI_Elo`
@@ -56,6 +56,7 @@ pub trait PlayableSession {
     fn queue_premove(&mut self, intent: PremoveIntent);
     fn clear_premove(&mut self);
     fn on_player_move(&mut self, movement: Move) -> Result<(), String>;
+    fn on_engine_event(&mut self, event: EngineEvent) -> bool;
     fn set_status(&mut self, status: Option<String>);
 
     fn live(&self) -> bool {
@@ -112,6 +113,9 @@ impl<S: PlayableSession> PlayableSession for Box<S> {
     fn on_player_move(&mut self, movement: Move) -> Result<(), String> {
         (**self).on_player_move(movement)
     }
+    fn on_engine_event(&mut self, event: EngineEvent) -> bool {
+        (**self).on_engine_event(event)
+    }
     fn set_status(&mut self, status: Option<String>) {
         (**self).set_status(status)
     }
@@ -135,29 +139,6 @@ impl StandingScore {
     /// and its evaluation is within 30cp.
     pub fn accepts_draw_offer(&self) -> bool {
         self.mate.is_none() && self.cp.abs() <= DRAW_CP_LIMIT
-    }
-}
-
-/// The Glicko score an outcome yields for the player, or `None` when
-/// the game was never rated (abandonment).
-pub fn outcome_score(outcome: GameOutcome, player_color: Color) -> Option<Score> {
-    if let Some(winner) = outcome.winner() {
-        return Some(if winner == player_color {
-            Score::Win
-        } else {
-            Score::Loss
-        });
-    }
-    matches!(outcome, GameOutcome::Draw { .. }).then_some(Score::Draw)
-}
-
-/// The rating pool for the exact game variant and selected clock speed.
-pub fn rating_category_for(game: &GameState, tc: TimeControl) -> RatingCategory {
-    match (game.castling_mode(), tc.speed_group()) {
-        (CastlingMode::Standard, SpeedGroup::Blitz) => RatingCategory::StandardBlitz,
-        (CastlingMode::Standard, SpeedGroup::Rapid) => RatingCategory::StandardRapid,
-        (CastlingMode::Chess960, SpeedGroup::Blitz) => RatingCategory::Chess960Blitz,
-        (CastlingMode::Chess960, SpeedGroup::Rapid) => RatingCategory::Chess960Rapid,
     }
 }
 
@@ -523,15 +504,23 @@ pub struct SetupState {
 
 impl SetupState {
     fn new(bounds: (i64, i64)) -> Self {
-        let glicko_bounds = glicko_slider_bounds(bounds);
-        Self {
+        let mut setup = Self {
             tc: TimeControl::Blitz3Plus2,
             player_color: Color::White,
-            selected_glicko: clamp_elo(DEFAULT_SELECTED_ELO, glicko_bounds),
+            selected_glicko: DEFAULT_SELECTED_ELO,
             elo_bounds: bounds,
             error: None,
             starting: false,
-        }
+        };
+        setup.apply_engine_bounds(bounds);
+        setup
+    }
+
+    /// Apply engine-declared `UCI_Elo` bounds, clamping the slider value
+    /// into the resulting Glicko-2 range.
+    pub fn apply_engine_bounds(&mut self, bounds: (i64, i64)) {
+        self.elo_bounds = bounds;
+        self.selected_glicko = clamp_elo(self.selected_glicko, glicko_slider_bounds(bounds));
     }
 
     /// The selected Glicko-2 strength converted to FIDE Elo and clamped

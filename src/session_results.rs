@@ -1,9 +1,14 @@
-//! In-memory ratings and PGN history for one browser page session.
+//! Shared result, rating, and PGN pipeline for native and browser sessions.
+//!
+//! [`record_result`] performs the pure Glicko-2 update and PGN assembly once
+//! for both targets. Native persistence (`finish_game`) and the browser's
+//! in-memory [`SessionResults`] wrap it; this module itself stays free of
+//! filesystem and browser-storage dependencies.
 
-#[cfg(target_arch = "wasm32")]
-use web_time::SystemTime;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::SystemTime;
+#[cfg(target_arch = "wasm32")]
+use web_time::SystemTime;
 
 use shakmaty::{CastlingMode, Color};
 
@@ -12,8 +17,8 @@ use crate::game::{GameOutcome, GameState};
 use crate::pgn::{PgnGame, PgnVariant};
 use crate::rating::{Glicko2, RatingCategory, RatingSet, Score};
 
-/// One game's inputs needed to build its session-only rating and PGN record.
-pub struct WebGameResult<'a> {
+/// One game's inputs needed to build its rating and PGN record.
+pub struct GameResultInput<'a> {
     pub game: &'a GameState,
     pub started_utc: SystemTime,
     pub player_name: &'a str,
@@ -30,65 +35,55 @@ pub struct WebGameResult<'a> {
     pub outcome: Option<GameOutcome>,
 }
 
-/// Session-local results. This type deliberately has no persistence or
-/// browser-storage interface; dropping it discards all ratings and records.
-#[derive(Debug, Clone, Default)]
-pub struct WebSessionResults {
-    ratings: RatingSet,
-    records: Vec<PgnGame>,
+/// The rating and PGN output of one completed or abandoned game.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub struct RecordedResult {
+    pub category: RatingCategory,
+    pub rating_before: Glicko2,
+    pub rating_after: Glicko2,
+    pub pgn: PgnGame,
 }
 
-impl WebSessionResults {
-    /// Record a finished game, or an abandoned game when `outcome` is absent.
-    /// Only a win, loss, or draw updates one variant-and-speed pool.
-    pub fn record_game(&mut self, game: WebGameResult<'_>) -> Glicko2 {
-        let outcome = game.outcome.unwrap_or(GameOutcome::Abandoned);
-        let category = rating_category(game.game, game.time_control);
-        let rating_before = self.ratings.get_category_or_default(category);
-        let rating_after = match outcome_score(outcome, game.player_color) {
-            Some(score) => self.ratings.apply_category_result(
-                category,
-                &Glicko2::engine_opponent(game.selected_glicko as f64),
-                score,
-            ),
-            None => rating_before,
-        };
+/// Apply one game's result to the matching rating pool and build its PGN.
+/// Only a win, loss, or draw updates the rating; abandonment leaves the pool
+/// untouched while still producing an abandoned PGN record.
+pub fn record_result(ratings: &mut RatingSet, input: GameResultInput<'_>) -> RecordedResult {
+    let outcome = input.outcome.unwrap_or(GameOutcome::Abandoned);
+    let category = rating_category_for(input.game, input.time_control);
+    let rating_before = ratings.get_category_or_default(category);
+    let rating_after = match outcome_score(outcome, input.player_color) {
+        Some(score) => ratings.apply_category_result(
+            category,
+            &Glicko2::engine_opponent(input.selected_glicko as f64),
+            score,
+        ),
+        None => rating_before,
+    };
 
-        self.records.push(build_pgn(
-            game,
-            outcome,
-            rating_before,
-        ));
-        rating_after
-    }
-
-    /// The four independent pools retained for this page session.
-    #[must_use]
-    pub fn ratings(&self) -> &RatingSet {
-        &self.ratings
-    }
-
-    /// The PGN records retained in memory for this page session.
-    #[must_use]
-    pub fn records(&self) -> &[PgnGame] {
-        &self.records
+    RecordedResult {
+        category,
+        rating_before,
+        rating_after,
+        pgn: build_pgn(input, outcome, rating_before),
     }
 }
 
-fn outcome_score(outcome: GameOutcome, player_color: Color) -> Option<Score> {
-    match outcome {
-        GameOutcome::Win { winner, .. } => Some(if winner == player_color {
+/// The Glicko score an outcome yields for the player, or `None` when the game
+/// was never rated (abandonment).
+pub fn outcome_score(outcome: GameOutcome, player_color: Color) -> Option<Score> {
+    if let Some(winner) = outcome.winner() {
+        return Some(if winner == player_color {
             Score::Win
         } else {
             Score::Loss
-        }),
-        GameOutcome::Draw { .. } => Some(Score::Draw),
-        GameOutcome::Abandoned => None,
+        });
     }
+    matches!(outcome, GameOutcome::Draw { .. }).then_some(Score::Draw)
 }
 
-fn rating_category(game: &GameState, time_control: TimeControl) -> RatingCategory {
-    match (game.castling_mode(), time_control.speed_group()) {
+/// The rating pool for the exact game variant and selected clock speed.
+pub fn rating_category_for(game: &GameState, tc: TimeControl) -> RatingCategory {
+    match (game.castling_mode(), tc.speed_group()) {
         (CastlingMode::Standard, SpeedGroup::Blitz) => RatingCategory::StandardBlitz,
         (CastlingMode::Standard, SpeedGroup::Rapid) => RatingCategory::StandardRapid,
         (CastlingMode::Chess960, SpeedGroup::Blitz) => RatingCategory::Chess960Blitz,
@@ -96,11 +91,7 @@ fn rating_category(game: &GameState, time_control: TimeControl) -> RatingCategor
     }
 }
 
-fn build_pgn(
-    game: WebGameResult<'_>,
-    outcome: GameOutcome,
-    player_rating: Glicko2,
-) -> PgnGame {
+fn build_pgn(game: GameResultInput<'_>, outcome: GameOutcome, player_rating: Glicko2) -> PgnGame {
     let (white, black, white_elo, black_elo) = if game.player_color == Color::White {
         (
             game.player_name.to_owned(),
@@ -138,6 +129,38 @@ fn build_pgn(
     }
 }
 
+/// Session-local results. This type deliberately has no persistence or
+/// browser-storage interface; dropping it discards all ratings and records.
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, Clone, Default)]
+pub struct SessionResults {
+    ratings: RatingSet,
+    records: Vec<PgnGame>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl SessionResults {
+    /// Record a finished game, or an abandoned game when `outcome` is absent.
+    /// Only a win, loss, or draw updates one variant-and-speed pool.
+    pub fn record_game(&mut self, game: GameResultInput<'_>) -> Glicko2 {
+        let recorded = record_result(&mut self.ratings, game);
+        self.records.push(recorded.pgn);
+        recorded.rating_after
+    }
+
+    /// The four independent pools retained for this page session.
+    #[must_use]
+    pub fn ratings(&self) -> &RatingSet {
+        &self.ratings
+    }
+
+    /// The PGN records retained in memory for this page session.
+    #[must_use]
+    pub fn records(&self) -> &[PgnGame] {
+        &self.records
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,8 +171,8 @@ mod tests {
         time_control: TimeControl,
         outcome: Option<GameOutcome>,
         selected_elo: i64,
-    ) -> WebGameResult<'_> {
-        WebGameResult {
+    ) -> GameResultInput<'_> {
+        GameResultInput {
             game,
             started_utc: SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_964_205),
             player_name: "Player",
@@ -166,7 +189,7 @@ mod tests {
 
     #[test]
     fn completed_game_updates_only_its_pool_and_appends_pgn_with_selected_elo() {
-        let mut results = WebSessionResults::default();
+        let mut results = SessionResults::default();
         let game = GameState::new();
         let before = results.ratings().clone();
 
@@ -218,31 +241,28 @@ mod tests {
         low_glicko.selected_glicko = 1500;
 
         // Act.
-        let mut high_results = WebSessionResults::default();
-        let mut low_results = WebSessionResults::default();
+        let mut high_results = SessionResults::default();
+        let mut low_results = SessionResults::default();
         let after_high = high_results.record_game(high_glicko);
         let after_low = low_results.record_game(low_glicko);
 
         // Assert — opponent Glicko-2 rating drives the update; PGN keeps
         // the converted/clamped FIDE UCI_Elo.
         assert_ne!(after_high, after_low);
-        assert!(high_results.records()[0]
-            .to_pgn()
-            .contains("[BlackElo \"1800\"]"));
+        assert!(
+            high_results.records()[0]
+                .to_pgn()
+                .contains("[BlackElo \"1800\"]")
+        );
     }
 
     #[test]
     fn abandoned_game_appends_a_pgn_but_does_not_rate_any_pool() {
-        let mut results = WebSessionResults::default();
+        let mut results = SessionResults::default();
         let before = results.ratings().clone();
         let game = GameState::new();
 
-        results.record_game(game_result(
-            &game,
-            TimeControl::Blitz3Plus2,
-            None,
-            2000,
-        ));
+        results.record_game(game_result(&game, TimeControl::Blitz3Plus2, None, 2000));
 
         assert_eq!(results.records().len(), 1);
         assert_eq!(&results.ratings, &before);
@@ -252,8 +272,30 @@ mod tests {
     }
 
     #[test]
+    fn record_result_returns_the_category_pre_rating_and_pgn() {
+        let mut ratings = RatingSet::default();
+        let game = GameState::new();
+        let before = ratings.get_category_or_default(RatingCategory::StandardBlitz);
+
+        let recorded = record_result(
+            &mut ratings,
+            game_result(
+                &game,
+                TimeControl::Blitz3Plus2,
+                Some(GameOutcome::resignation(Color::Black)),
+                1800,
+            ),
+        );
+
+        assert_eq!(recorded.category, RatingCategory::StandardBlitz);
+        assert_eq!(recorded.rating_before, before);
+        assert_ne!(recorded.rating_after, before);
+        assert_eq!(recorded.pgn.time_control, TimeControl::Blitz3Plus2);
+    }
+
+    #[test]
     fn session_results_have_no_filesystem_or_download_dependency() {
-        let implementation = include_str!("web_results.rs");
+        let implementation = include_str!("session_results.rs");
         let web_app = include_str!("web.rs");
 
         let forbidden_calls = [
